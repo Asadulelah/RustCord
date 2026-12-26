@@ -549,7 +549,8 @@ pub fn audio_devices() -> AudioDevices {
             id: id.to_string(),
             name,
         };
-        if device.supports_input() {
+        // (PulseAudio's "Monitor of …" sources are what the speakers play, not microphones.)
+        if device.supports_input() && !(cfg!(target_os = "linux") && entry.id.ends_with(".monitor")) {
             out.inputs.push(entry.clone());
         }
         if device.supports_output() {
