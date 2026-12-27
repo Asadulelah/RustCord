@@ -4,7 +4,7 @@
 //! a Join button. Discord's look (its call view is always in the Midnight
 //! theme: black), without Activities.
 
-use super::{paint_avatar, paint_cover, paint_text_emoji, HEADER};
+use super::{paint_avatar, paint_cover, paint_text_emoji, speaking_ring, HEADER};
 use crate::app::RustCord;
 use crate::style::{bold_font, icon, icon_font, overlay, rgb, rgba, Theme};
 use crate::voice_call::{HANG_UP, VOICE_GREEN};
@@ -682,6 +682,9 @@ impl RustCord {
                 let min = pos2(grid.center().x - row_w / 2.0 + col as f32 * (size.x + TILE_GAP), top + row as f32 * (size.y + TILE_GAP));
                 let rect = Rect::from_min_size(min, size);
                 let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id), false, names);
+                if tile.screen {
+                    self.stream_overlay(ui, rect, (!tile.me).then_some(tile.id));
+                }
                 if let Some(act) = tile_buttons(ui, rect, tile, names) {
                     tile_act = Some((tile.id, act));
                 }
@@ -706,6 +709,9 @@ impl RustCord {
                     let min = pos2(left + (i % cols) as f32 * (size.x + TILE_GAP), space.top() + (i / cols) as f32 * (size.y + TILE_GAP));
                     let rect = Rect::from_min_size(min, size);
                     let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id), false, names);
+                    if tile.screen {
+                        self.stream_overlay(ui, rect, (!tile.me).then_some(tile.id));
+                    }
                     if let Some(act) = tile_buttons(ui, rect, tile, names) {
                         tile_act = Some((tile.id, act));
                     }
@@ -1046,7 +1052,8 @@ impl RustCord {
         let end = Rect::from_min_size(pos2(x, cy - 25.0), vec2(hang_w, 50.0));
         let red = Color32::from_rgb(210, 45, 57);
         // The focused stream gets the bar's volume and full screen.
-        let focused = self.focused_watch().map(|w| (w.streamer, w.volume, w.fullscreen, w.muted));
+        let limit = f32::from(voice::volume_limit()) / 100.0;
+        let focused = self.focused_watch().map(|w| (w.streamer, w.volume.clamp(0.0, limit), w.fullscreen, w.muted));
         if round_button(ui, end, egui::Id::new("call_hang_up"), red, red.lerp_to_gamma(Color32::BLACK, 0.15), HANG_UP, 24.0, Color32::WHITE, "Disconnect").clicked() && !self.stage_disconnect_prompt() {
             self.leave_voice();
         }
@@ -1111,10 +1118,10 @@ impl RustCord {
                     let tr = ui.interact(track.expand2(vec2(18.0, 8.0)), egui::Id::new("call_stream_volume_track"), Sense::click_and_drag());
                     let mut v = volume;
                     if let Some(pos) = tr.interact_pointer_pos().filter(|_| tr.dragged() || tr.clicked()) {
-                        v = ((track.bottom() - pos.y) / track.height()).clamp(0.0, 1.0) * 2.0;
+                        v = ((track.bottom() - pos.y) / track.height()).clamp(0.0, 1.0) * limit;
                     }
                     ui.painter().rect_filled(track, 3.0, overlay(0.2));
-                    let fill_h = track.height() * v / 2.0;
+                    let fill_h = track.height() * v / limit;
                     ui.painter().rect_filled(Rect::from_min_max(pos2(track.left(), track.bottom() - fill_h), track.max), 3.0, t.accent);
                     ui.painter().circle_filled(pos2(track.center().x, track.bottom() - fill_h), 8.0, Color32::WHITE);
                     ui.painter().text(pos2(r.center().x, r.bottom() - 16.0), Align2::CENTER_CENTER, format!("{:.0}%", v * 100.0), FontId::proportional(12.0), t.text_normal);
@@ -1277,11 +1284,11 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         let size = (rect.height() * 0.45).min(80.0);
         let av = Rect::from_center_size(rect.center(), vec2(size, size));
         if s > 0.0 {
-            p.circle_filled(av.center(), size / 2.0 + 4.0 + 6.0 * s, VOICE_GREEN.gamma_multiply(0.16 * s));
+            speaking_ring::halo(&p, av.center(), size / 2.0 + 4.0 + 6.0 * s, s);
         }
         paint_avatar(ui, av, person.user.as_ref().map(|u| u.avatar_or_default(if size > 64.0 { 256 } else { 128 })), &person.name);
         if s > 0.0 {
-            p.circle_stroke(av.center(), size / 2.0 + 3.0, Stroke::new(3.0_f32, VOICE_GREEN.gamma_multiply(s)));
+            speaking_ring::circle(&p, av.center(), size / 2.0 + 1.5, 3.0, s);
         }
         if let Some(deco) = person.user.as_ref().and_then(|u| super::decoration_uri(u, resp.hovered())) {
             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
@@ -1296,7 +1303,7 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         egui::Image::new((tex.id(), pic.size())).rounding(Rounding::same(r)).paint_at(ui, pic);
     }
     if s > 0.0 {
-        p.rect_stroke(rect.shrink(1.0), r - 1.0, Stroke::new(2.0_f32, VOICE_GREEN.gamma_multiply(s)));
+        speaking_ring::tile(&p, rect, r, 2.0, s);
     }
     if tile.screen {
         crate::golive::paint_live(&p, pos2(rect.left() + 12.0, rect.top() + 20.0), 11.0);
@@ -1621,7 +1628,7 @@ impl RustCord {
                 };
                 if s > 0.0 {
                     // Discord's speaking ring: 2 px of green, 2 px out from the avatar.
-                    p.circle_stroke(av.center(), size / 2.0 + 3.0, Stroke::new(2.0_f32, VOICE_GREEN.gamma_multiply(s)));
+                    speaking_ring::circle(&p, av.center(), size / 2.0 + 2.0, 2.0, s);
                 }
                 if presence == Presence::InCall {
                     let flags = self.store.voice_flags_in(channel, *id);

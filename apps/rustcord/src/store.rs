@@ -3,6 +3,7 @@
 
 use crate::box_map::BoxMap;
 use crate::channels::Channels;
+use crate::ui::typing_style::TypingStyle;
 use discord::model::{
     channel_kind, permissions, Activity, Channel, DisplayNameStyle, Guild, Id, Message, Presence, Reaction, ReactionEmoji,
     Relationship, Role, User,
@@ -182,6 +183,8 @@ pub struct Typist {
     pub user: Id,
     pub name: String,
     pub since: Instant,
+    /// Their own typing indicator (Nitro), which comes with each event.
+    pub style: Option<TypingStyle>,
 }
 
 /// One row of a server's member list (Discord's lazy member list).
@@ -1341,6 +1344,11 @@ impl Store {
         }
     }
 
+    /// Whether one of a server's events is on now.
+    pub fn event_on(&self, guild: Id) -> bool {
+        self.guild_events(guild).iter().any(|e| e.status == 2)
+    }
+
     /// A server's events that haven't ended (live first, then soonest).
     pub fn guild_events(&self, guild: Id) -> &[ScheduledEvent] {
         self.events.get(&guild).map_or(&[], Vec::as_slice)
@@ -1797,7 +1805,7 @@ impl Store {
     /// unnamed group (Discord's channel name: the DM list, the chat header,
     /// "Message @…").
     pub fn label<'a>(&'a self, c: &'a Channel) -> String {
-        Self::label_with(c, |u| self.friend_nickname(u.id).map_or_else(|| crate::streamer::name(u), std::borrow::Cow::Borrowed))
+        Self::label_with(c, |u| discord::looks::name(u.id).or_else(|| self.friend_nickname(u.id)).map_or_else(|| crate::streamer::name(u), std::borrow::Cow::Borrowed))
     }
 
     fn label_with<'a>(c: &'a Channel, name: impl Fn(&'a User) -> std::borrow::Cow<'a, str>) -> String {
@@ -1825,8 +1833,12 @@ impl Store {
 
     /// Someone's nickname where they're seen (Discord's
     /// NicknameUtils.getNickname): their server nickname in `guild`, else,
-    /// in a DM or group DM, your friend nickname for them.
+    /// in a DM or group DM, your friend nickname for them. A name you gave
+    /// them with Customise Look goes before both.
     pub fn nick_in(&self, guild: Option<Id>, channel: Option<Id>, user: Id) -> Option<String> {
+        if let Some(own) = discord::looks::name(user) {
+            return Some(own.to_owned());
+        }
         if let Some(g) = guild {
             return self.members.get(&(g, user)).and_then(|m| m.nick.clone()).filter(|n| !n.is_empty());
         }
@@ -3489,15 +3501,24 @@ impl Store {
             .or_else(|| member_user.as_ref().map(|u| crate::streamer::name(u).into_owned()))
             .or_else(|| self.users.get(&user).map(|u| crate::streamer::name(u).into_owned()))
             .unwrap_or_else(|| crate::i18n::tr("Someone").into());
+        let style = TypingStyle::from_value(&v["typing_indicator_style"]);
         let list = self.typing.entry(ch).or_default();
         list.retain(|t| t.user != user);
-        list.push(Typist { user, name, since: Instant::now() });
+        list.push(Typist { user, name, since: Instant::now(), style });
     }
 
     pub fn typing_stop(&mut self, channel: Id, user: Id) {
         if let Some(list) = self.typing.get_mut(&channel) {
             list.retain(|t| t.user != user);
         }
+    }
+
+    /// The typing indicator of the one person who types in `channel`, if
+    /// they've styled theirs. (Several share Discord's own.)
+    pub fn typing_style(&self, channel: Id) -> Option<&TypingStyle> {
+        let mut typing = self.typing.get(&channel)?.iter().filter(|t| t.since.elapsed() < TYPING_TIMEOUT);
+        let one = typing.next()?;
+        one.style.as_ref().filter(|_| typing.next().is_none())
     }
 
     pub fn typing_names(&self, channel: Id) -> Vec<String> {
@@ -3801,6 +3822,15 @@ mod tests {
         store.typing_start(&json!({ "channel_id": "10", "user_id": "2", "member": { "user": { "id": "2", "username": "pat", "global_name": "Pat" } } }));
         assert_eq!(store.typing_names(Id(100)), ["Bestie"]);
         assert_eq!(store.typing_names(Id(10)), ["Pat"]);
+
+        // Their own typing indicator shows while nobody else types.
+        assert_eq!(store.typing_style(Id(100)), None);
+        store.typing_start(&json!({ "channel_id": "100", "user_id": "2", "typing_indicator_style": { "emojis": [], "typing_suggestion": 4 } }));
+        assert_eq!(store.typing_style(Id(100)).map(TypingStyle::verb), Some(" is barking…"));
+        store.typing_start(&json!({ "channel_id": "100", "user_id": "3" }));
+        assert_eq!(store.typing_style(Id(100)), None);
+        store.typing_stop(Id(100), Id(3));
+        assert!(store.typing_style(Id(100)).is_some());
 
         // RELATIONSHIP_UPDATE carries no user: the nickname goes, the user stays.
         store.relationship_add(&json!({ "id": "2", "type": 1, "nickname": null }));
