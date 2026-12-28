@@ -48,6 +48,8 @@ mod convert;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 #[path = "screen/device_sound.rs"]
 mod device_sound;
+#[path = "screen/follow_key.rs"]
+mod follow_key;
 #[cfg(target_os = "linux")]
 #[path = "screen/gstreamer_linux.rs"]
 mod gstreamer;
