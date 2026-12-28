@@ -50,6 +50,8 @@ pub const SLOTS: &[(&str, &str, &[&str])] = &[
     ("text_muted", "Muted text", &["--text-muted", "--muted-text"]),
     ("header_primary", "Headings", &["--header-primary", "--text-strong"]),
     ("header_secondary", "Subheadings", &["--header-secondary", "--text-subtle"]),
+    ("channel_default", "Unselected channels", &["--channels-default"]),
+    ("border_subtle", "Borders", &["--border-subtle", "--border-faint"]),
     ("interactive_normal", "Channel names", &["--interactive-normal", "--interactive-icon-default"]),
     ("interactive_hover", "Hovered channel", &["--interactive-hover", "--interactive-icon-hover"]),
     ("interactive_active", "Selected channel", &["--interactive-active", "--interactive-icon-active"]),
@@ -1276,5 +1278,12 @@ mod tests {
         assert_eq!(t.palette.get("bg_card"), Some([0x23, 0x1b, 0x25, 255]));
         assert_eq!(t.fonts.text, vec!["Lato".to_string()]);
         assert_eq!(t.fonts.code, vec!["Source Code Pro".to_string()]);
+    }
+
+    #[test]
+    fn translates_channel_and_border_slots() {
+        let t = translate(":root, .theme-dark { --channels-default: #4a4a52; --border-subtle: rgba(255, 0, 60, 0.25); }");
+        assert_eq!(t.palette.get("channel_default"), Some([0x4a, 0x4a, 0x52, 255]));
+        assert_eq!(t.palette.get("border_subtle"), Some([255, 0, 60, 64]));
     }
 }
