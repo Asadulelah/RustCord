@@ -29,9 +29,9 @@ pub type Rgba = [u8; 4];
 /// `--normal-text`, …) and NotAnotherAnimeTheme (`--main-theme-color`) name
 /// their colours, as most of their look is set through Discord's class
 /// names; `--text-brand`, Discord's brand-coloured text, is the accent's last
-/// resort (Translucence's accent is only there). The message and card slots
-/// have no variable of Discord's: only a theme's rules for Discord's classes
-/// set them. A theme that sets no colour for cards gives them its menus'.
+/// resort (Translucence's accent is only there). The message slot has no
+/// variable of Discord's: only a theme's rules for Discord's classes set it.
+/// A theme that sets no colour for cards gives them its menus'.
 pub const SLOTS: &[(&str, &str, &[&str])] = &[
     ("bg_primary", "Chat background", &["--background-primary", "--background-base-lower", "--bg-base-primary"]),
     ("bg_secondary", "Channel list", &["--background-secondary", "--background-base-lowest", "--bg-base-secondary"]),
@@ -39,13 +39,13 @@ pub const SLOTS: &[(&str, &str, &[&str])] = &[
     ("bg_tertiary", "Server list", &["--background-tertiary", "--background-base-lowest", "--bg-base-tertiary"]),
     ("bg_floating", "Menus & popups", &["--background-floating", "--background-surface-high", "--bg-surface-overlay"]),
     ("surface_high", "Cards & profiles", &["--background-surface-high"]),
-    ("bg_hover", "Hovered item", &["--background-modifier-hover", "--bg-mod-faint"]),
-    ("bg_selected", "Selected item", &["--background-modifier-selected", "--bg-mod-strong"]),
+    ("bg_hover", "Hovered item", &["--background-modifier-hover", "--bg-mod-faint", "--background-mod-normal", "--background-mod-subtle"]),
+    ("bg_selected", "Selected item", &["--background-modifier-selected", "--bg-mod-strong", "--background-mod-strong"]),
     ("bg_message_hover", "Hovered message", &["--background-message-hover"]),
     ("bg_mentioned", "Mentioned message", &["--background-mentioned"]),
     ("bg_message", "Message", &[]),
-    ("bg_card", "Embeds", &[]),
-    ("input_bg", "Message box", &["--channeltextarea-background", "--input-background", "--bg-base-secondary"]),
+    ("bg_card", "Embeds", &["--card-background-default"]),
+    ("input_bg", "Message box", &["--channeltextarea-background", "--input-background", "--input-background-default", "--bg-base-secondary"]),
     ("text_normal", "Text", &["--text-normal", "--text-default", "--normal-text"]),
     ("text_muted", "Muted text", &["--text-muted", "--muted-text"]),
     ("header_primary", "Headings", &["--header-primary", "--text-strong"]),
@@ -372,7 +372,7 @@ fn collect_fonts(css: &[Rule], vars: &HashMap<String, String>) -> Fonts {
     });
     let var = |names: &[&str]| names.iter().find_map(|n| vars.get(*n)).cloned();
     let list = |value: Option<String>| value.map(|v| families(&resolve(&v, vars, 0))).unwrap_or_default();
-    Fonts { text: list(every.or_else(|| var(&["--font-primary", "--font-display"])).or(root)), code: list(var(&["--font-code"])) }
+    Fonts { text: list(every.or_else(|| var(&["--font-primary", "--font-display", "--font"])).or(root)), code: list(var(&["--font-code", "--code-font"])) }
 }
 
 /// `"Fira Sans", Arial, sans-serif` → its families, unquoted. At most 16,
@@ -1255,5 +1255,26 @@ mod tests {
         assert_eq!(parse_color("notacolor"), None);
         let t = translate(":root { --text-normal: lightgray; }");
         assert_eq!(t.palette.get("text_normal"), Some([211, 211, 211, 255]));
+    }
+
+    #[test]
+    fn reads_modern_discord_aliases_and_fonts() {
+        let css = r#"
+            :root, .theme-dark {
+                --font: "Lato";
+                --code-font: "Source Code Pro";
+                --background-mod-normal: rgba(114, 234, 248, 0.1);
+                --background-mod-strong: rgba(114, 234, 248, 0.16);
+                --input-background-default: #170d16;
+                --card-background-default: #231b25;
+            }
+        "#;
+        let t = translate(css);
+        assert_eq!(t.palette.get("bg_hover"), Some([114, 234, 248, 26]));
+        assert_eq!(t.palette.get("bg_selected"), Some([114, 234, 248, 41]));
+        assert_eq!(t.palette.get("input_bg"), Some([0x17, 0x0d, 0x16, 255]));
+        assert_eq!(t.palette.get("bg_card"), Some([0x23, 0x1b, 0x25, 255]));
+        assert_eq!(t.fonts.text, vec!["Lato".to_string()]);
+        assert_eq!(t.fonts.code, vec!["Source Code Pro".to_string()]);
     }
 }
