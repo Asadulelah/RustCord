@@ -597,6 +597,47 @@ impl<'a> Calc<'a> {
     }
 }
 
+/// The CSS named colours themes use for their text and panels.
+const NAMED_COLORS: &[(&str, [u8; 3])] = &[
+    ("white", [255, 255, 255]),
+    ("black", [0, 0, 0]),
+    ("lightgray", [211, 211, 211]),
+    ("lightgrey", [211, 211, 211]),
+    ("silver", [192, 192, 192]),
+    ("darkgray", [169, 169, 169]),
+    ("darkgrey", [169, 169, 169]),
+    ("gray", [128, 128, 128]),
+    ("grey", [128, 128, 128]),
+    ("dimgray", [105, 105, 105]),
+    ("dimgrey", [105, 105, 105]),
+    ("gainsboro", [220, 220, 220]),
+    ("whitesmoke", [245, 245, 245]),
+    ("red", [255, 0, 0]),
+    ("green", [0, 128, 0]),
+    ("blue", [0, 0, 255]),
+    ("yellow", [255, 255, 0]),
+    ("orange", [255, 165, 0]),
+    ("purple", [128, 0, 128]),
+    ("pink", [255, 192, 203]),
+    ("aqua", [0, 255, 255]),
+    ("cyan", [0, 255, 255]),
+    ("lime", [0, 255, 0]),
+    ("navy", [0, 0, 128]),
+    ("teal", [0, 128, 128]),
+    ("maroon", [128, 0, 0]),
+    ("olive", [128, 128, 0]),
+    ("fuchsia", [255, 0, 255]),
+    ("magenta", [255, 0, 255]),
+    ("crimson", [220, 20, 60]),
+    ("gold", [255, 215, 0]),
+    ("coral", [255, 127, 80]),
+    ("salmon", [250, 128, 114]),
+    ("indigo", [75, 0, 130]),
+    ("violet", [238, 130, 238]),
+    ("brown", [165, 42, 42]),
+    ("rebeccapurple", [102, 51, 153]),
+];
+
 /// Parse a CSS color. Supports hex, rgb[a](), hsl[a]() (both comma and space
 /// syntax, with `/ alpha`, and relative colours: `hsl(from #2780e6 h s l / .5)`)
 /// and a few keywords.
@@ -620,11 +661,11 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
     if let Some(hex) = s.strip_prefix('#') {
         return parse_hex(hex);
     }
-    match s {
-        "transparent" => return Some([0, 0, 0, 0]),
-        "white" => return Some([255, 255, 255, 255]),
-        "black" => return Some([0, 0, 0, 255]),
-        _ => {}
+    if s == "transparent" {
+        return Some([0, 0, 0, 0]);
+    }
+    if let Some((_, [r, g, b])) = NAMED_COLORS.iter().find(|(name, _)| *name == s) {
+        return Some([*r, *g, *b, 255]);
     }
 
     let open = s.find('(')?;
@@ -1205,5 +1246,14 @@ mod tests {
         // Names stay names: whitespace folded, the absurd dropped.
         assert_eq!(families(&format!("  Comic   Sans MS ,, {} ", "x".repeat(65))), list(&["Comic Sans MS"]));
         assert_eq!(families(&"a,".repeat(40)).len(), 16);
+    }
+
+    #[test]
+    fn reads_css_named_colors() {
+        assert_eq!(parse_color("lightgray"), Some([211, 211, 211, 255]));
+        assert_eq!(parse_color("TRANSPARENT"), Some([0, 0, 0, 0]));
+        assert_eq!(parse_color("notacolor"), None);
+        let t = translate(":root { --text-normal: lightgray; }");
+        assert_eq!(t.palette.get("text_normal"), Some([211, 211, 211, 255]));
     }
 }
