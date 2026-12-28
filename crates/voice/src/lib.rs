@@ -775,9 +775,10 @@ pub struct ScreenSource {
     /// portal, macOS' own chooser), so the picker can't show it: see [`ScreenSource::pick`].
     pub system_picker: bool,
     /// The window is a game's (the application knows; [`screen_sources`] says no). Games
-    /// close their window and open another on the way in and out of fullscreen: the share
-    /// goes on in that one (Windows; see [`StreamHandle::followed`]). For anything else a new
-    /// window may be another document, and the share ends.
+    /// close their window and open another on the way in and out of fullscreen, and their
+    /// launcher hands over to the game itself: the share goes on in that one (Windows; see
+    /// [`StreamHandle::followed`]). For anything else a new window may be another document,
+    /// and the share ends.
     pub game: bool,
     /// What the desktop's picker approved, for as long as a clone of this source lives.
     picked: Option<screen::Pick>,
