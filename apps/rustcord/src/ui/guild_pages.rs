@@ -463,6 +463,8 @@ pub struct MembersPage {
     pub total: Option<u64>,
     /// Request counter: answers to older searches are dropped.
     pub seq: u64,
+    /// When the last one was made.
+    asked: Instant,
     pub loading: bool,
     pub append: bool,
     /// No more pages to fetch.
@@ -487,6 +489,7 @@ impl MembersPage {
             rows: Vec::new(),
             total: None,
             seq: 0,
+            asked: Instant::now(),
             loading: false,
             append: false,
             exhausted: false,
@@ -1660,6 +1663,7 @@ impl RustCord {
         let body = members_search_body(&m.search, m.sort, limit, cursor.as_ref());
         m.query = m.search.trim().to_string();
         m.edited = None;
+        m.asked = Instant::now();
         m.loading = true;
         m.append = append;
         m.retry_at = None;
@@ -1678,7 +1682,7 @@ impl RustCord {
         // Answers to searches typed over since.
         self.api_results.retain(|k, _| !k.starts_with("gp:members:") || *k == current);
         let Some(result) = self.api_take(&current) else { return };
-        let Some(gid) = self.guild_pages.members.as_ref().map(|m| m.guild) else { return };
+        let Some((gid, asked)) = self.guild_pages.members.as_ref().map(|m| (m.guild, m.asked)) else { return };
         match result {
             Ok(v) if v.get("members").is_none() && v["code"].as_u64() == Some(110_000) => {
                 // "Index not yet available": Discord is indexing the server.
@@ -1691,13 +1695,7 @@ impl RustCord {
             Ok(v) => {
                 // Remember who RustCord saw (names and colours elsewhere use it).
                 for m in v["members"].as_array().into_iter().flatten() {
-                    let mem = &m["member"];
-                    if Id::from_value(&mem["user"]["id"]).is_some() {
-                        self.store.remember_member(gid, mem);
-                        if let Ok(u) = User::deserialize(&mem["user"]) {
-                            self.store.users.entry(u.id).or_insert(u);
-                        }
-                    }
+                    self.store.remember_answered_member(gid, &m["member"], asked);
                 }
                 let rows = parse_member_rows(&v);
                 let Some(m) = self.guild_pages.members.as_mut() else { return };
@@ -2910,7 +2908,7 @@ impl RustCord {
         }
         if let (Some(pick), Some(d)) = (cover_act, pop.create.as_mut()) {
             if pick {
-                if let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Upload Cover Image")).add_filter(crate::i18n::tr("Images"), &super::server_settings::IMAGE_EXTS).pick_file() {
+                if let Some(path) = crate::file_dialog::new().set_title(crate::i18n::tr("Upload Cover Image")).add_filter(crate::i18n::tr("Images"), &super::server_settings::IMAGE_EXTS).pick_file() {
                     match super::server_settings::prepare_image(&path, 1920, 10 << 20) {
                         Ok(img) => {
                             forget_cover(ctx, d);
@@ -3061,7 +3059,7 @@ impl RustCord {
                 enc(&location)
             ),
             _ => {
-                let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Download ICS file")).set_file_name("discord-event.ics").save_file() else { return };
+                let Some(path) = crate::file_dialog::new().set_title(crate::i18n::tr("Download ICS file")).set_file_name("discord-event.ics").save_file() else { return };
                 if let Err(err) = std::fs::write(&path, event_ics(e, start, end, &location)) {
                     self.toast(crate::i18n::trf("Couldn't save the file: {error}", &[("error", &err)]), true);
                 }

@@ -92,6 +92,18 @@ struct PermDef {
     scope: u8,
 }
 
+impl PermDef {
+    /// Its name on a channel's page. A category's keeps the server's plural
+    /// names ("View Channels"), except Manage Permissions.
+    fn name_in(&self, category: bool) -> &'static str {
+        if category && self.bit != MANAGE_ROLES {
+            self.name
+        } else {
+            self.channel_name
+        }
+    }
+}
+
 const fn p(shift: u32, name: &'static str, desc: &'static str, scope: u8) -> PermDef {
     PermDef { bit: 1u64 << shift, name, channel_name: name, desc, scope }
 }
@@ -620,8 +632,6 @@ enum Pending {
     DeleteRole(Id),
     /// With the places the moved roles had, should Discord refuse.
     MoveRoles(Vec<(Id, i64)>),
-    AddRoleMembers(Id, Vec<Id>),
-    RemoveRoleMember(Id, Id),
     UploadEmoji,
     RenameEmoji,
     DeleteEmoji(Id),
@@ -650,8 +660,6 @@ impl Pending {
             Pending::CreateRole => "Couldn't create a role",
             Pending::DeleteRole(_) => "Couldn't delete the role",
             Pending::MoveRoles(_) => "Couldn't move the role",
-            Pending::AddRoleMembers(..) => "Couldn't add the members",
-            Pending::RemoveRoleMember(..) => "Couldn't remove the member",
             Pending::UploadEmoji => "Couldn't upload the emoji",
             Pending::RenameEmoji => "Couldn't rename the emoji",
             Pending::DeleteEmoji(_) => "Couldn't delete the emoji",
@@ -1287,6 +1295,23 @@ impl RustCord {
         }
     }
 
+    /// `users` were given a role or lost it: the list on its page, and how many
+    /// have it (Discord web counts along as well, it doesn't ask again).
+    pub(super) fn ss_role_changed(&mut self, g: Id, role: Id, users: &[Id], add: bool) {
+        if let Some(list) = self.ss_list_mut(&tag_role_members(g, role)) {
+            list.retain(|u| Id::from_value(u).is_some_and(|u| !users.contains(&u)));
+            if add {
+                list.extend(users.iter().map(|u| json!(u.to_string())));
+            }
+        }
+        if let Some(Ok(counts)) = self.api_results.get_mut(&tag_counts(g)) {
+            if let Some(count) = counts.get_mut(role.to_string()) {
+                let (n, more) = (count.as_u64().unwrap_or(0), users.len() as u64);
+                *count = json!(if add { n + more } else { n.saturating_sub(more) });
+            }
+        }
+    }
+
     /// The emoji pickers read the store: give it the list you just changed.
     fn ss_sync_store_emojis(&mut self, g: Id) {
         let Some(Ok(Value::Array(list))) = self.api_result(&tag_emojis(g)) else { return };
@@ -1417,18 +1442,6 @@ impl RustCord {
                     self.store.upsert_role(&json!({ "guild_id": g.to_string(), "role": role }));
                 }
                 self.api_results.insert(tag_roles(g), Ok(v));
-            }
-            Pending::AddRoleMembers(role, users) => {
-                let Some(g) = guild else { return };
-                if let Some(list) = self.ss_list_mut(&tag_role_members(g, role)) {
-                    list.extend(users.iter().map(|u| json!(u.to_string())));
-                }
-                self.api(&tag_counts(g), Method::GET, format!("/guilds/{g}/roles/member-counts"), None);
-            }
-            Pending::RemoveRoleMember(role, user) => {
-                let Some(g) = guild else { return };
-                self.ss_list_remove(&tag_role_members(g, role), |u| Id::from_value(u) == Some(user));
-                self.api(&tag_counts(g), Method::GET, format!("/guilds/{g}/roles/member-counts"), None);
             }
             Pending::UploadEmoji | Pending::RenameEmoji => {
                 let Some(g) = guild else { return };
@@ -1609,7 +1622,7 @@ impl RustCord {
             Act::Save => self.ss_save(st),
             Act::Refetch(tag, path) => self.api(&tag, Method::GET, path, None),
             Act::PickIcon => {
-                let Some(path) = rfd::FileDialog::new().set_title(tr("Choose a server icon")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
+                let Some(path) = crate::file_dialog::new().set_title(tr("Choose a server icon")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
                     return;
                 };
                 match prepare_image(&path, 1024, 8 << 20) {
@@ -1656,23 +1669,21 @@ impl RustCord {
             }
             Act::AddRoleMembers(role, users) => {
                 let Some(g) = guild else { return };
-                let ids: Vec<String> = users.iter().map(Id::to_string).collect();
-                let path = format!("/guilds/{g}/roles/{role}/members");
-                self.ss_send(st, Pending::AddRoleMembers(role, users), Method::PATCH, path, Some(json!({ "member_ids": ids })));
+                self.mod_give_role(g, role, users);
             }
             Act::RemoveRoleMember(role, user) => {
                 let Some(g) = guild else { return };
-                self.ss_send(st, Pending::RemoveRoleMember(role, user), Method::DELETE, format!("/guilds/{g}/members/{user}/roles/{role}"), None);
+                self.mod_set_role(g, user, role, false);
             }
             Act::UploadEmoji => {
                 let Some(g) = guild else { return };
-                let Some(paths) = rfd::FileDialog::new().set_title(tr("Upload Emoji")).add_filter(tr("Images"), &IMAGE_EXTS).pick_files() else {
+                let Some(paths) = crate::file_dialog::new().set_title(tr("Upload Emoji")).add_filter(tr("Images"), &IMAGE_EXTS).pick_files() else {
                     return;
                 };
                 for path in paths {
                     match prepare_image(&path, 128, 256 * 1024) {
                         Ok(img) => {
-                            let body = json!({ "name": emoji_name(&img.stem), "image": img.data_uri, "roles": [] });
+                            let body = json!({ "image": img.data_uri, "name": emoji_name(&img.stem), "roles": [] });
                             self.ss_send(st, Pending::UploadEmoji, Method::POST, format!("/guilds/{g}/emojis"), Some(body));
                         }
                         Err(e) => {
@@ -1802,7 +1813,7 @@ impl RustCord {
     /// Boost Perks: pick an image and save it as the server's `field`
     /// ("banner" or "splash") right away.
     fn ss_upload_guild_image(&mut self, g: Id, field: &str) {
-        let Some(path) = rfd::FileDialog::new().set_title(tr("Choose an image")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
+        let Some(path) = crate::file_dialog::new().set_title(tr("Choose an image")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
             return;
         };
         match prepare_image(&path, 1920, 10 << 20) {
@@ -3219,7 +3230,7 @@ impl RustCord {
                             let asked: String = ui.data(|d| d.get_temp::<String>(asked_id).unwrap_or_default());
                             if !q.trim().is_empty() && q != asked {
                                 ui.data_mut(|d| d.insert_temp(asked_id, q.clone()));
-                                self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.trim().to_string() });
+                                self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.trim().to_string(), limit: 200 });
                             }
                         }
                         ui.data_mut(|d| d.insert_temp(open_id, open));
@@ -3235,7 +3246,8 @@ impl RustCord {
             ui.add_space(20.0);
             ui.vertical(|ui| {
                 ui.set_width((full - left_w - 20.0 - ui.spacing().item_spacing.x * 2.0).max(240.0));
-                let Some(edit) = st.ow.as_mut() else { return };
+                let Ss { ow, perm_search, .. } = &mut *st;
+                let Some(edit) = ow.as_mut() else { return };
                 let label = rows.iter().find(|r| r.id == edit.cur.id).map(|r| r.label.clone()).unwrap_or_default();
                 let removable = edit.cur.id != g;
                 ui.horizontal(|ui| {
@@ -3250,12 +3262,17 @@ impl RustCord {
                 });
                 ui.add_space(4.0);
                 help(ui, t, "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.");
+                ui.add_space(12.0);
+                let w = ui.available_width();
+                input(ui, t, egui::Id::new("ss_perm_search"), perm_search, "Search permissions", 1, 64, w);
                 let d = &mut edit.cur;
+                let mut any = false;
                 for (group, defs) in PERM_GROUPS {
-                    let shown: Vec<&PermDef> = defs.iter().filter(|p| p.scope & scope != 0).collect();
+                    let shown: Vec<&PermDef> = defs.iter().filter(|p| p.scope & scope != 0 && named_like(p.name_in(category), perm_search)).collect();
                     if shown.is_empty() {
                         continue;
                     }
+                    any = true;
                     // Discord names the first group after what is being edited.
                     let group = match *group {
                         "General Server Permissions" if category => "General Category Permissions",
@@ -3268,9 +3285,7 @@ impl RustCord {
                     for p in shown {
                         let state = tri_get(d.allow, d.deny, p.bit);
                         let enabled = grant & p.bit != 0;
-                        // A category's page keeps the server's plural names
-                        // ("View Channels"), except Manage Permissions.
-                        let name = if category && p.bit != MANAGE_ROLES { p.name } else { p.channel_name };
+                        let name = p.name_in(category);
                         ui.horizontal_top(|ui| {
                             let w = ui.available_width() - 110.0;
                             ui.vertical(|ui| {
@@ -3288,6 +3303,10 @@ impl RustCord {
                         });
                         thin_rule(ui, t);
                     }
+                }
+                if !any {
+                    ui.add_space(20.0);
+                    help(ui, t, "No permissions match your search.");
                 }
             });
         });
@@ -4059,6 +4078,13 @@ fn solid_colors(ui: &mut Ui, t: &Theme, d: &mut RoleDraft, hex: &mut String) {
     });
 }
 
+/// Whether a permission's name, in English or as it's shown, has the searched
+/// words in it.
+fn named_like(name: &str, search: &str) -> bool {
+    let search = search.trim().to_lowercase();
+    name.to_lowercase().contains(&search) || tr(name).to_lowercase().contains(&search)
+}
+
 fn perms_tab(ui: &mut Ui, t: &Theme, perms: &mut u64, search: &mut String, grant: u64, editable: bool) {
     ui.horizontal(|ui| {
         let w = ui.available_width() - 150.0;
@@ -4070,10 +4096,9 @@ fn perms_tab(ui: &mut Ui, t: &Theme, perms: &mut u64, search: &mut String, grant
             *perms &= !grant;
         }
     });
-    let q = search.trim().to_lowercase();
     let mut any = false;
     for (group, defs) in PERM_GROUPS {
-        let rows: Vec<&PermDef> = defs.iter().filter(|d| q.is_empty() || d.name.to_lowercase().contains(&q) || tr(d.name).to_lowercase().contains(&q)).collect();
+        let rows: Vec<&PermDef> = defs.iter().filter(|d| named_like(d.name, search)).collect();
         if rows.is_empty() {
             continue;
         }
