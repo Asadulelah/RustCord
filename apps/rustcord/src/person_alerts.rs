@@ -5,7 +5,7 @@
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use crate::tray::{Notification, NotificationTarget};
-use discord::model::{Id, Message, User};
+use discord::model::{channel_kind, Id, Message, User};
 use rencord::plugins::{notify_user_changes as changes, stalker};
 use rencord::SettingValue;
 use serde_json::Value;
@@ -118,8 +118,9 @@ impl RustCord {
         // unlisted RustCord just doesn't know.)
         let known = self.store.presences.contains_key(&user) || self.store.relationships.get(&user).is_some_and(|r| r.kind == 1);
         let status = (notify && known && wants(changes::ID, "notifyStatus")).then(|| self.store.status_of(user).to_string());
-        // The channel you have open shows it already.
-        let elsewhere = Id::from_value(&d["channel_id"]).filter(|c| self.current_channel != Some(*c));
+        // The channel in front of you shows it already.
+        let focused = self.ctx.input(|i| i.focused);
+        let elsewhere = Id::from_value(&d["channel_id"]).filter(|c| !focused || self.current_channel != Some(*c));
         let typing = elsewhere.filter(|c| {
             let already = self.store.typing.get(c).is_some_and(|l| l.iter().any(|t| t.user == user && t.since.elapsed() < TYPING_FOR));
             name == "TYPING_START" && stalk && !already && wants(stalker::ID, "trackStartedTyping")
@@ -174,24 +175,38 @@ impl RustCord {
         if let Some(channel) = before.typing {
             notices.push((trf("{name} is typing in {channel}.", &[("name", &name), ("channel", &self.store.channel_name(channel))]), Some(channel)));
         }
+        // (Their status is no channel's: a click opens your DM with them, if there is one.)
+        let dm = self.store.channels.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         for (text, channel) in notices {
-            let target = channel.map(|channel| NotificationTarget { account: self.account, guild: self.store.channels.get(&channel).and_then(|c| c.guild_id), channel });
-            self.person_tell(text.clone(), Notification { title: name.clone(), text, avatar: Some(person.avatar_or_default(128)), target, ..Default::default() });
+            let target = channel.or(dm).map(|channel| NotificationTarget { account: self.account, guild: self.store.channels.get(&channel).and_then(|c| c.guild_id), channel });
+            self.person_tell(text.clone(), user, Notification { title: name.clone(), text, avatar: Some(person.avatar_or_default(128)), target, ..Default::default() });
         }
         if let Some(notice) = before.message {
-            self.person_tell(format!("{}: {}", notice.whole_title(), notice.text), notice);
+            self.person_tell(format!("{}: {}", notice.whole_title(), notice.text), user, notice);
         }
     }
 
-    /// A line in the window, or a notification while you're elsewhere.
-    pub(crate) fn person_tell(&mut self, line: String, notice: Notification) {
-        if self.ctx.input(|i| i.focused) {
-            self.toast(line, false);
+    /// A notification about `who` with the message sound, also while RustCord
+    /// is in front: you asked for these. With notifications off, a line in the window.
+    pub(crate) fn person_tell(&mut self, line: String, who: Id, notice: Notification) {
+        let focused = self.ctx.input(|i| i.focused);
+        let quiet = self.store.my_status == "dnd" || self.prefs.quiet.now();
+        if !quiet && self.prefs.sound_message && self.prefs.sounds_allowed() {
+            self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
+        }
+        if quiet || !self.prefs.desktop_notifications || self.prefs.streaming_hides(|p| p.streamer_no_notifications) {
+            if focused {
+                self.toast(line, false);
+            }
             return;
         }
-        let quiet = !self.prefs.desktop_notifications || self.store.my_status == "dnd" || self.prefs.quiet.now() || self.prefs.streaming_hides(|p| p.streamer_no_notifications);
-        if !quiet {
-            crate::tray::notify(notice);
+        // (In game, the overlay shows it.)
+        if self.overlay_message(who, &notice) {
+            return;
+        }
+        crate::tray::notify(notice);
+        if self.prefs.taskbar_flashing && !focused {
+            crate::tray::flash_taskbar(self.hwnd);
         }
     }
 }

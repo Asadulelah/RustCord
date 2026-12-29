@@ -42,7 +42,7 @@ impl RustCord {
         notice.offers = None;
         let line = trf("{name} mentioned you and deleted the message: {text}", &[("name", &notice.whole_title()), ("text", &notice.text)]);
         notice.text = format!("{}: {}", tr("Ghost ping"), notice.text);
-        self.person_tell(line, notice);
+        self.person_tell(line, m.author.id, notice);
     }
 }
 

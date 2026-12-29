@@ -52,3 +52,15 @@ jobs:
           name: rustcord-windows-x64
           path: target/release/rustcord.exe
           if-no-files-found: error
+
+      # The same with the demo's traffic switches, to see alerts happen without an account.
+      - name: Build for the demo
+        if: matrix.job == 'build'
+        run: cargo build --release --locked -p rustcord --features dev-hooks
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.job == 'build'
+        with:
+          name: rustcord-demo
+          path: target/release/rustcord.exe
+          if-no-files-found: error

@@ -762,8 +762,8 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | MutualGroupDMs | MutualGroupDMs | A tab in full profiles with the group DMs you are both in. |
 | ValidUser | ValidUser | Point at an "@unknown-user" mention to load who it is. |
 | ValidReply | ValidReply | Point at a reply's "Original message was deleted" to look for that one message again. |
-| NotifyUserChanges | NotifyUserChanges | A notice when people you picked come online, go offline or change voice channel. |
-| Stalker | Stalker | A notice when people you picked write, start typing or change their name or picture. Nothing is kept. |
+| NotifyUserChanges | NotifyUserChanges | A notification when people you picked come online, go offline or change voice channel. |
+| Stalker | Stalker | A notification when people you picked write, start typing or change their name or picture. Nothing is kept. |
 | CopyMessageTimestamp | (none) | Copy a message timestamp as Discord full-date markup. |
 | CopyMessageQuote | (none) | Copy message text as a Markdown blockquote without sending anything. |
 | CopyAttachmentLinks | (none) | Copy non-spoiler HTTPS attachment links from a message. |
