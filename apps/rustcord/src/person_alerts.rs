@@ -176,7 +176,7 @@ impl RustCord {
             notices.push((trf("{name} is typing in {channel}.", &[("name", &name), ("channel", &self.store.channel_name(channel))]), Some(channel)));
         }
         // (Their status is no channel's: a click opens your DM with them, if there is one.)
-        let dm = self.store.channels.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
+        let dm = self.store.channels.private().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         for (text, channel) in notices {
             let target = channel.or(dm).map(|channel| NotificationTarget { account: self.account, guild: self.store.channels.get(&channel).and_then(|c| c.guild_id), channel });
             self.person_tell(text.clone(), user, Notification { title: name.clone(), text, avatar: Some(person.avatar_or_default(128)), target, ..Default::default() });
