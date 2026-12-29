@@ -9,9 +9,10 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 /// Whether the renderer takes a decoder's pictures as they are and turns them
-/// into colours itself: Direct3D's does (crates/egui-d3d11).
+/// into colours itself: Direct3D's and Metal's do (crates/egui-d3d11 and
+/// egui-metal).
 pub fn takes_nv12() -> bool {
-    cfg!(windows) && !eframe::OPENGL.load(std::sync::atomic::Ordering::Relaxed)
+    cfg!(any(windows, target_os = "macos")) && !eframe::OPENGL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[derive(Default)]

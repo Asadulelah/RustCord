@@ -240,13 +240,9 @@ fn sound_kind(b: &[u8]) -> Option<(&'static str, &'static str)> {
 /// How long a sound plays, when its headers say (no decoding).
 fn sound_length(bytes: &Arc<[u8]>, hint: &str) -> Option<std::time::Duration> {
     use rodio::Source;
-    rodio::Decoder::builder()
-        .with_data(std::io::Cursor::new(bytes.clone()))
-        .with_byte_len(bytes.len() as u64)
-        .with_hint(hint)
-        .build()
-        .ok()?
-        .total_duration()
+    // (Reading a damaged file's headers can make the decoder panic.)
+    let read = || rodio::Decoder::builder().with_data(std::io::Cursor::new(bytes.clone())).with_byte_len(bytes.len() as u64).with_hint(hint).build().map_err(|e| e.to_string());
+    crate::net_images::survive_panic("sound", read).ok()?.total_duration()
 }
 
 /// An emoji typed into a "Related Emoji" box: the emoji itself ("🔥"), its

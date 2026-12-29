@@ -374,6 +374,10 @@ pub enum Error {
     #[cfg(all(feature = "glow", target_os = "windows"))]
     Direct3D(egui_d3d11::Error),
 
+    /// RustCord: an error from Metal.
+    #[cfg(all(feature = "glow", target_os = "macos"))]
+    Metal(egui_metal::Error),
+
     /// RustCord: the graphics card is gone (its driver was updated or
     /// restarted, or the card was taken away), and all pictures with it. The
     /// program can only start anew.
@@ -426,6 +430,14 @@ impl From<egui_d3d11::Error> for Error {
     }
 }
 
+#[cfg(all(feature = "glow", target_os = "macos"))]
+impl From<egui_metal::Error> for Error {
+    #[inline]
+    fn from(err: egui_metal::Error) -> Self {
+        Self::Metal(err)
+    }
+}
+
 #[cfg(feature = "wgpu")]
 impl From<egui_wgpu::WgpuError> for Error {
     #[inline]
@@ -470,6 +482,11 @@ impl std::fmt::Display for Error {
             #[cfg(all(feature = "glow", target_os = "windows"))]
             Self::Direct3D(err) => {
                 write!(f, "Direct3D: {err}")
+            }
+
+            #[cfg(all(feature = "glow", target_os = "macos"))]
+            Self::Metal(err) => {
+                write!(f, "{err}")
             }
 
             Self::GraphicsCardLost => {

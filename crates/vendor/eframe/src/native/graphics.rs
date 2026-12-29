@@ -1,6 +1,8 @@
-//! RustCord: what draws the windows. That is OpenGL, or on Windows Direct3D 11,
-//! which costs less memory and less than half of the CPU time (see the
-//! `egui_d3d11` crate). A PC whose graphics card or driver has no Direct3D 11
+//! RustCord: what draws the windows. That is OpenGL, or the system's own
+//! graphics interface where RustCord has a painter for it: Direct3D 11 on
+//! Windows, which costs less memory and less than half of the CPU time (see
+//! the `egui_d3d11` crate), and Metal on macOS, for the memory (see
+//! `egui_metal`). A computer whose graphics card or driver doesn't have it
 //! gets OpenGL as before, and so does everyone who asks for it (see
 //! [`OPENGL`]).
 
@@ -24,6 +26,11 @@ use winit::{
     window::{Window, WindowAttributes},
 };
 
+#[cfg(target_os = "windows")]
+use egui_d3d11 as native;
+#[cfg(target_os = "macos")]
+use egui_metal as native;
+
 use egui::ViewportBuilder;
 
 use crate::{NativeOptions, Result};
@@ -34,25 +41,25 @@ pub static OPENGL: AtomicBool = AtomicBool::new(false);
 
 static NAME: OnceLock<String> = OnceLock::new();
 
-/// Direct3D's device, since [`prepare`].
-#[cfg(target_os = "windows")]
-static COMING: std::sync::Mutex<Option<egui_d3d11::Coming>> = std::sync::Mutex::new(None);
+/// The system's own graphics device, since [`prepare`].
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+static COMING: std::sync::Mutex<Option<native::Coming>> = std::sync::Mutex::new(None);
 
 /// RustCord: has the graphics card set up on a thread of its own while the
 /// app and its window are, which takes the driver most of the time until the
 /// window shows. For the app to call once it knows that there will be a
 /// window; without it, all of that comes one after the other.
 pub fn prepare() {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     if !OPENGL.load(std::sync::atomic::Ordering::Relaxed) {
         if let Ok(mut coming) = COMING.lock() {
-            *coming = egui_d3d11::Coming::start().ok();
+            *coming = native::Coming::start().ok();
         }
     }
 }
 
 /// RustCord: what draws the windows, for the log: the graphics card, and
-/// OpenGL's or Direct3D's version. Empty until the main window is made.
+/// OpenGL's or Direct3D's version, or Metal. Empty until the main window is made.
 pub fn graphics() -> &'static str {
     NAME.get().map_or("", |name| name)
 }
@@ -60,8 +67,8 @@ pub fn graphics() -> &'static str {
 /// What makes the windows' surfaces and shows what is drawn on them.
 pub enum Graphics {
     Gl(Gl),
-    #[cfg(target_os = "windows")]
-    D3d11(egui_d3d11::Device),
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    Native(native::Device),
 }
 
 /// OpenGL's context, which draws on one window at a time.
@@ -75,15 +82,15 @@ pub struct Gl {
 /// What one window is drawn on.
 pub enum Surface {
     Gl(glutin::surface::Surface<glutin::surface::WindowSurface>),
-    #[cfg(target_os = "windows")]
-    D3d11(egui_d3d11::Surface),
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    Native(native::Surface),
 }
 
 /// Holds the textures and draws every window.
 pub enum Painter {
     Gl(egui_glow::Painter),
-    #[cfg(target_os = "windows")]
-    D3d11(egui_d3d11::Painter),
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    Native(native::Painter),
 }
 
 impl Graphics {
@@ -95,7 +102,7 @@ impl Graphics {
         native_options: &NativeOptions,
         event_loop: &ActiveEventLoop,
     ) -> Result<(Self, Option<Window>)> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         if !OPENGL.load(std::sync::atomic::Ordering::Relaxed) {
             let coming = COMING.lock().ok().and_then(|mut coming| coming.take());
             let window = event_loop.create_window(egui_winit::create_winit_window_attributes(
@@ -106,9 +113,9 @@ impl Graphics {
             // (On an error OpenGL is next, see `create_windowed_context`.)
             let device = match coming {
                 Some(coming) => coming.get()?,
-                None => egui_d3d11::Device::new()?,
+                None => native::Device::new()?,
             };
-            return Ok((Self::D3d11(device), Some(window)));
+            return Ok((Self::Native(device), Some(window)));
         }
         let (gl, window) =
             unsafe { Gl::new(egui_ctx, viewport_builder, native_options, event_loop)? };
@@ -132,8 +139,8 @@ impl Graphics {
                     event_loop, attributes, &gl.config,
                 )?)
             }
-            #[cfg(target_os = "windows")]
-            Self::D3d11(_) => Ok(event_loop.create_window(attributes)?),
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            Self::Native(_) => Ok(event_loop.create_window(attributes)?),
         }
     }
 
@@ -142,8 +149,8 @@ impl Graphics {
     pub fn is_lost(&self) -> bool {
         match self {
             Self::Gl(gl) => gl.current.is_none() && gl.not_current.is_none(),
-            #[cfg(target_os = "windows")]
-            Self::D3d11(_) => false,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            Self::Native(_) => false,
         }
     }
 
@@ -156,12 +163,22 @@ impl Graphics {
         match self {
             Self::Gl(gl) => Ok(Surface::Gl(gl.create_surface(handle, size)?)),
             #[cfg(target_os = "windows")]
-            Self::D3d11(device) => {
+            Self::Native(device) => {
                 let raw_window_handle::RawWindowHandle::Win32(handle) = handle else {
                     unreachable!("a window of Windows' has no other handle");
                 };
                 let surface = device.surface(handle.hwnd.get(), size.into())?;
-                Ok(Surface::D3d11(surface))
+                Ok(Surface::Native(surface))
+            }
+            #[cfg(target_os = "macos")]
+            Self::Native(device) => {
+                let raw_window_handle::RawWindowHandle::AppKit(handle) = handle else {
+                    unreachable!("a window of macOS's has no other handle");
+                };
+                // SAFETY: the window has its view, and windows are made on the
+                // main thread.
+                let surface = unsafe { device.surface(handle.ns_view.as_ptr(), size.into())? };
+                Ok(Surface::Native(surface))
             }
         }
     }
@@ -182,7 +199,7 @@ impl Graphics {
                 );
             }
             // (The painter does it before it draws the next frame.)
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             _ => {}
         }
     }
@@ -191,8 +208,37 @@ impl Graphics {
     pub fn make_current(&mut self, surface: &Surface) {
         match (self, surface) {
             (Self::Gl(gl), Surface::Gl(surface)) => gl.make_current(surface),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             _ => {}
+        }
+    }
+
+    /// Has the window's next frame drawn on it, of this size in pixels. Metal
+    /// waits for the screen here (OpenGL and Direct3D do in [`Self::present`]):
+    /// that isn't the frame's work.
+    pub fn begin(&mut self, surface: &mut Surface, _size: [u32; 2]) {
+        self.make_current(surface);
+        #[cfg(target_os = "macos")]
+        if let Surface::Native(surface) = surface {
+            surface.begin(_size);
+        }
+    }
+
+    /// Whether any of the window can be seen, as far as the system tells: only
+    /// macOS does, where Metal has nothing to draw the others' frames on.
+    pub fn seen(&self, _surface: &Surface) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Surface::Native(surface) = _surface {
+            return surface.seen();
+        }
+        true
+    }
+
+    /// Nobody sees the window: memory that is only for its next frames goes.
+    pub fn rest(&self, _surface: &mut Surface) {
+        #[cfg(target_os = "macos")]
+        if let Surface::Native(surface) = _surface {
+            surface.rest();
         }
     }
 
@@ -203,7 +249,7 @@ impl Graphics {
                 .current
                 .as_ref()
                 .is_some_and(|context| surface.is_current(context)),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             _ => true,
         }
     }
@@ -220,12 +266,12 @@ impl Graphics {
                 ))?;
                 Ok(surface.swap_buffers(context)?)
             }
-            #[cfg(target_os = "windows")]
-            (_, Surface::D3d11(surface)) => match surface.present() {
-                egui_d3d11::Presented::Shown => Ok(()),
-                egui_d3d11::Presented::CardLost => Err(crate::Error::GraphicsCardLost),
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            (_, Surface::Native(surface)) => match surface.present() {
+                native::Presented::Shown => Ok(()),
+                native::Presented::CardLost => Err(crate::Error::GraphicsCardLost),
             },
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             _ => Ok(()),
         }
     }
@@ -243,8 +289,8 @@ impl Graphics {
                     );
                 }
             }
-            #[cfg(target_os = "windows")]
-            Self::D3d11(_) => {}
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            Self::Native(_) => {}
         }
         Ok(())
     }
@@ -252,8 +298,8 @@ impl Graphics {
     pub fn get_proc_address(&self, addr: &std::ffi::CStr) -> *const std::ffi::c_void {
         match self {
             Self::Gl(gl) => gl.config.display().get_proc_address(addr),
-            #[cfg(target_os = "windows")]
-            Self::D3d11(_) => std::ptr::null(),
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            Self::Native(_) => std::ptr::null(),
         }
     }
 }
@@ -510,10 +556,10 @@ impl Painter {
                 };
                 (Self::Gl(painter), format!("{renderer}, OpenGL {version}"))
             }
-            #[cfg(target_os = "windows")]
-            Graphics::D3d11(device) => {
-                let painter = egui_d3d11::Painter::new(device.clone())?;
-                (Self::D3d11(painter), device.describe())
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            Graphics::Native(device) => {
+                let painter = native::Painter::new(device.clone())?;
+                (Self::Native(painter), device.describe())
             }
         };
         NAME.set(name).ok();
@@ -523,16 +569,16 @@ impl Painter {
     pub fn gl(&self) -> Option<&Arc<glow::Context>> {
         match self {
             Self::Gl(painter) => Some(painter.gl()),
-            #[cfg(target_os = "windows")]
-            Self::D3d11(_) => None,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            Self::Native(_) => None,
         }
     }
 
     pub fn max_texture_side(&self) -> usize {
         match self {
             Self::Gl(painter) => painter.max_texture_side(),
-            #[cfg(target_os = "windows")]
-            Self::D3d11(painter) => painter.device().max_texture_side(),
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            Self::Native(painter) => painter.device().max_texture_side(),
         }
     }
 
@@ -555,15 +601,15 @@ impl Painter {
                 painter.paint_primitives(size, pixels_per_point, clipped_primitives);
                 true
             }
-            #[cfg(target_os = "windows")]
-            (Self::D3d11(painter), Surface::D3d11(surface)) => painter.paint(
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            (Self::Native(painter), Surface::Native(surface)) => painter.paint(
                 surface,
                 size,
                 pixels_per_point,
                 background,
                 clipped_primitives,
             ),
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
             _ => true,
         };
         self.free_textures(&textures.free);
@@ -585,8 +631,8 @@ impl Painter {
         crate::profile_function!();
         self.set_textures(&textures.set);
         let mut painted = match (&mut *self, &mut *surface) {
-            #[cfg(target_os = "windows")]
-            (Self::D3d11(painter), Surface::D3d11(surface)) => {
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            (Self::Native(painter), Surface::Native(surface)) => {
                 painter.paint_again(surface, size, pixels_per_point, background)
             }
             _ => false,
@@ -610,16 +656,16 @@ impl Painter {
     pub fn update_textures(&mut self, textures: &egui::TexturesDelta) {
         self.set_textures(&textures.set);
         self.free_textures(&textures.free);
-        #[cfg(target_os = "windows")]
-        if let Self::D3d11(painter) = self {
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if let Self::Native(painter) = self {
             painter.flush();
         }
     }
 
     /// Nothing will be drawn for a while: memory that is only for speed goes.
-    pub fn rest(&self) {
-        #[cfg(target_os = "windows")]
-        if let Self::D3d11(painter) = self {
+    pub fn rest(&mut self) {
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if let Self::Native(painter) = self {
             painter.rest();
         }
     }
@@ -628,8 +674,8 @@ impl Painter {
         for (id, delta) in set {
             match self {
                 Self::Gl(painter) => painter.set_texture(*id, delta),
-                #[cfg(target_os = "windows")]
-                Self::D3d11(painter) => painter.set_texture(*id, delta),
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                Self::Native(painter) => painter.set_texture(*id, delta),
             }
         }
     }
@@ -638,19 +684,19 @@ impl Painter {
         for id in free {
             match self {
                 Self::Gl(painter) => painter.free_texture(*id),
-                #[cfg(target_os = "windows")]
-                Self::D3d11(painter) => painter.free_texture(*id),
+                #[cfg(any(target_os = "windows", target_os = "macos"))]
+                Self::Native(painter) => painter.free_texture(*id),
             }
         }
     }
 
     /// What was drawn on the window last, before it is shown.
-    pub fn read_screen(&self, _surface: &Surface, size: [u32; 2]) -> egui::ColorImage {
+    pub fn read_screen(&mut self, _surface: &Surface, size: [u32; 2]) -> egui::ColorImage {
         match self {
             Self::Gl(painter) => painter.read_screen_rgba(size),
-            #[cfg(target_os = "windows")]
-            Self::D3d11(painter) => {
-                let Surface::D3d11(surface) = _surface else {
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            Self::Native(painter) => {
+                let Surface::Native(surface) = _surface else {
                     return egui::ColorImage::default();
                 };
                 painter.read(surface).unwrap_or_else(|why| {
@@ -664,8 +710,8 @@ impl Painter {
     pub fn destroy(&mut self) {
         match self {
             Self::Gl(painter) => painter.destroy(),
-            #[cfg(target_os = "windows")]
-            Self::D3d11(_) => {}
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            Self::Native(_) => {}
         }
     }
 }

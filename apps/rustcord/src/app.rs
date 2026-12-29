@@ -141,9 +141,8 @@ fn ready_place(
 /// (which is quitting) rather than asking it to show its window.
 pub const REPLACE_RUNNING: &str = "--replace";
 
-/// Has OpenGL draw the windows where Direct3D would, for a graphics driver
-/// that gets Direct3D wrong. (Everywhere but on Windows OpenGL draws them
-/// anyway.)
+/// Has OpenGL draw the windows where Direct3D or Metal would, for a graphics
+/// driver that gets those wrong. (On Linux OpenGL draws them anyway.)
 pub const OPENGL: &str = "--opengl";
 
 /// Starts a RustCord with this one's command line, which takes over from it:

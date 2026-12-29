@@ -303,7 +303,8 @@ each folder), changed so text looks as it does in Chrome and so the window costs
   the parts of a frame that stay as they were keep their triangles (`meshes.rs`), raw mouse
   motion and most of the pointer's moves no longer wake a frame (`pointer.rs`), new pictures of
   what plays are drawn without the UI's code (`App::show_pictures`), and windows are drawn with
-  Direct3D 11 on Windows (`graphics.rs`, through RustCord's own `crates/egui-d3d11`).
+  Direct3D 11 on Windows and with Metal on macOS (`graphics.rs`, through RustCord's own
+  `crates/egui-d3d11` and `crates/egui-metal`).
 - egui_glow (`src/painter.rs`, `src/shader/fragment.glsl`): the font atlas's coverage gamma
   (0.45 in the atlas, 0.40 applied in the shader), LCD subpixel text through dual-source
   blending (GLSL 3.30), a mipmap bias for downscaled images, a frame's meshes uploaded in one

@@ -321,7 +321,8 @@ impl<'app> GlowWinitApp<'app> {
         }
     }
 
-    /// RustCord: where Direct3D can't draw the main window, OpenGL gets to try.
+    /// RustCord: where Direct3D or Metal can't draw the main window, OpenGL
+    /// gets to try.
     fn create_windowed_context(
         egui_ctx: &egui::Context,
         event_loop: &ActiveEventLoop,
@@ -329,10 +330,10 @@ impl<'app> GlowWinitApp<'app> {
         native_options: &mut NativeOptions,
     ) -> Result<(GlutinWindowContext, Painter)> {
         let made = Self::try_windowed_context(egui_ctx, event_loop, storage, native_options);
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         if let Err(why) = &made {
             if !super::graphics::OPENGL.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::warn!("no Direct3D 11, so OpenGL draws the windows: {why}");
+                log::warn!("OpenGL draws the windows, the system's own graphics don't work here: {why}");
                 return Self::try_windowed_context(egui_ctx, event_loop, storage, native_options);
             }
         }
@@ -892,7 +893,9 @@ impl<'app> GlowWinitRunning<'app> {
         let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
         let counts = &egui_glow::painter::PAINTED;
         let step = Instant::now();
-        let shown = window.is_visible() != Some(false) && window.is_minimized() != Some(true);
+        let shown = window.is_visible() != Some(false)
+            && window.is_minimized() != Some(true)
+            && graphics.seen(surface);
         let look = Look {
             size: screen_size_in_pixels,
             pixels_per_point,
@@ -914,6 +917,7 @@ impl<'app> GlowWinitRunning<'app> {
             last.outdated = false;
             last.meshes = Meshes::default();
             last.textures = None;
+            graphics.rest(surface);
             if !has_child && !std::mem::replace(&mut last.resting, true) {
                 painter.rest();
             }
@@ -959,7 +963,7 @@ impl<'app> GlowWinitRunning<'app> {
             {
                 // We may need to switch contexts again, because of immediate viewports:
                 frame_timer.pause();
-                graphics.make_current(surface);
+                graphics.begin(surface, screen_size_in_pixels);
                 frame_timer.resume();
             }
 
@@ -1082,7 +1086,7 @@ impl<'app> GlowWinitRunning<'app> {
             if let Ok(path) = std::env::var("EFRAME_SCREENSHOT_TO") {
                 let viewport = glutin.viewport(viewport_id);
                 let surface = viewport.surface.as_ref().unwrap();
-                save_screenshot_and_exit(&path, &painter, surface, screen_size_in_pixels);
+                save_screenshot_and_exit(&path, &mut painter, surface, screen_size_in_pixels);
             }
         }
 
@@ -1210,7 +1214,7 @@ impl<'app> GlowWinitRunning<'app> {
                 continue;
             };
             if last.look.shown && last.shows_any(&textures) {
-                graphics.make_current(surface);
+                graphics.begin(surface, last.look.size);
                 let painted = painter.paint_again(
                     surface,
                     last.look.size,
@@ -1983,7 +1987,8 @@ fn render_immediate_viewport(
         size: screen_size_in_pixels,
         pixels_per_point,
         clear_color: [0.0; 4],
-        shown: window.is_minimized() != Some(true),
+        shown: window.is_minimized() != Some(true)
+            && (viewport.last.is_none() || graphics.seen(surface)),
         text_lcd: egui_glow::painter::TEXT_LCD.load(std::sync::atomic::Ordering::Relaxed),
         emoji_pictures: egui::epaint::emoji::generation(),
     };
@@ -1994,6 +1999,7 @@ fn render_immediate_viewport(
             .is_some_and(|last| last.textures.is_some() && last.shows(&look, &shapes));
     if !look.shown {
         painter.borrow_mut().update_textures(&textures_delta);
+        graphics.rest(surface);
         viewport.last = Some(OnScreen {
             look,
             meshes: Meshes::default(),
@@ -2003,6 +2009,7 @@ fn render_immediate_viewport(
             resting: false,
         });
     } else if !unchanged {
+        graphics.begin(surface, screen_size_in_pixels);
         let mut meshes = viewport
             .last
             .take()
@@ -2052,7 +2059,7 @@ fn render_immediate_viewport(
 #[cfg(feature = "__screenshot")]
 fn save_screenshot_and_exit(
     path: &str,
-    painter: &Painter,
+    painter: &mut Painter,
     surface: &Surface,
     screen_size_in_pixels: [u32; 2],
 ) {

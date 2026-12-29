@@ -32,8 +32,8 @@ cpu_seconds() {
     ps -o time= -p "$1" | awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; print s }'
 }
 
-# start <name> [flag]: run RustCord for 30 seconds (its OpenGL renderer goes to
-# the log), measure the last 10, then screenshot and stop it.
+# start <name> [flag]: run RustCord for 30 seconds (what draws its windows goes
+# to the log), measure the last 10, then screenshot and stop it.
 start() {
     RUST_LOG="info,rustcord=debug,egui_glow::painter=debug" /Applications/RustCord.app/Contents/MacOS/rustcord ${2:-} >"$out/$1.log" 2>&1 &
     pid=$!
@@ -49,7 +49,9 @@ start() {
     fi
     cpu=$(echo "$before $after" | awk '{ printf "%.1f", ($2 - $1) * 10 }')
     ps -o rss= -p "$pid" | awk -v name="$1" -v cpu="$cpu" '{ printf "%s: %d MB resident, %s%% of a core over the last 10 s\n", name, $1 / 1024, cpu }'
-    grep -E "opengl (version|renderer)" "$out/$1.log" || true
+    # What Activity Monitor calls its memory: its windows' pictures count too.
+    footprint "$pid" 2>/dev/null | sed -n "s/.*Footprint: \([0-9.]* [KMG]*B\).*/$1: \1 in Activity Monitor/p" | head -n 1
+    grep -E "graphics: |opengl (version|renderer)" "$out/$1.log" || true
     kill "$pid"
     wait "$pid" || true
 }

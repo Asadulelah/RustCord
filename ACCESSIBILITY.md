@@ -37,7 +37,7 @@ Elsewhere:
 ## Known limitations
 
 - **Screen readers can't read most of RustCord yet.** RustCord draws its own interface (egui on
-  Direct3D or OpenGL) instead of using the system's controls or a browser, and its controls
+  Direct3D, Metal or OpenGL) instead of using the system's controls or a browser, and its controls
   aren't labelled for assistive technology yet. Narrator, NVDA, JAWS, Orca and VoiceOver
   therefore see little beyond the window. This is the biggest gap. Speak Message can read single
   messages aloud in the meantime.

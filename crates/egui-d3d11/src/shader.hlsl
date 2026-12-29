@@ -1,6 +1,7 @@
 // egui's shaders for Direct3D 11: the picture OpenGL draws with
 // crates/vendor/egui_glow/src/shader/vertex.glsl and fragment.glsl, which say
-// more about each step. A change to one belongs in the other.
+// more about each step. A change to one belongs in the other, and in
+// crates/egui-metal/src/shader.metal.
 //
 // RustCord ships them compiled (vertex.cso, pixel.cso). After a change:
 //     set RUSTCORD_WRITE_SHADERS=1
