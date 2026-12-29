@@ -211,6 +211,17 @@ const MORE_ROLES: &[(u64, &str, u32)] = &[
     (213, "Event Winner", 0xFEE75C),
 ];
 
+/// The demo's answer to a request it has none of its own for: the JSON a test
+/// left for it in the folder `RUSTCORD_DEV_API` ("GET guilds 10 roles.json"),
+/// or that this takes an account.
+fn answer(method: &reqwest::Method, path: &str) -> Result<Value, String> {
+    let name = format!("{method}{}.json", path.split('?').next().unwrap_or_default().replace('/', " "));
+    crate::diagnostics::dev_var_os("RUSTCORD_DEV_API")
+        .and_then(|folder| std::fs::read(std::path::Path::new(&folder).join(name)).ok())
+        .and_then(|json| serde_json::from_slice(&json).ok())
+        .ok_or_else(|| "Needs a real account (this is the demo).".into())
+}
+
 fn roles_json(guild: u64) -> Value {
     // (View Channels, Send Messages, Connect and Speak.)
     let mut roles = vec![json!({ "id": guild.to_string(), "name": "@everyone", "permissions": "3148800", "position": 0 })];
@@ -2046,7 +2057,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     dispatch(&em, "SOUNDBOARD_SOUNDS", guild_sounds(guild));
                 }
             }
-            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::HideActivities | Command::SoundCloud { .. } | Command::MusicRichPresence { .. } | Command::VoiceUserVolume { .. } | Command::CompareRegions(_) | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::CustomActivity(_) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
+            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll(_) | Command::HideActivities | Command::SoundCloud { .. } | Command::MusicRichPresence { .. } | Command::VoiceUserVolume { .. } | Command::CompareRegions(_) | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::CustomActivity(_) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
             Command::VoiceState { .. } => em.emit(Event::Error("Voice needs a real account (this is the demo).".into())),
             // Who reacted (the reaction tooltip).
             Command::Api { tag, .. } if tag.starts_with("remove-attachment:") => {
@@ -2352,7 +2363,8 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) });
                 }
             }
-            Command::Api { tag, .. } | Command::ApiRaw { tag, .. } | Command::ApiReason { tag, .. } | Command::ApiContext { tag, .. } | Command::ApiUpload { tag, .. } | Command::Schedule { tag, .. } | Command::StoreFiles { tag, .. } | Command::Account { tag, .. } => em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) }),
+            Command::Api { tag, method, path, .. } => em.emit(Event::Api { tag, result: answer(&method, &path) }),
+            Command::ApiRaw { tag, .. } | Command::ApiReason { tag, .. } | Command::ApiContext { tag, .. } | Command::ApiUpload { tag, .. } | Command::Schedule { tag, .. } | Command::StoreFiles { tag, .. } | Command::Account { tag, .. } => em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) }),
             // (Nothing asks for a captcha here.)
             Command::ApiSolved { request, .. } => em.emit(Event::Api { tag: request.tag, result: Ok(Value::Null) }),
             Command::SpotifyPlaylists => em.emit(Event::Api {

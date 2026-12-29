@@ -32,28 +32,24 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.4.62",
-    date: (2026, 12, 28),
+    version: "0.4.63",
+    date: (2026, 12, 29),
     sections: &[
-        Section {
-            kind: Kind::New,
-            changes: &[
-                ("Screen sharing on Macs.", "Share a window or your whole screen in calls, now on macOS too."),
-                ("Notifications you can answer.", "Reply, react or mark a message as read right from the Windows notification."),
-                ("Leave a stream, stay in the call.", "Stop Watching is one click away, and the mouse wheel zooms into a stream."),
-                ("Pick with the keyboard.", "Arrow keys and Enter choose emoji and stickers, and /gif and /sticker search for them."),
-            ],
-        },
         Section {
             kind: Kind::Improved,
             changes: &[
-                ("Closer to Discord's website.", "Messages go out and chats load as on the website, which should mean fewer “suspicious activity” warnings."),
-                ("Search by user ID.", "Paste someone's ID into the search, and RustCord fills in their name."),
+                ("A security update for your account.", "RustCord now writes its requests to Discord the way a browser does."),
+                ("The same device after every restart.", "Discord now recognises your device after a restart or an update, instead of seeing a new one each time."),
+                ("Fewer requests to Discord.", "RustCord waits as long as Discord asks it to, and no longer repeats a failed request again and again."),
             ],
         },
         Section {
             kind: Kind::Fixed,
-            changes: &[("Headphones and microphones.", "Calls keep their sound when you connect or disconnect headphones.")],
+            changes: &[
+                ("Emoji in names and messages.", "You can now select and delete them like any other character, even at the very start."),
+                ("Mentions inside formatting.", "@everyone and other mentions now also work in spoilers and in bold or italic text."),
+                ("Spotify status.", "A song that stopped while you were offline no longer stays in your status."),
+            ],
         },
     ],
 };

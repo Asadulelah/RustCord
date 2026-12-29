@@ -1877,23 +1877,6 @@ pub fn text_emoji_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
     ui.fonts(|f| text_emoji_layout(f, &chars, font, false, |_, _, _| {}))
 }
 
-/// A text field whose emoji show as pictures, as they do everywhere else in
-/// RustCord (a channel name's "📋", a role's "⭐"): the fonts have no emoji,
-/// so the layout leaves each one a gap a picture wide, and the pictures are
-/// painted over the gaps, as the message box does.
-/// `style` sets up the rest of the field.
-pub fn emoji_text_edit(ui: &mut Ui, text: &mut String, multiline: bool, font: FontId, color: Color32, style: impl for<'a> FnOnce(egui::TextEdit<'a>) -> egui::TextEdit<'a>) -> egui::text_edit::TextEditOutput {
-    let gap = (font.size * 1.25).round();
-    let mut layouter = |ui: &Ui, text: &str, wrap: f32| {
-        let job = emoji_gap_layout(ui, text, &font, color, gap, wrap);
-        ui.fonts(|f| f.layout_job(job))
-    };
-    let edit = style(if multiline { egui::TextEdit::multiline(text) } else { egui::TextEdit::singleline(text) });
-    let out = edit.font(font.clone()).text_color(color).layouter(&mut layouter).show(ui);
-    paint_emoji_gaps(ui, &out, gap);
-    out
-}
-
 /// Draws `widget` over what is already laid out, at `rect`, and leaves the
 /// layout as it is. ([`Ui::put`] moves it to just under the widget: with a
 /// button in the middle of a header, what comes next covers the rest of it.)
@@ -1926,81 +1909,6 @@ pub fn emoji_button(ui: &mut Ui, t: &Theme, id: egui::Id, size: f32) -> Response
     }
     paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), icon::EMOJI, if resp.hovered() { t.header_primary } else { t.interactive_normal });
     resp
-}
-
-/// [`emoji_text_edit`] in a field's usual font and colour (egui's own).
-pub fn emoji_field(ui: &mut Ui, text: &mut String, multiline: bool, style: impl for<'a> FnOnce(egui::TextEdit<'a>) -> egui::TextEdit<'a>) -> egui::Response {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let color = ui.visuals().override_text_color.unwrap_or_else(|| ui.visuals().widgets.inactive.text_color());
-    emoji_text_edit(ui, text, multiline, font, color, style).response
-}
-
-/// Unicode emoji in field text: (first char, chars).
-fn field_emoji_spans(chars: &[char]) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        match crate::emoji::emoji_len(chars, i) {
-            Some(n) => {
-                out.push((i, n));
-                i += n;
-            }
-            None => i += 1,
-        }
-    }
-    out
-}
-
-/// [`emoji_text_edit`]'s layout: the text, each emoji an invisible run after
-/// a gap of `gap`.
-fn emoji_gap_layout(ui: &Ui, text: &str, font: &FontId, color: Color32, gap: f32, wrap: f32) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = wrap;
-    let normal = egui::TextFormat::simple(font.clone(), color);
-    let hidden = egui::TextFormat { font_id: FontId::proportional(1.0), color: Color32::TRANSPARENT, line_height: Some(ui.fonts(|f| f.row_height(font))), ..Default::default() };
-    let chars: Vec<char> = text.chars().collect();
-    let mut at = 0;
-    for (start, n) in field_emoji_spans(&chars) {
-        if at < start {
-            job.append(&chars[at..start].iter().collect::<String>(), 0.0, normal.clone());
-        }
-        job.append(&chars[start..start + n].iter().collect::<String>(), gap, hidden.clone());
-        at = start + n;
-    }
-    if at < chars.len() || job.sections.is_empty() {
-        job.append(&chars[at..].iter().collect::<String>(), 0.0, normal);
-    }
-    job
-}
-
-/// The emoji pictures over the gaps [`emoji_gap_layout`] left.
-fn paint_emoji_gaps(ui: &Ui, out: &egui::text_edit::TextEditOutput, gap: f32) {
-    let chars: Vec<char> = out.galley.text().chars().collect();
-    let spans = field_emoji_spans(&chars);
-    if spans.is_empty() {
-        return;
-    }
-    // Char index → (glyph x, row rect), in the galley's coordinates.
-    let mut glyphs: Vec<(f32, Rect)> = Vec::new();
-    for row in &out.galley.rows {
-        glyphs.extend(row.glyphs.iter().map(|g| (g.pos.x, row.rect)));
-        if row.ends_with_newline {
-            glyphs.push((row.rect.right(), row.rect));
-        }
-    }
-    let painter = ui.painter().with_clip_rect(out.text_clip_rect.intersect(ui.clip_rect()));
-    for (start, n) in spans {
-        let Some(&(x, row)) = glyphs.get(start) else { continue };
-        let size = gap - 2.0;
-        let r = Rect::from_min_size(out.galley_pos + vec2(x - gap + 1.0, row.center().y - size / 2.0), vec2(size, size));
-        if !painter.clip_rect().intersects(r) {
-            continue;
-        }
-        let url = crate::emoji::twemoji_url(&chars[start..start + n].iter().collect::<String>());
-        if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), r.size()) {
-            painter.image(texture.id, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        }
-    }
 }
 
 /// `text` as `paint_text_emoji` draws it, cut with "…" to fit `max_w`

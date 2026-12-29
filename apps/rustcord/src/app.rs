@@ -559,10 +559,11 @@ pub struct RustCord {
     /// Frame the pins popout opened on (so that click doesn't close it).
     pub pins_opened: u64,
     /// Where the open popout's next page of pins starts (the last pin's
-    /// `pinned_at`) while Discord says there are more, and whether it is
-    /// being fetched.
+    /// `pinned_at`) while Discord says there are more, whether it is being
+    /// fetched, and whether it didn't load (then only its button asks again).
     pub pins_next: Option<String>,
     pub pins_loading: bool,
+    pub pins_failed: bool,
     /// The "pin / unpin this message?" question, while it is up.
     pub pin_confirm: Option<crate::features::PinConfirm>,
     /// Discord's "Accept friend request?" about this person (a stranger's
@@ -827,8 +828,6 @@ pub struct RustCord {
     pub streamer_mode_streaming: bool,
     /// When Spotify was last looked at (for "Listening to Spotify").
     pub spotify_at: Option<Instant>,
-    /// The gateway session is new: what Spotify plays must be sent even if unchanged.
-    pub spotify_fresh: bool,
     /// What the backend was last told about "Listening to SoundCloud" (None:
     /// to be told again, as after a new session).
     pub soundcloud_sent: Option<bool>,
@@ -1052,6 +1051,7 @@ impl Launch {
         if demo {
             return Self { accounts: Default::default(), session: None };
         }
+        crate::cache::keep_device();
         let accounts = crate::accounts::Saved::load();
         let session = accounts.active.and_then(|id| Some((id, crate::accounts::token(id)?)));
         if let Some((id, token)) = &session {
@@ -1286,6 +1286,7 @@ impl RustCord {
             pins_opened: 0,
             pins_next: None,
             pins_loading: false,
+            pins_failed: false,
             pin_confirm: None,
             stranger_confirm: None,
             friend_nickname: None,
@@ -1421,7 +1422,6 @@ impl RustCord {
             auto_status_tried: None,
             streamer_mode_streaming: false,
             spotify_at: None,
-            spotify_fresh: false,
             soundcloud_sent: None,
             music_presence_sent: None,
             registry: HashMap::new(),
@@ -2567,8 +2567,11 @@ impl RustCord {
                                     list.extend(more);
                                     self.pins_next = page.last_pinned_at.filter(|_| page.has_more);
                                 }
-                                // (Failed: the list stays, and "Load more messages" tries again.)
-                                (Err(e), _) => log::warn!("pins: {e}"),
+                                // (The list stays, and "Load more messages" tries again.)
+                                (Err(e), _) => {
+                                    log::warn!("pins: {e}");
+                                    self.pins_failed = true;
+                                }
                                 _ => {}
                             }
                         }
@@ -3008,8 +3011,6 @@ impl RustCord {
                 self.start_registry(false);
                 self.rpc_sent = None;
                 self.games.sent = None;
-                // (A new session starts with a bare presence: Spotify is told again.)
-                self.spotify_fresh = true;
                 self.spotify_at = None;
                 self.soundcloud_sent = None;
                 self.music_presence_sent = None;

@@ -4406,17 +4406,13 @@ impl RustCord {
         }
     }
 
-    /// Server `g`'s tag as you'd wear it: from its server card if fetched,
-    /// else from the server itself.
+    /// Server `g`'s tag as you'd wear it: from the server itself, else from
+    /// its server card if fetched.
     pub(super) fn primary_guild_of(&self, g: Id) -> discord::model::PrimaryGuild {
-        let gp = self.guild_profiles.get(&g).and_then(|r| r.as_ref().ok());
-        let own = self.store.guilds.get(&g).and_then(|gs| gs.guild.profile.as_ref());
-        discord::model::PrimaryGuild {
-            identity_guild_id: Some(g),
-            identity_enabled: Some(true),
-            tag: gp.and_then(|p| p.tag.clone()).or_else(|| own.and_then(|p| p.tag.clone())),
-            badge: gp.and_then(|p| p.badge_hash.clone()).or_else(|| own.and_then(|p| p.badge.clone())),
-        }
+        let own = self.store.guilds.get(&g).and_then(|gs| gs.guild.profile.as_ref()).map(|p| (p.tag.clone(), p.badge.clone()));
+        let card = || self.guild_profiles.get(&g)?.as_ref().ok().map(|p| (p.tag.clone(), p.badge_hash.clone()));
+        let (tag, badge) = own.or_else(card).unwrap_or_default();
+        discord::model::PrimaryGuild { identity_guild_id: Some(g), identity_enabled: Some(true), tag, badge }
     }
 
     /// Your server tag dropdown (own full profile, and Settings → Profiles'
@@ -4439,16 +4435,17 @@ impl RustCord {
             None => return,
         };
         let t = self.theme.clone();
-        let candidates: Vec<Id> =
-            self.store.guild_order.iter().copied().filter(|g| self.store.guilds.get(g).is_some_and(|gs| gs.guild.features.as_ref().is_some_and(|f| f.iter().any(|f| f == "GUILD_TAGS")))).collect();
-        // Each server's tag text and badge come from its guild profile.
-        for g in &candidates {
-            let asked = egui::Id::new(("tag_picker_asked", g.0));
-            if !self.guild_profiles.contains_key(g) && !ctx.data(|d| d.get_temp::<bool>(asked).unwrap_or(false)) {
-                ctx.data_mut(|d| d.insert_temp(asked, true));
-                self.backend.send(crate::backend::Command::FetchGuildProfile(*g));
-            }
-        }
+        // (A server's tag and badge come with it. Asking for each one's
+        // profile instead was a request for every such server, all at once.)
+        let tagged: Vec<(&discord::model::Guild, &str, Option<String>)> = self
+            .store
+            .guild_order
+            .iter()
+            .filter_map(|g| {
+                let guild = &self.store.guilds.get(g)?.guild;
+                guild.tag().map(|(tag, badge)| (guild, tag, badge))
+            })
+            .collect();
         let mut pick: Option<Option<Id>> = None;
         let search_id = egui::Id::new("tag_picker_search");
         let mut search: String = ctx.data(|d| d.get_temp(search_id)).unwrap_or_default();
@@ -4478,43 +4475,31 @@ impl RustCord {
                     if resp.clicked() {
                         pick = Some(None);
                     }
-                    for g in &candidates {
-                        let Some(gs) = self.store.guilds.get(g) else { continue };
-                        let gp = self.guild_profiles.get(g).and_then(|r| r.as_ref().ok());
-                        let tag = gp.and_then(|p| p.tag.clone()).filter(|t| !t.is_empty());
-                        let found = wanted.is_empty() || gs.guild.name.to_lowercase().contains(&wanted) || tag.as_ref().is_some_and(|t| t.to_lowercase().contains(&wanted));
-                        if (gp.is_some() && tag.is_none()) || !found {
+                    for (guild, tag, badge) in &tagged {
+                        if !wanted.is_empty() && ![guild.name.as_str(), tag].iter().any(|text| text.to_lowercase().contains(&wanted)) {
                             continue;
                         }
-                        let (r, resp) = row(ui, current == Some(*g));
+                        let (r, resp) = row(ui, current == Some(guild.id));
                         let icon_rect = Rect::from_center_size(r.left_center() + vec2(18.0, 0.0), vec2(24.0, 24.0));
-                        match gs.guild.icon_url(48) {
+                        match guild.icon_url(48) {
                             Some(u) => egui::Image::new(u).rounding(7.0).paint_at(ui, icon_rect),
                             None => {
                                 ui.painter().rect_filled(icon_rect, 7.0, overlay(0.16));
-                                ui.painter().with_clip_rect(icon_rect).text(icon_rect.center(), Align2::CENTER_CENTER, super::acronym(&gs.guild.name), FontId::proportional(9.0), t.text_normal);
+                                ui.painter().with_clip_rect(icon_rect).text(icon_rect.center(), Align2::CENTER_CENTER, super::acronym(&guild.name), FontId::proportional(9.0), t.text_normal);
                             }
                         }
                         let name_max = r.width() - 140.0;
                         // One line, "…" when it doesn't fit.
-                        let mut job = egui::text::LayoutJob::simple_singleline(gs.guild.name.clone(), FontId::proportional(14.0), t.header_primary);
+                        let mut job = egui::text::LayoutJob::simple_singleline(guild.name.clone(), FontId::proportional(14.0), t.header_primary);
                         job.wrap = egui::text::TextWrapping::truncate_at_width(name_max);
                         let galley = ui.painter().layout_job(job);
                         ui.painter().galley(pos2(icon_rect.right() + 10.0, r.center().y - galley.size().y / 2.0), galley, t.header_primary);
-                        match &tag {
-                            Some(text) => {
-                                let badge = gp.and_then(|p| p.badge_hash.as_ref()).map(|b| format!("https://cdn.discordapp.com/guild-tag-badges/{g}/{b}.png?size=32"));
-                                super::paint_tag_chip(ui, ui.painter(), r.right() - 30.0 - 70.0, r.center().y, text, badge.as_deref(), &t);
-                            }
-                            None => {
-                                ui.painter().text(r.right_center() - vec2(34.0, 0.0), Align2::RIGHT_CENTER, "…", FontId::proportional(13.0), t.text_muted);
-                            }
-                        }
-                        if resp.clicked() && tag.is_some() {
-                            pick = Some(Some(*g));
+                        super::paint_tag_chip(ui, ui.painter(), r.right() - 30.0 - 70.0, r.center().y, tag, badge.as_deref(), &t);
+                        if resp.clicked() {
+                            pick = Some(Some(guild.id));
                         }
                     }
-                    if candidates.is_empty() {
+                    if tagged.is_empty() {
                         ui.label(RichText::new(crate::i18n::tr("None of your servers has a tag yet.")).size(13.0).color(t.text_muted));
                         ui.add_space(6.0);
                     }
@@ -4546,11 +4531,7 @@ fn avatar_palette(ctx: &egui::Context, user: &User) -> Option<Color32> {
         Some(h) => format!("https://cdn.discordapp.com/avatars/{}/{h}.webp?size=128", user.id),
         None => user.avatar_or_default(128),
     };
-    if let Some([r, g, b]) = crate::palette::get(&uri) {
-        return Some(Color32::from_rgb(r, g, b));
-    }
-    let _ = ctx.try_load_image(&uri, egui::SizeHint::default());
-    None
+    crate::palette::ask(ctx, &uri)
 }
 
 /// A full-profile section heading as Discord sets it: 12 px medium on a

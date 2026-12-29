@@ -728,11 +728,7 @@ where
     for (name, value) in crate::fingerprint::websocket_headers() {
         request = request.header(name, value);
     }
-    let mut order = wreq::header::OrigHeaderMap::with_capacity(crate::fingerprint::WEBSOCKET_HEADER_ORDER.len());
-    for name in crate::fingerprint::WEBSOCKET_HEADER_ORDER {
-        order.insert(name);
-    }
-    let request = request.orig_headers(order);
+    let request = request.orig_headers(crate::fingerprint::header_order(&crate::fingerprint::WEBSOCKET_HEADER_ORDER));
     let connect = async { request.send().await?.into_websocket().await };
     let ws = match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
         Ok(Ok(ws)) => ws,

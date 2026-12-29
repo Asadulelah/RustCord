@@ -455,7 +455,7 @@ impl RustCord {
         });
         self.pins = Some((ch, at, None));
         self.pins_opened = self.ctx.cumulative_pass_nr();
-        (self.pins_next, self.pins_loading) = (None, false);
+        (self.pins_next, self.pins_loading, self.pins_failed) = (None, false, false);
         self.backend.send(crate::backend::Command::FetchPins { channel: ch, before: None });
         self.see_pins(ch);
     }
@@ -570,13 +570,13 @@ impl RustCord {
                                     }
                                 });
                                 let left = scrolled.content_size.y - scrolled.state.offset.y - scrolled.inner_rect.height();
-                                load_more |= next.is_some() && !loading && left < 250.0 && scrolled.content_size.y > scrolled.inner_rect.height();
+                                load_more |= next.is_some() && !loading && !self.pins_failed && left < 250.0 && scrolled.content_size.y > scrolled.inner_rect.height();
                             }
                         }
                     });
             });
         if let (true, Some(before)) = (load_more, next) {
-            self.pins_loading = true;
+            (self.pins_loading, self.pins_failed) = (true, false);
             self.backend.send(crate::backend::Command::FetchPins { channel: ch, before: Some(before) });
         }
         for a in actions {

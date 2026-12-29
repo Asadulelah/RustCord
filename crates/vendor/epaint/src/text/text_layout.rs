@@ -186,6 +186,12 @@ fn layout_section(
         if section_start + byte < *shaped_end {
             continue; // laid out with its run
         }
+        // RustCord: one picture for the whole section (see `TextFormat::picture`).
+        if 0.0 < format.picture {
+            let advance_width = if chr_index == 0 { format.picture } else { 0.0 };
+            push_gap(font, paragraph, section_index, chr, advance_width, line_height, pixels_per_point);
+            continue;
+        }
         if emoji_rest == 0 && starts_shaped_run(chr) {
             if let Some(end) = layout_shaped_run(font, job, section_index, section_start + byte, paragraph, line_height, pixels_per_point) {
                 *shaped_end = end;
@@ -206,22 +212,7 @@ fn layout_section(
                 emoji_rest = crate::emoji::emoji_len(&emoji_chars, chr_index).unwrap_or(1) - 1;
                 crate::emoji::advance(format.font_id.size)
             };
-            let x_whole = (paragraph.cursor_x * pixels_per_point).round();
-            paragraph.glyphs.push(Glyph {
-                chr,
-                pos: pos2(x_whole / pixels_per_point, f32::NAN),
-                advance_width,
-                line_height,
-                font_impl_height: font.row_height(),
-                font_impl_ascent: font.ascent(),
-                font_height: font.row_height(),
-                font_ascent: font.ascent(),
-                uv_rect: Default::default(),
-                section_index,
-                bidi_level: 0,
-                unsnapped: false,
-            });
-            paragraph.cursor_x += advance_width;
+            push_gap(font, paragraph, section_index, chr, advance_width, line_height, pixels_per_point);
             last_glyph_id = None;
         } else {
             if next_is_combining_mark(section_text, byte + chr.len_utf8()) && !is_combining_mark(chr) && !chr.is_control() {
@@ -264,6 +255,35 @@ fn layout_section(
             last_glyph_id = Some(glyph_info.id);
         }
     }
+}
+
+/// RustCord: a character a picture is drawn for, with no glyph of its own:
+/// `advance_width` of room, from a whole pixel on.
+fn push_gap(
+    font: &Font,
+    paragraph: &mut Paragraph,
+    section_index: u32,
+    chr: char,
+    advance_width: f32,
+    line_height: f32,
+    pixels_per_point: f32,
+) {
+    let x_whole = (paragraph.cursor_x * pixels_per_point).round();
+    paragraph.glyphs.push(Glyph {
+        chr,
+        pos: pos2(x_whole / pixels_per_point, f32::NAN),
+        advance_width,
+        line_height,
+        font_impl_height: font.row_height(),
+        font_impl_ascent: font.ascent(),
+        font_height: font.row_height(),
+        font_ascent: font.ascent(),
+        uv_rect: Default::default(),
+        section_index,
+        bidi_level: 0,
+        unsnapped: false,
+    });
+    paragraph.cursor_x += advance_width;
 }
 
 /// RustCord: subpixel positioning. A glyph sits on the whole pixel left of

@@ -297,6 +297,9 @@ pub(super) const IMAGE_EXTS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
 // ---- state ---------------------------------------------------------------------
 
+/// What the settings of a server or channel are drawn in, over the app.
+pub(super) const LAYER: &str = "server_settings";
+
 fn state_id() -> egui::Id {
     egui::Id::new("server_settings_state")
 }
@@ -1395,7 +1398,7 @@ impl RustCord {
                         }
                     }
                 }
-                // The tag card and the tag picker show the same profile.
+                // The tag card shows the same profile.
                 if let Ok(profile) = discord::model::GuildProfile::deserialize(&v) {
                     self.guild_profiles.insert(g, Ok(profile));
                 }
@@ -1405,8 +1408,12 @@ impl RustCord {
                 let Some(g) = guild else { return };
                 st.tag = Some(Edit::new(TagDraft::from_value(&v)));
                 st.load_profile(&v);
-                // The tag card and the tag picker show the same profile.
+                // The tag card shows the same profile, and the tag picker the
+                // server's tag.
                 if let Ok(profile) = discord::model::GuildProfile::deserialize(&v) {
+                    if let Some(gs) = self.store.guilds.get_mut(&g) {
+                        gs.guild.profile = Some(discord::model::GuildTag { tag: profile.tag.clone(), badge: profile.badge_hash.clone() });
+                    }
                     self.guild_profiles.insert(g, Ok(profile));
                 }
                 self.api_results.insert(tag_profile(g), Ok(v));
@@ -1629,6 +1636,10 @@ impl RustCord {
                     Ok(img) => {
                         self.ctx.forget_image(ICON_PREVIEW);
                         self.ctx.include_bytes(ICON_PREVIEW, egui::load::Bytes::Shared(img.bytes));
+                        // (Its main colour, for the default banner.)
+                        if let Ok(egui::load::ImagePoll::Ready { image }) = self.ctx.try_load_image(ICON_PREVIEW, egui::SizeHint::default()) {
+                            crate::palette::remember(ICON_PREVIEW, crate::palette::pair(bytemuck::cast_slice(&image.pixels), image.size[0], image.size[1]));
+                        }
                         st.icon = IconEdit::New { data_uri: img.data_uri.into() };
                     }
                     Err(e) => self.toast(e, true),
@@ -1956,7 +1967,7 @@ impl RustCord {
         let col_w = (content.width() - 140.0).clamp(240.0, 740.0);
         let col_left = content.left() + 40.0;
 
-        egui::Area::new(egui::Id::new("server_settings")).order(Order::Foreground).fixed_pos(rect.min).constrain(false).show(ctx, |ui| {
+        egui::Area::new(egui::Id::new(LAYER)).order(Order::Foreground).fixed_pos(rect.min).constrain(false).show(ctx, |ui| {
             // Covers the app: clicks and hover stop here.
             ui.allocate_exact_size(rect.size(), Sense::click());
             ui.painter().rect_filled(side, 0.0, t.bg_secondary);
@@ -2567,8 +2578,16 @@ impl RustCord {
             ui.vertical(|ui| {
                 ui.set_width(left_w);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                if back_link(ui, t).clicked() && st.can_leave(now) {
+                let back = back_link(ui, t);
+                // (Discord's "+" for another role, level with "Back".)
+                let creating = st.busy(|p| matches!(p, Pending::CreateRole));
+                let at = Rect::from_center_size(pos2(back.rect.left() + left_w - 16.0, back.rect.center().y), vec2(24.0, 24.0));
+                let add = super::put_over(ui, at, |ui: &mut Ui| icon_button(ui, t, icon::ADD, grant & MANAGE_ROLES != 0 && !creating)).on_hover_text(tr("Create Role"));
+                add.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !creating, tr("Create Role")));
+                if back.clicked() && st.can_leave(now) {
                     st.role_sel = None;
+                } else if add.clicked() && st.can_leave(now) {
+                    acts.push(Act::CreateRole);
                 }
                 ui.add_space(12.0);
                 let order = roles.iter().filter(|r| r.id != g).chain(roles.iter().filter(|r| r.id == g));
@@ -3503,12 +3522,8 @@ fn input(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, hint: &str, ro
         .stroke(Stroke::new(1.0_f32, overlay(0.2)))
         .inner_margin(Margin::symmetric(10.0, 8.0))
         .show(ui, |ui| {
-            // (Emoji in a name or topic show as pictures.)
-            super::emoji_text_edit(ui, text, rows > 1, FontId::proportional(15.0), t.text_normal, |edit| {
-                let edit = if rows > 1 { edit.desired_rows(rows) } else { edit };
-                edit.id(id).frame(false).hint_text(tr(hint)).char_limit(limit).desired_width((width - 22.0).max(40.0))
-            })
-            .response
+            let edit = if rows > 1 { TextEdit::multiline(text).desired_rows(rows) } else { TextEdit::singleline(text) };
+            ui.add(edit.id(id).frame(false).font(FontId::proportional(15.0)).text_color(t.text_normal).hint_text(tr(hint)).char_limit(limit).desired_width((width - 22.0).max(40.0)))
         });
     if out.inner.has_focus() {
         ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, t.text_link));

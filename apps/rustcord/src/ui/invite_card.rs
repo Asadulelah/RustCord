@@ -120,7 +120,29 @@ pub(super) fn guild_icon(ui: &Ui, t: &Theme, rect: Rect, guild: Id, icon: Option
     }
 }
 
-/// The newer card's banner: Discord's radial gradient of the server's colour
+/// The main colour of a server's icon, once the picture is there (asked for
+/// until then).
+pub(super) fn icon_color(ui: &Ui, guild: Id, hash: &str) -> Option<Color32> {
+    let uri = super::popups::card_cache(ui, ("icon_color", guild, hash));
+    crate::palette::ask(ui.ctx(), uri.get_or_init(|| crate::palette::server_icon(guild, hash)))
+}
+
+/// A server's banner colour as Discord picks it: the one chosen for it, else
+/// its icon's main colour, else the theme's.
+pub(super) fn banner_color(ui: &Ui, t: &Theme, p: &discord::model::GuildProfile) -> Color32 {
+    p.brand_color()
+        .map(crate::style::rgb)
+        .or_else(|| icon_color(ui, p.id, p.icon_hash.as_deref()?))
+        .unwrap_or_else(|| t.server_banner())
+}
+
+/// A server's banner in its colour.
+pub(super) fn paint_banner(ui: &Ui, rect: Rect, color: Color32, rounding: impl Into<Rounding>) {
+    let tex = banner_gradient(ui.ctx(), color);
+    egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), rect.size())).rounding(rounding).paint_at(ui, rect);
+}
+
+/// Discord's radial gradient of a banner's colour
 /// (`radial-gradient(105.43% 127.05% at 50.1% 127.05%, lighter 20.65%,
 /// colour 85.16%)`), made once per colour.
 fn banner_gradient(ctx: &egui::Context, color: Color32) -> egui::TextureHandle {
@@ -129,7 +151,8 @@ fn banner_gradient(ctx: &egui::Context, color: Color32) -> egui::TextureHandle {
         return tex;
     }
     let (w, h) = (100usize, 24usize);
-    let light = color.lerp_to_gamma(Color32::WHITE, 0.3);
+    let [r, g, b] = crate::palette::brighter([color.r(), color.g(), color.b()]);
+    let light = Color32::from_rgb(r, g, b);
     let mut img = egui::ColorImage::new([w, h], color);
     for y in 0..h {
         for x in 0..w {
@@ -507,9 +530,7 @@ impl RustCord {
         // Banner: the server's discovery banner, else its colour.
         let banner = Rect::from_min_size(rect.min, vec2(w, 72.0)).shrink2(vec2(1.0, 0.0)).translate(vec2(0.0, 1.0));
         let top = Rounding { nw: 15.0, ne: 15.0, sw: 0.0, se: 0.0 };
-        let brand = p.brand_color().map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)).unwrap_or(t.accent);
-        let tex = banner_gradient(ui.ctx(), brand);
-        egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), banner.size())).rounding(top).paint_at(ui, banner);
+        paint_banner(ui, banner, banner_color(ui, t, &p), top);
         if has("DISCOVERABLE") {
             if let Some(url) = p.banner_url() {
                 super::paint_cover(ui, banner, &super::chat_anim(ui, banner, &url), top);

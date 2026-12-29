@@ -1310,8 +1310,7 @@ impl RustCord {
         // but not Spotify, which only the connection's "Display Spotify as
         // your status" hides (the poll checks it). So GameActivityToggle can
         // hide the game and keep the music showing (#466).
-        let fresh = std::mem::take(&mut self.spotify_fresh);
-        self.backend.send(Command::SpotifyPoll { user, fresh });
+        self.backend.send(Command::SpotifyPoll(user));
     }
 
     /// What SoundCloud plays in a browser goes into your presence ("Listening

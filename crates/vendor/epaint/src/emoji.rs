@@ -152,6 +152,26 @@ fn is_text_default(c: u32) -> bool {
         | 0x2B05..=0x2B55 | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x1F170..=0x1F17F | 0x1F321..=0x1F3FF)
 }
 
+/// The emoji sequence that character `at` of `text` belongs to, if it does to
+/// one (all of them in characters): the keyboard and the mouse take it as one.
+pub fn emoji_at(text: &str, at: usize) -> Option<std::ops::Range<usize>> {
+    if !may_contain(text) {
+        return None;
+    }
+    // (From the start on: only that tells which two letters make a flag.)
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = 0;
+    while start <= at {
+        let len = emoji_len(&chars, start);
+        let end = start + len.unwrap_or(1);
+        if at < end {
+            return len.map(|_| start..end);
+        }
+        start = end;
+    }
+    None
+}
+
 /// Length (in chars) of the emoji sequence starting at `i`, if there is one.
 pub fn emoji_len(chars: &[char], i: usize) -> Option<usize> {
     let c = *chars.get(i)? as u32;

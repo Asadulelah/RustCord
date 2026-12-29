@@ -234,7 +234,7 @@ pub enum Command {
     VoiceMicApp { gen: u64, channel: Id, app: Option<String>, volume: f32 },
     /// Look at what your Spotify is playing and put it in (or take it out of) your
     /// presence (when the Spotify connection's "Display Spotify as your status" is on).
-    SpotifyPoll { user: Id, fresh: bool },
+    SpotifyPoll(Id),
     /// Take every activity out of your presence, the ones being looked up too.
     HideActivities,
     /// "Listening to SoundCloud" (`crate::soundcloud`): `share` is whether
@@ -1290,8 +1290,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // MusicRichPresence (Rencord): polled only while its config says so.
     let (music_presence, music_presence_rx) = unbounded_channel();
     tokio::spawn(crate::music_rich_presence::run(music_presence_rx, presence.clone()));
-    // Bumped by every login: a look started under the last account doesn't
-    // put its token or its track into the next one's.
+    // Bumped by every login, and when its connections change: a look started
+    // before doesn't put its token or its track into what comes after.
     let spotify_login = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let rpc_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     // CustomRPC's own generation: its activity takes the same asset maps as
@@ -1317,12 +1317,14 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
         tokio::spawn(relationship_queue(rx));
         tx
     };
-    // Messages, one at a time and in order (see `send_queue`).
-    let send_queue = {
+    // Messages, one at a time and in order (see `send_queue`). Every login has
+    // a queue of its own: none waits behind what the last account still sends.
+    let new_send_queue = || {
         let (tx, rx) = unbounded_channel::<SendJob>();
         tokio::spawn(self::send_queue(rx));
         tx
     };
+    let mut send_queue = new_send_queue();
 
     let mut toggles = VoiceToggles::default();
     loop {
@@ -1355,6 +1357,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 em = base.for_session(session);
                 http = Http::for_session(token.clone());
+                send_queue = new_send_queue();
                 new_ack_session(&mut ack_queue, &mut ack_token);
                 status_saves = Default::default();
                 // The last account's Spotify token and track aren't this one's,
@@ -1423,7 +1426,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     presence.lock().map(|mut p| p.start(gtx.clone(), move || em.emit(Event::CustomStatusExpired))).unwrap_or_default()
                 };
                 let (em2, http2, presence2, regions2) = (em.clone(), http.clone(), presence.clone(), regions.clone());
-                let spotify2 = spotify_token.clone();
+                let (spotify2, looks2) = (spotify_token.clone(), spotify_login.clone());
                 tokio::spawn(async move {
                     log::info!("gateway: connecting");
                     let emit = move |mut e: GatewayEvent| {
@@ -1451,13 +1454,15 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                                 }
                                 // An account was linked, unlinked or changed
                                 // (such as "Display Spotify as your status").
-                                "USER_CONNECTIONS_UPDATE" => {
-                                    http2.know_connections(None);
-                                    if let Ok(mut c) = spotify2.lock() {
-                                        *c = None;
-                                    }
-                                }
+                                "USER_CONNECTIONS_UPDATE" => http2.know_connections(None),
                                 _ => {}
+                            }
+                            // Your status looks Spotify up anew with them.
+                            if matches!(name.as_str(), "READY" | "USER_CONNECTIONS_UPDATE") {
+                                looks2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                if let Ok(mut c) = spotify2.lock() {
+                                    *c = None;
+                                }
                             }
                         }
                         em2.emit(Event::Gateway(e));
@@ -1930,14 +1935,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     p.hide_activities();
                 }
             }
-            Command::SpotifyPoll { user, fresh } => {
+            Command::SpotifyPoll(user) => {
                 use std::sync::atomic::Ordering::SeqCst;
-                // (A new gateway session knows nothing of what was sent before.)
-                if fresh {
-                    if let Ok(mut s) = spotify_now.lock() {
-                        *s = None;
-                    }
-                }
                 if spotify_busy.swap(true, SeqCst) {
                     continue;
                 }

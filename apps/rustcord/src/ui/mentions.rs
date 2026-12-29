@@ -52,14 +52,16 @@ const PAD_BOTTOM: f32 = 8.0;
 
 /// The "@word" or "#word" ending at the caret (a character index), if the
 /// caret is in one: the sigil, its index and the word. The sigil has to
-/// start a word, so an e-mail address isn't one.
+/// start a word (or follow a "(", as in Discord), so an e-mail address isn't
+/// one.
 pub fn query_at(text: &str, caret: usize) -> Option<(char, usize, String)> {
     let chars: Vec<char> = text.chars().take(caret).collect();
     if chars.len() < caret {
         return None;
     }
-    let at = chars.iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
-    let sigil = *chars.get(at).filter(|c| matches!(c, '@' | '#' | ':'))?;
+    let word = chars.iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
+    let at = (word..chars.len()).find(|&i| matches!(chars[i], '@' | '#' | ':') && (i == word || chars[i - 1] == '('))?;
+    let sigil = chars[at];
     if caret - at > 33 {
         return None;
     }
@@ -253,6 +255,14 @@ impl Entry {
     }
 }
 
+/// Whether a mention can stand right behind `c`: a space, a Markdown marker
+/// (`||@everyone||`) or other punctuation, but no word, link or e-mail
+/// address, and nothing that makes it plain text (`\@name`). Discord is
+/// laxer still: only e-mail addresses are none to it.
+fn mention_after(c: char) -> bool {
+    !c.is_alphanumeric() && !matches!(c, '@' | '#' | '<' | '&' | '/' | '\\' | '=' | '`')
+}
+
 /// `text` with each "@name" (or "#name": `sigil`) from `names` (name →
 /// mention) made a real mention. The longest name wins ("@Mod Team" over "@Mod"), it has to be a
 /// whole word, and code spans are left alone.
@@ -279,14 +289,20 @@ fn find_names<'a>(text: &str, sigil: char, names: &'a [(String, String)]) -> Vec
         if c == '`' {
             code = !code;
         }
-        if c == sigil && !code && prev.is_none_or(char::is_whitespace) {
+        if c == sigil && !code && prev.is_none_or(mention_after) {
             let after = &text[i + 1..];
+            // (`__@name__`: the underscores behind it are the ones in front of it.)
+            let marks = &text[text[..i].trim_end_matches('_').len()..i];
             let hit = names
                 .iter()
                 .filter(|(name, _)| {
                     !name.is_empty()
                         && after.get(..name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name))
-                        && !after[name.len()..].chars().next().is_some_and(|n| n.is_alphanumeric() || n == '_' || (sigil == '#' && n == '-'))
+                        && {
+                            let rest = &after[name.len()..];
+                            let rest = rest.strip_prefix(marks).unwrap_or(rest);
+                            !rest.starts_with(|n: char| n.is_alphanumeric() || n == '_' || (sigil == '#' && n == '-'))
+                        }
                 })
                 .max_by_key(|(name, _)| name.len());
             if let Some((name, mention)) = hit {
@@ -330,8 +346,9 @@ fn list_by_edit(edit: Rect, screen: Rect, height: f32) -> Rect {
     Rect::from_min_size(pos2(edit.left(), top), vec2(edit.width(), view))
 }
 
-/// `content` with each `<@id>`, `<@&id>` and `<#id>` that stands as a word of
-/// its own as the text `name` gives for it ('@', '&' or '#', and the ID).
+/// `content` with each `<@id>`, `<@&id>` and `<#id>` that stands where
+/// [`mention_after`] allows as the text `name` gives for it ('@', '&' or '#',
+/// and the ID).
 fn name_mentions(content: &str, mut name: impl FnMut(char, Id) -> Option<String>) -> String {
     let mut out = String::with_capacity(content.len());
     let mut rest = content;
@@ -346,7 +363,7 @@ fn name_mentions(content: &str, mut name: impl FnMut(char, Id) -> Option<String>
             (.., Some(id)) => ('#', id),
             _ => (' ', ""),
         };
-        let alone = out.chars().next_back().is_none_or(char::is_whitespace);
+        let alone = out.chars().next_back().is_none_or(mention_after);
         match id.parse::<u64>().ok().filter(|_| alone).and_then(|id| name(sigil, Id(id))) {
             Some(shown) => {
                 out.push_str(&shown);
@@ -1209,6 +1226,31 @@ mod tests {
         assert!(pill_spans("@twisted hum", &[]).is_empty());
     }
 
+    /// The format bar's Bold, Spoiler… around a mention: it stays one.
+    #[test]
+    fn a_mention_stays_one_inside_markdown() {
+        let picked = [
+            PickedMention { sigil: '@', name: "everyone".into(), user: None, color: 0 },
+            PickedMention { sigil: '@', name: "Mod".into(), user: None, color: 0 },
+            PickedMention { sigil: '#', name: "general".into(), user: None, color: 0 },
+        ];
+        let names = [("Mod".to_string(), "<@&4>".to_string()), ("everyone".to_string(), "@everyone".to_string())];
+        for around in ["||", "**", "*", "__", "_", "___", "~~", "**__", "__**", "||***", "||__~~"] {
+            let back: String = around.chars().rev().collect();
+            let at = around.chars().count();
+            assert_eq!(pill_spans(&format!("{around}@everyone{back}"), &picked), [(at, 9, 0)], "{around}");
+            assert_eq!(pill_spans(&format!("{around}#general{back} hi"), &picked), [(at, 8, 0)], "{around}");
+            assert_eq!(replace_names(&format!("{around}@Mod{back}"), '@', &names), format!("{around}<@&4>{back}"));
+            let shown = name_mentions(&format!("{around}<@&4>{back}"), |_, _| Some("@Mod".into()));
+            assert_eq!(shown, format!("{around}@Mod{back}"));
+        }
+        assert_eq!(replace_names("hey (@Mod), \"@mod\" ok,@Mod!", '@', &names), "hey (<@&4>), \"<@&4>\" ok,<@&4>!");
+        // Part of a longer name, a link, an address, code, or plain text on purpose.
+        for text in ["_@Mod_team_", "__@Mod_x__", "@Mod_", "https://a.b/@Mod", "https://a.b/?u=@Mod", "x@Mod", "@@Mod", "\\@Mod", "`@Mod`", "``@Mod``", "<@Mod>"] {
+            assert_eq!(replace_names(text, '@', &names), text);
+        }
+    }
+
     #[test]
     fn plus_colon_at_the_start_asks_for_a_reaction() {
         assert_eq!(reaction_at("+:", 2), Some(('R', 0, String::new())));
@@ -1238,6 +1280,8 @@ mod tests {
         assert_eq!(query_at("hi @fer", 7), Some(('@', 3, "fer".into())));
         assert_eq!(query_at("hi @fer", 5), Some(('@', 3, "f".into())));
         assert_eq!(query_at("see #gen", 8), Some(('#', 4, "gen".into())));
+        assert_eq!(query_at("see (#gen", 9), Some(('#', 5, "gen".into())));
+        assert_eq!(query_at("me(@fer", 7), Some(('@', 3, "fer".into())));
         assert_eq!(query_at("#", 1), Some(('#', 0, String::new())));
         // A heading ("# Title") isn't a channel query; an old-style tag stays an "@" one.
         assert_eq!(query_at("# Title", 7), None);

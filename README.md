@@ -854,7 +854,8 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   are kept in `%LOCALAPPDATA%\RustCord`, encrypted for your Windows account, and deleted when
   you log out. On Linux they're in `~/.cache/rustcord`, on macOS in
   `~/Library/Caches/dev.RustCord.RustCord`, in a folder only your user can open, but not
-  encrypted there yet.
+  encrypted there yet. The two cookies Discord knows your device by are kept in the same place,
+  as a browser would, until you reset or uninstall RustCord.
 
 <details>
 <summary><b>Everything RustCord connects to</b></summary>
@@ -997,7 +998,14 @@ a server, in some reports just after Discord had asked for a captcha.
 1. Look for an email from Discord, in the spam folder too.
 2. Set a new password with the button in that email.
 3. Log in to Discord's own app or [discord.com](https://discord.com/login) first, and don't keep
-   trying in RustCord: repeated logins make it worse.
+   trying in RustCord: repeated logins make it worse. If the account is suspended for a time,
+   stay out of RustCord until that is over.
+4. To help find the cause, [open an issue](https://github.com/VRonGitHub/RustCord/issues) with
+   your version, your system, what you did just before, and the files `rustcord.log` and
+   `rustcord-previous.log`. On Windows they're in `%APPDATA%\RustCord\RustCord\config`, on Linux in
+   `~/.config/rustcord` and on macOS in `~/Library/Application Support/dev.RustCord.RustCord`.
+   Copy them before RustCord starts again, as it keeps only the last two runs. They never
+   contain your token, but can name servers, channels and people.
 
 That usually ends it. If it doesn't, only [Discord's support](https://dis.gd/contact) can help.
 RustCord can't see or change what Discord decides about an account. For friend requests and

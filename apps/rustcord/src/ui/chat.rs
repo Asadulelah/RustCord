@@ -774,6 +774,9 @@ fn a_mention_written_out_goes_whole() {
 fn keep_caret_off_atoms(ui: &Ui, id: egui::Id, out: &mut egui::text_edit::TextEditOutput, text: &str, picked: &[crate::features::PickedMention], before: Option<usize>) {
     let Some(r) = out.state.cursor.char_range() else { return };
     let was = (r.primary.index, r.secondary.index);
+    // (Only keys go by direction. A drag would jump between a pill's two
+    // sides, as `before` is where the last frame left the caret.)
+    let before = before.filter(|_| !ui.input(|i| i.pointer.primary_down()));
     let to = off_atoms(was, &keyboard_atoms(text, picked), before);
     if to == was {
         return;
@@ -860,22 +863,18 @@ fn subtext_only_at_line_starts_outside_code() {
     assert_eq!(subtext_runs("é -# x\n-# 🎵\na\n```\n-# b\n```\n-# "), [7..12, 27..30]);
 }
 
-/// Message-box layout: normal text; for each emoji an invisible run one
-/// picture wide (the picture is painted on top by [`paint_composer_emoji`]);
-/// and each mention pill in its colour, with room for its padding (its
-/// background is painted by [`paint_composer_pills`]). Pills are drawn here
-/// even when `color` is transparent for typing effects: nobody types one.
+/// Message-box layout: normal text; each emoji as one character as wide as
+/// its picture (painted on top by [`paint_composer_emoji`]), so the caret and
+/// a selection go around it; and each mention pill in its colour, with room
+/// for its padding (its background is painted by [`paint_composer_pills`]).
+/// Pills are drawn here even when `color` is transparent for typing effects:
+/// nobody types one.
 fn composer_layout(ui: &Ui, t: &crate::style::Theme, text: &str, picked: &[crate::features::PickedMention], font: FontId, color: Color32, wrap: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap;
     let normal = egui::TextFormat::simple(font.clone(), color);
     let row_h = ui.fonts(|f| f.row_height(&font));
-    let hidden = egui::TextFormat {
-        font_id: FontId::proportional(1.0),
-        color: Color32::TRANSPARENT,
-        line_height: Some(row_h),
-        ..Default::default()
-    };
+    let picture = egui::TextFormat { line_height: Some(row_h), picture: COMPOSER_EMOJI, ..egui::TextFormat::simple(font.clone(), Color32::TRANSPARENT) };
     let chars: Vec<char> = text.chars().collect();
     let emoji = composer_emoji_spans(text);
     let pills = composer_pills(text, picked, &emoji);
@@ -898,8 +897,7 @@ fn composer_layout(ui: &Ui, t: &crate::style::Theme, text: &str, picked: &[crate
         }
         let run: String = chars[i..end].iter().collect();
         if emoji.iter().any(|&(s, _, _)| s == i) {
-            // The gap goes before the (invisible) characters.
-            job.append(&run, COMPOSER_EMOJI + pad(i), hidden.clone());
+            job.append(&run, pad(i), picture.clone());
         } else if let Some(&(_, _, c)) = pills.iter().find(|&&(s, n, _)| s <= i && i < s + n) {
             let format = egui::TextFormat { font_id: crate::style::medium(font.size), color: pill_colors(t, c).0, line_height: Some(row_h), ..Default::default() };
             job.append(&run, pad(i), format);
@@ -1010,7 +1008,7 @@ fn paint_misspellings(ui: &Ui, out: &egui::text_edit::TextEditOutput, text: &str
     }
 }
 
-/// Paint the emoji pictures over the gaps [`composer_layout`] left.
+/// Paint the emoji pictures over the room [`composer_layout`] left.
 /// `shift`: how far the character at an index is moved right now (typing effects).
 fn paint_composer_emoji(ui: &Ui, out: &egui::text_edit::TextEditOutput, text: &str, shift: &dyn Fn(usize) -> egui::Vec2) {
     let spans = composer_emoji_spans(text);
@@ -1031,7 +1029,7 @@ fn paint_composer_emoji(ui: &Ui, out: &egui::text_edit::TextEditOutput, text: &s
     for (start, _, url) in spans {
         let Some(&(x, row)) = glyphs.get(start) else { continue };
         let size = COMPOSER_EMOJI - 2.0;
-        let r = Rect::from_min_size(out.galley_pos + vec2(x - COMPOSER_EMOJI + 1.0, row.center().y - size / 2.0) + shift(start), vec2(size, size));
+        let r = Rect::from_min_size(out.galley_pos + vec2(x + 1.0, row.center().y - size / 2.0) + shift(start), vec2(size, size));
         if !painter.clip_rect().intersects(r) {
             continue;
         }
@@ -7617,7 +7615,7 @@ impl RustCord {
                     let plugin_buttons: Vec<_> = plugin_buttons.iter().copied().filter(|_| fits(true)).collect();
                     let w = (ui.available_width() - (buttons * 40.0 + 12.0) - mic_room).max(60.0);
                     // Emoji show as pictures while you type, like Discord: the
-                    // layouter leaves a gap for each and the images go on top.
+                    // layouter leaves room for each and the images go on top.
                     // (With typing effects the letters are laid out invisible and
                     // painted below, moved and coloured.)
                     let mut fx_style = super::typing_fx::Style::from_prefs(&self.prefs);

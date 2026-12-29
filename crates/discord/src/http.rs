@@ -5,11 +5,14 @@
 //! an ordinary client.
 
 use crate::model::{read, read_list, AllowedMentions, Channel, Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, Upload, UploadData, User, UserProfile, VoiceMessageMeta};
-use crate::{guard, ratelimit, reqlog};
+use crate::ratelimit::{self, Limits};
+use crate::{guard, reqlog};
 use anyhow::{anyhow, Result};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
+use wreq::cookie::{CookieStore, Jar};
 
 /// The API version Discord's web client speaks (`GLOBAL_ENV.API_VERSION`).
 /// v10 also refuses some of its calls (ringing: "Missing Permissions").
@@ -47,6 +50,11 @@ impl std::fmt::Display for ApiError {
 impl std::error::Error for ApiError {}
 
 impl ApiError {
+    /// A request that isn't sent: Discord wants none like it for `wait`.
+    fn held_back(wait: Duration) -> ApiError {
+        ApiError { status: 429, code: None, message: "You are being rate limited.".into(), retry_after: Some(wait) }
+    }
+
     /// Discord's error code behind `e`, if Discord refused the request.
     pub fn code_of(e: &anyhow::Error) -> Option<u64> {
         e.downcast_ref::<ApiError>().and_then(|a| a.code)
@@ -85,6 +93,8 @@ pub struct Http {
     token: std::sync::Arc<std::sync::RwLock<Option<String>>>,
     /// Whether Discord still takes the login (see [`Http::login_refused`]).
     login: std::sync::Arc<LoginState>,
+    /// What it may still ask, and when.
+    limits: std::sync::Arc<Limits>,
     /// Discord's token for your Spotify connection, kept a while (see `spotify`).
     pub(crate) spotify: std::sync::Arc<crate::spotify::TokenCache>,
 }
@@ -754,7 +764,7 @@ pub fn rate_limit_count() -> u64 {
 /// request) for as long as Discord asks; the caller then tries again. Says
 /// what Discord asked for, or gives the error of a message it won't take
 /// ([`ApiError::final_429`]).
-async fn rate_limited(route: &str, resp: wreq::Response) -> std::result::Result<String, ApiError> {
+async fn rate_limited(limits: &Limits, route: &str, resp: wreq::Response) -> std::result::Result<String, ApiError> {
     let header = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse::<f64>().ok());
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     if let Some(refused) = ApiError::final_429(&v) {
@@ -769,13 +779,19 @@ async fn rate_limited(route: &str, resp: wreq::Response) -> std::result::Result<
     RATE_LIMITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     guard::rate_limited();
     log::warn!("rate limited{} on {route}, retrying in {secs}s", if global { " (global)" } else { "" });
-    ratelimit::limited(route, secs, global);
+    limits.limited(route, secs, global);
     Ok(format!("rate limited{}: retry in {secs:.1} s", if global { " (everything)" } else { "" }))
+}
+
+/// The answer to a request whose route is held for `wait`, as Discord gives it.
+fn too_soon(wait: Duration) -> (u16, Value) {
+    let held = ApiError::held_back(wait);
+    (held.status, json!({ "message": held.message, "retry_after": wait.as_secs_f64() }))
 }
 
 /// Send `req` and read its answer, noting both in the Request Log. A 429
 /// holds the route and gives `None`: send it again.
-async fn answer(req: wreq::RequestBuilder, route: &str, trace: &mut Option<Sent>) -> Result<Option<(StatusCode, String)>> {
+async fn answer(limits: &Limits, req: wreq::RequestBuilder, route: &str, trace: &mut Option<Sent>) -> Result<Option<(StatusCode, String)>> {
     let resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
@@ -785,13 +801,13 @@ async fn answer(req: wreq::RequestBuilder, route: &str, trace: &mut Option<Sent>
         }
     };
     let status = resp.status();
-    ratelimit::update(route, resp.headers());
     if status == StatusCode::TOO_MANY_REQUESTS {
-        let limited = rate_limited(route, resp).await;
+        let limited = rate_limited(limits, route, resp).await;
         Sent::done(trace, Some(429), 0, Some(limited.as_ref().map_or_else(ToString::to_string, Clone::clone)));
         limited?;
         return Ok(None);
     }
+    limits.update(route, resp.headers());
     match resp.text().await {
         Ok(text) => {
             Sent::done(trace, Some(status.as_u16()), text.len(), None);
@@ -894,8 +910,10 @@ fn discord_headers() -> reqwest::header::HeaderMap {
     put("sec-fetch-dest", "empty".into());
     put("sec-fetch-mode", "cors".into());
     put("sec-fetch-site", "same-origin".into());
+    // (Over HTTP/1.1, see [`discord_client`]. A browser's `Priority` goes
+    // with HTTP/2 only.)
     if !cfg!(target_os = "macos") {
-        put("priority", "u=1, i".into());
+        put("connection", "keep-alive".into());
     }
     h
 }
@@ -927,6 +945,24 @@ fn identified(client: &wreq::Client, method: Method, url: &str, headers: reqwest
     }
 }
 
+/// `req` without a body. A write says that it is empty, as a browser's does
+/// and as Discord wants it: over HTTP/1.1 the library leaves that out.
+fn bodyless(req: wreq::RequestBuilder, method: &Method) -> wreq::RequestBuilder {
+    if *method == Method::PUT || *method == Method::POST {
+        req.header("content-length", "0")
+    } else {
+        req
+    }
+}
+
+/// `req` with its JSON `body`, if it has one.
+fn with_body(req: wreq::RequestBuilder, method: &Method, body: Option<&Value>) -> wreq::RequestBuilder {
+    match body {
+        Some(body) => req.json(body),
+        None => bodyless(req, method),
+    }
+}
+
 /// The page of Discord you have open, as its address on discord.com ("" until
 /// there is one).
 static PAGE: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
@@ -948,29 +984,79 @@ fn referer(page: &str) -> String {
 /// The connection to discord.com: one for the whole run, as a browser tab
 /// has one. Every session's requests and the login page's (see
 /// [`page_request`]) go out on it, and with its cookies, which it keeps the
-/// way a browser does for the site (in memory: none outlive the run). So the
-/// login Discord hands out and the client that uses it are one and the same
-/// (#153). The headers are added to each request, because the identity is
-/// only complete once the login page has said what it reports.
+/// way a browser does for the site (see [`Cookies`]). So the login Discord
+/// hands out and the client that uses it are one and the same (#153). The
+/// headers are added to each request, because the identity is only complete
+/// once the login page has said what it reports.
 pub(crate) fn discord_client() -> wreq::Client {
-    static CLIENT: std::sync::OnceLock<wreq::Client> = std::sync::OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            let builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation());
-            // Since 2026-12-23 Cloudflare in front of Discord answers 403
-            // "internal network error" (code 40333) to every request over
-            // HTTP/2 from the Chrome profile, whatever its headers. The same
-            // handshake over HTTP/1.1 is served, as is Safari's over HTTP/2.
-            let builder = if cfg!(target_os = "macos") { builder } else { builder.http1_only() };
-            builder
-                .cookie_store(true)
-                // (As before: a request that is redirected isn't followed.)
-                .redirect(wreq::redirect::Policy::none())
-                .timeout(Duration::from_secs(30))
-                .build()
-                .expect("failed to build HTTP client")
-        })
-        .clone()
+    static CLIENT: OnceLock<wreq::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| browser_client().cookie_provider(COOKIES.clone()).build().expect("failed to build HTTP client")).clone()
+}
+
+static COOKIES: LazyLock<Arc<Cookies>> = LazyLock::new(Default::default);
+
+/// discord.com's cookies. Those with a date on them outlive the run: the two
+/// IDs Discord knows a device by, for five years. Without them every start
+/// looked like a new device that had come by a login.
+#[derive(Default)]
+struct Cookies {
+    jar: Jar,
+    /// Told what lasts whenever that changes.
+    keep: OnceLock<fn(String)>,
+}
+
+impl Cookies {
+    /// The ones that last, a line each as Discord set them.
+    fn lasting(&self) -> String {
+        self.jar.get_all().filter(|cookie| cookie.expires().is_some()).map(|cookie| cookie.to_string()).collect::<Vec<_>>().join("\n")
+    }
+
+    fn restore(&self, kept: &str) {
+        for cookie in kept.lines() {
+            self.jar.add(cookie, "https://discord.com/");
+        }
+    }
+}
+
+impl CookieStore for Cookies {
+    fn set_cookies(&self, set: &mut dyn Iterator<Item = &wreq::header::HeaderValue>, uri: &wreq::Uri) {
+        let before = self.lasting();
+        self.jar.set_cookies(set, uri);
+        let lasting = self.lasting();
+        if let (true, Some(keep)) = (lasting != before, self.keep.get()) {
+            keep(lasting);
+        }
+    }
+
+    fn cookies(&self, uri: &wreq::Uri, version: wreq::Version) -> wreq::cookie::Cookies {
+        self.jar.cookies(uri, version)
+    }
+}
+
+/// Take back the cookies `keep` was told last, and tell it when they change.
+/// Call before the first request.
+pub fn keep_cookies(kept: &str, keep: fn(String)) {
+    COOKIES.restore(kept);
+    let _ = COOKIES.keep.set(keep);
+}
+
+/// A client that connects and writes its requests as the browser does.
+fn browser_client() -> wreq::ClientBuilder {
+    let builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation());
+    // Since 2026-12-23 Cloudflare in front of Discord answers 403 "internal
+    // network error" (code 40333) to every request over HTTP/2 from the Chrome
+    // profile, whatever its headers. The same handshake over HTTP/1.1 is
+    // served, as is Safari's over HTTP/2. There the headers' order and
+    // spelling show, so they are the browser's too.
+    let builder = if cfg!(target_os = "macos") {
+        builder
+    } else {
+        builder.http1_only().orig_headers(crate::fingerprint::header_order(&crate::fingerprint::REQUEST_HEADER_ORDER))
+    };
+    builder
+        // (As before: a request that is redirected isn't followed.)
+        .redirect(wreq::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
 }
 
 /// A request Discord's login page makes to Discord's API (RustCord's login
@@ -1168,10 +1254,11 @@ pub async fn page_request(req: &PageRequest) -> Result<PageAnswer> {
     let path = url.path().to_string();
     let mut trace = Sent::start(&method, &path_shape(&path), Duration::ZERO);
     let started = Instant::now();
-    let mut builder = identified(&discord_client(), method.clone(), url.as_str(), page_headers(req, discord_headers()));
-    if let Some(body) = &req.body {
-        builder = builder.body(body.clone());
-    }
+    let builder = identified(&discord_client(), method.clone(), url.as_str(), page_headers(req, discord_headers()));
+    let builder = match req.body.as_ref().filter(|body| !body.is_empty()) {
+        Some(body) => builder.body(body.clone()),
+        None => bodyless(builder, &method),
+    };
     let resp = match builder.send().await {
         Ok(r) => r,
         Err(e) => {
@@ -1228,7 +1315,7 @@ impl Http {
             .redirect(https_only_redirects())
             .build()
             .expect("failed to build HTTP client");
-        Self { client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), spotify: Default::default() }
+        Self { client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), limits: Default::default(), spotify: Default::default() }
     }
 
     /// The client of a session whose gateway is about to connect. As on
@@ -1368,7 +1455,7 @@ impl Http {
         let mut unreached = 0;
         for attempt in 0..5 {
             let waiting = Instant::now();
-            ratelimit::acquire(&route).await;
+            self.limits.acquire(&route).await.map_err(ApiError::held_back)?;
             let (token, live) = self.authorization()?;
             let mut trace = Sent::start(&method, path, held + waiting.elapsed());
             held = Duration::ZERO;
@@ -1383,14 +1470,8 @@ impl Http {
             if unreached > 0 {
                 req = req.header("X-Failed-Requests", unreached.to_string());
             }
-            if let Some(body) = &body {
-                req = req.json(body);
-            } else if method == Method::PUT || method == Method::POST {
-                // Discord wants an explicit Content-Length: 0 on bodyless writes.
-                req = req.body(Vec::<u8>::new());
-            }
             let sent = Instant::now();
-            let resp = match req.send().await {
+            let resp = match with_body(req, &method, body.as_ref()).send().await {
                 Ok(r) => r,
                 // Connection hiccup: retry reads once or twice, report writes.
                 Err(e) if method == Method::GET && attempt < 2 => {
@@ -1409,14 +1490,13 @@ impl Http {
             };
             let status = resp.status();
             note_http_version(resp.version());
-            ratelimit::update(&route, resp.headers());
-
             if status == StatusCode::TOO_MANY_REQUESTS {
-                let limited = rate_limited(&route, resp).await;
+                let limited = rate_limited(&self.limits, &route, resp).await;
                 Sent::done(&mut trace, Some(429), 0, Some(limited.as_ref().map_or_else(ToString::to_string, Clone::clone)));
                 limited?;
                 continue;
             }
+            self.limits.update(&route, resp.headers());
             if status == StatusCode::NO_CONTENT {
                 Sent::done(&mut trace, Some(204), 0, None);
                 return Ok(Value::Null);
@@ -1470,7 +1550,7 @@ impl Http {
         guard::note(&Method::POST, path, None);
         for _ in 0..3 {
             let waiting = Instant::now();
-            ratelimit::acquire(&route).await;
+            self.limits.acquire(&route).await.map_err(ApiError::held_back)?;
             let mut trace = Sent::start(&Method::POST, path, waiting.elapsed());
             let mut form = Form::new();
             for (k, v) in fields {
@@ -1483,7 +1563,7 @@ impl Http {
             if let Some(token) = &token {
                 req = req.header("Authorization", token);
             }
-            let (status, text) = match answer(req, &route, &mut trace).await? {
+            let (status, text) = match answer(&self.limits, req, &route, &mut trace).await? {
                 Some(answer) => answer,
                 None => continue,
             };
@@ -1506,8 +1586,17 @@ impl Http {
     }
 
     /// One request, no retries, answered whatever the status: (status, body).
-    /// For account changes, where a 401 can be "verify it's you first".
+    /// For account changes, where a 401 can be "verify it's you first". It
+    /// isn't sent if its route is held for long: Discord's answer is known then.
     pub async fn request_raw(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)]) -> Result<(u16, Value)> {
+        match self.limits.acquire(&ratelimit::route_key(&method, path)).await {
+            Ok(()) => self.send_raw(method, path, body, extra).await,
+            Err(wait) => Ok(too_soon(wait)),
+        }
+    }
+
+    /// The request behind [`Http::request_raw`], for callers whose turn it is.
+    async fn send_raw(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)]) -> Result<(u16, Value)> {
         self.until_ready().await;
         let (token, live) = self.authorization()?;
         let mut req = self.discord_request(method.clone(), &format!("{API_BASE}{path}"));
@@ -1517,15 +1606,11 @@ impl Http {
         for (name, value) in extra {
             req = req.header(*name, value);
         }
-        if let Some(body) = &body {
-            req = req.json(body);
-        } else if method == Method::PUT || method == Method::POST {
-            req = req.body(Vec::<u8>::new());
-        }
+        let req = with_body(req, &method, body.as_ref());
         let route = ratelimit::route_key(&method, path);
         guard::note(&method, path, body.as_ref());
         let mut trace = Sent::start(&method, path, Duration::ZERO);
-        match answer(req, &route, &mut trace).await? {
+        match answer(&self.limits, req, &route, &mut trace).await? {
             Some((status, text)) => {
                 let body = serde_json::from_str(&text).unwrap_or(Value::Null);
                 if is_dead_login(status, body["code"].as_u64()) {
@@ -1533,7 +1618,7 @@ impl Http {
                 }
                 Ok((status.as_u16(), body))
             }
-            None => Ok((429, json!({ "message": "You are being rate limited." }))),
+            None => Ok(too_soon(self.limits.held(&route))),
         }
     }
 
@@ -2105,17 +2190,12 @@ impl Http {
     /// held (`retry_after`, seconds).
     pub async fn lookup_invite(&self, path: &str, card: bool) -> Result<InviteLookup> {
         let route = ratelimit::route_key(&Method::GET, path);
-        if card {
-            if let Err(wait) = ratelimit::try_acquire(&route) {
-                return Ok(InviteLookup::Held(wait));
-            }
-        } else {
-            ratelimit::acquire(&route).await;
-        }
-        let (status, mut body) = self.request_raw(Method::GET, path, None, &[]).await?;
-        if let Some(answer) = body.as_object_mut().filter(|a| status == 429 && !a.contains_key("retry_after")) {
-            answer.insert("retry_after".into(), json!(ratelimit::held(&route).as_secs_f64()));
-        }
+        let turn = if card { self.limits.try_acquire(&route) } else { self.limits.acquire(&route).await };
+        let (status, body) = match turn {
+            Ok(()) => self.send_raw(Method::GET, path, None, &[]).await?,
+            Err(wait) if card => return Ok(InviteLookup::Held(wait)),
+            Err(wait) => too_soon(wait),
+        };
         Ok(InviteLookup::Answered { status, body })
     }
 
@@ -2185,10 +2265,10 @@ impl Http {
     /// before your next message there (milliseconds).
     pub async fn trigger_typing(&self, channel: Id) -> Result<Option<u64>> {
         let path = format!("/channels/{channel}/typing");
-        if ratelimit::try_acquire(&ratelimit::route_key(&Method::POST, &path)).is_err() {
+        if self.limits.try_acquire(&ratelimit::route_key(&Method::POST, &path)).is_err() {
             return Ok(None);
         }
-        let (status, body) = self.request_raw(Method::POST, &path, None, &[]).await?;
+        let (status, body) = self.send_raw(Method::POST, &path, None, &[]).await?;
         Ok(body["message_send_cooldown_ms"].as_u64().filter(|ms| status == 200 && *ms > 0))
     }
 
@@ -2525,6 +2605,167 @@ mod tests {
         assert_eq!(referer("/channels/1/2"), "https://discord.com/channels/1/2");
     }
 
+    /// Give the next request to `listener` this answer; how it was written.
+    async fn answer_one(listener: &tokio::net::TcpListener, answer: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+            assert_ne!(socket.read_buf(&mut head).await.unwrap(), 0);
+        }
+        socket.write_all(answer.as_bytes()).await.unwrap();
+        String::from_utf8_lossy(&head).into_owned()
+    }
+
+    /// Over HTTP/1.1 a request is written as a browser writes it: the host
+    /// first, the names in its order and spelling, and an empty write saying
+    /// that it is one.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn requests_are_written_as_a_browser_writes_them() {
+        use crate::fingerprint::REQUEST_HEADER_ORDER;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/v9/channels/1/messages", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..5 {
+                let head = answer_one(&listener, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await;
+                let lines = head.lines().skip(1).take_while(|line| !line.is_empty()).filter_map(|line| line.split_once(": "));
+                seen.push(lines.map(|(name, value)| (name.to_string(), value.to_string())).collect::<Vec<_>>());
+            }
+            seen
+        });
+        let client = browser_client().no_proxy().build().unwrap();
+        // (One copy for all: a test beside this one changes the time zone.)
+        let mut headers = discord_headers();
+        headers.insert("x-discord-timezone", "Etc/UTC".parse().unwrap());
+        let start = |method| identified(&client, method, &url, headers.clone()).header("Authorization", "TOKEN");
+        let send = |req: wreq::RequestBuilder, method: Method, body: Option<Value>| with_body(req, &method, body.as_ref()).send();
+        send(start(Method::GET), Method::GET, None).await.unwrap();
+        // Typing, a reaction taken back, a message, and everything a request
+        // can carry at once.
+        send(start(Method::POST), Method::POST, None).await.unwrap();
+        send(start(Method::DELETE), Method::DELETE, None).await.unwrap();
+        let (context, value) = context_header("chat_input");
+        send(start(Method::POST).header(context, value), Method::POST, Some(json!({ "content": "hi" }))).await.unwrap();
+        let mut all = start(Method::POST);
+        for name in REQUEST_HEADER_ORDER.into_iter().filter(|name| (name.starts_with("X-") && !headers.contains_key(*name)) || *name == "Cookie") {
+            all = all.header(name, "x=y");
+        }
+        send(all, Method::POST, Some(json!({ "content": "hi" }))).await.unwrap();
+
+        let seen = tokio::time::timeout(Duration::from_secs(20), server).await.expect("every request reached the listener").unwrap();
+        let get = [
+            "Host", "Connection", "sec-ch-ua-platform", "Authorization", "X-Debug-Options", "sec-ch-ua", "sec-ch-ua-mobile", "X-Discord-Timezone", "X-Super-Properties",
+            "X-Discord-Locale", "User-Agent", "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Referer", "Accept-Encoding", "Accept-Language",
+        ];
+        // What a request has beyond a GET's, each at its place in the order.
+        let with = |more: &[&str]| REQUEST_HEADER_ORDER.into_iter().filter(|name| get.contains(name) || more.contains(name)).collect::<Vec<_>>();
+        let names = |i: usize| seen[i].iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>();
+        let value = |i: usize, name: &str| seen[i].iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str());
+        assert_eq!(names(0), get);
+        assert_eq!(names(1), with(&["Content-Length", "Origin"]));
+        assert_eq!(names(2), with(&["Origin"]));
+        assert_eq!(names(3), with(&["Content-Length", "X-Context-Properties", "Content-Type", "Origin"]));
+        assert_eq!(names(4), REQUEST_HEADER_ORDER);
+        assert_eq!((value(0, "Connection"), value(0, "Authorization")), (Some("keep-alive"), Some("TOKEN")));
+        assert_eq!((value(1, "Content-Length"), value(3, "Content-Length")), (Some("0"), Some("16")));
+        assert_eq!((value(3, "Content-Type"), value(3, "Origin")), (Some("application/json"), Some("https://discord.com")));
+    }
+
+    /// Nothing goes out while its route is held, not an account change either.
+    #[tokio::test]
+    async fn a_held_route_takes_no_request() {
+        let http = Http::new(Some("TOKEN".into()));
+        // (With its login over, what does get past a hold stops here.)
+        http.login_over();
+        http.limits.limited("PATCH/users/@me", 600.0, false);
+        let (status, body) = http.clone().request_raw(Method::PATCH, "/users/@me", Some(json!({})), &[]).await.unwrap();
+        assert_eq!((status, body["message"].as_str()), (429, Some("You are being rate limited.")));
+        assert!(body["retry_after"].as_f64().is_some_and(|s| s > 590.0 && s <= 601.0), "{body}");
+        let refused = http.request(Method::PATCH, "/users/@me", Some(json!({}))).await.unwrap_err();
+        let refused = refused.downcast_ref::<ApiError>().unwrap();
+        assert!(refused.status == 429 && refused.retry_after.is_some_and(|wait| wait > Duration::from_secs(590)));
+        // A short hold is waited out.
+        http.limits.limited("POST/mfa/finish", 0.1, false);
+        let asked = Instant::now();
+        let went = http.request_raw(Method::POST, "/mfa/finish", None, &[]).await.unwrap_err();
+        assert_eq!(went.downcast_ref::<ApiError>().map(|e| e.status), Some(401));
+        assert!(asked.elapsed() >= Duration::from_millis(100));
+        // The next account's requests are its own.
+        assert!(Http::new(Some("OTHER".into())).limits.held("PATCH/users/@me").is_zero());
+    }
+
+    /// A 429 holds its route for as long as its answer says, and one that is
+    /// about a single message holds nothing, whatever the headers count.
+    #[tokio::test]
+    async fn a_refusal_says_itself_what_it_holds() {
+        let limits = Limits::default();
+        let client = browser_client().no_proxy().build().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let refuse = |body: Value| {
+            let answer = format!("HTTP/1.1 429 Too Many Requests\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset-After: 900\r\nConnection: close\r\n\r\n{body}");
+            let (limits, listener, req) = (&limits, &listener, client.post(&url));
+            async move {
+                let mut trace = None;
+                tokio::join!(super::answer(limits, req, "POST/a", &mut trace), answer_one(listener, &answer)).0
+            }
+        };
+        let slowmode = refuse(json!({ "message": "Slowmode", "code": SLOWMODE, "retry_after": 900.0 })).await.unwrap_err();
+        assert!(ApiError::slowmode(&slowmode).is_some());
+        assert!(limits.held("POST/a").is_zero());
+        assert_eq!(refuse(json!({ "message": "You are being rate limited.", "retry_after": 30.0, "global": false })).await.unwrap(), None);
+        assert!(limits.held("POST/a") > Duration::from_secs(25) && limits.held("POST/a") <= Duration::from_secs(31));
+    }
+
+    /// Discord's IDs for this device are kept when it sets them and are there
+    /// again after a restart; its other cookies aren't.
+    #[test]
+    fn lasting_cookies_outlive_the_run() {
+        static KEPT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let uri = wreq::Uri::from_static("https://discord.com/api/v9/users/@me");
+        let sent = |cookies: &Cookies| match cookies.cookies(&uri, wreq::Version::HTTP_11) {
+            wreq::cookie::Cookies::Compressed(all) => all.to_str().unwrap().to_owned(),
+            _ => String::new(),
+        };
+        let set = |cookies: &Cookies, lines: &[&'static str]| {
+            let lines: Vec<_> = lines.iter().map(|line| wreq::header::HeaderValue::from_static(line)).collect();
+            cookies.set_cookies(&mut lines.iter(), &uri);
+        };
+        let run = Cookies::default();
+        run.keep.set(|lasting| KEPT.lock().unwrap().push(lasting)).unwrap();
+        set(&run, &[
+            "__dcfduid=one; Expires=Sat, 27-Dec-2031 21:58:58 GMT; Max-Age=157680000; Secure; HttpOnly; Path=/; SameSite=Lax",
+            "__sdcfduid=two; Max-Age=157680000; Secure; HttpOnly; Path=/; SameSite=Lax",
+        ]);
+        set(&run, &["_cfuvid=run; HttpOnly; SameSite=None; Secure; Path=/; Domain=discord.com"]);
+        assert_eq!(sent(&run), "__dcfduid=one; __sdcfduid=two; _cfuvid=run");
+        let kept = KEPT.lock().unwrap().clone();
+        assert_eq!(kept.len(), 1, "told once, when they came: {kept:?}");
+        let next = Cookies::default();
+        next.restore(&kept[0]);
+        assert_eq!(sent(&next), "__dcfduid=one; __sdcfduid=two");
+        assert_eq!(next.lasting(), kept[0]);
+        // Out of date, or not cookies at all: nothing comes of it.
+        let other = Cookies::default();
+        other.restore("not a cookie\n__dcfduid=old; Expires=Sat, 27-Dec-2020 21:58:58 GMT; Path=/");
+        assert_eq!(sent(&other), "");
+    }
+
+    /// Discord takes the connection and its headers as they are: one question,
+    /// without an account. For after a change to either, and for when Discord
+    /// answers everything with 403 "internal network error":
+    /// `cargo test -p discord --lib -- --ignored`.
+    #[tokio::test]
+    #[ignore = "asks Discord"]
+    async fn discord_takes_the_connection() {
+        let ask = identified(&discord_client(), Method::GET, &format!("{API_BASE}/experiments"), discord_headers());
+        let answer = ask.send().await.unwrap();
+        println!("{:?} {}", answer.version(), answer.status());
+        assert_eq!(answer.status(), StatusCode::OK);
+    }
+
     /// Requests carry what a browser adds to a page's own API calls, and the
     /// origin only on writes.
     #[test]
@@ -2539,7 +2780,8 @@ mod tests {
             assert_eq!(get("sec-ch-ua-platform").as_deref(), Some("\"Windows\""));
             assert_eq!(get("sec-ch-ua-mobile").as_deref(), Some("?0"));
             assert!(get("sec-ch-ua").is_some_and(|v| v.contains("\"Google Chrome\";v=\"")));
-            assert_eq!(get("priority").as_deref(), Some("u=1, i"));
+            assert_eq!(get("connection").as_deref(), Some("keep-alive"));
+            assert!(get("priority").is_none());
         }
         assert!(sends_origin(&Method::POST) && sends_origin(&Method::PATCH) && sends_origin(&Method::DELETE));
         assert!(!sends_origin(&Method::GET) && !sends_origin(&Method::HEAD));
