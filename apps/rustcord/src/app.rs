@@ -880,6 +880,10 @@ pub struct RustCord {
     tray_state: crate::tray::TrayState,
     /// Rencord's RelationshipNotifier: what you had when last looked at.
     pub(crate) social: crate::social_watch::SocialWatch,
+    /// Unread messages that ping you (see `ghost_pings.rs`).
+    pub(crate) pings_held: std::collections::VecDeque<Message>,
+    /// Replies' originals ValidReply found.
+    pub(crate) valid_replies: HashMap<Id, Message>,
     /// Windows' light / dark mode, looked at every few seconds while followed.
     device_theme_at: Option<Instant>,
     /// The RGB colour choice's place on the hue wheel (see `rgb.rs`).
@@ -1478,6 +1482,8 @@ impl RustCord {
             anything_unread: false,
             tray_state: Default::default(),
             social: Default::default(),
+            pings_held: Default::default(),
+            valid_replies: Default::default(),
             device_theme_at: None,
             rgb: Default::default(),
             tray,
@@ -2168,6 +2174,8 @@ impl RustCord {
         self.profile_order.clear();
         self.profile_asked.clear();
         self.guild_profiles.clear();
+        self.valid_replies.clear();
+        self.pings_held.clear();
         self.api_results.clear();
         self.compose.command_picker = None;
         self.clear_onboarding();
@@ -2745,6 +2753,15 @@ impl RustCord {
                 self.api_pending.remove(&tag);
                 self.inbox_answer(&tag, result);
             }
+            Event::Api { tag, result } if rencord::plugins::valid_reply::tagged(&tag).is_some() => {
+                self.api_pending.remove(&tag);
+                let found = result.as_ref().ok().and_then(|v| v.get(0)).and_then(discord::model::read::<Message>);
+                if let Some(m) = found.filter(|m| rencord::plugins::valid_reply::tagged(&tag) == Some(m.id)) {
+                    self.valid_replies.insert(m.id, m);
+                }
+                // (Asked once, found or not.)
+                self.api_results.insert(tag, result.map(|_| Value::Null));
+            }
             Event::Api { tag, result } if tag.starts_with("reaction-list:") => {
                 self.api_pending.remove(&tag);
                 if let Some(dialog) = &mut self.reactions_dialog {
@@ -2960,6 +2977,14 @@ impl RustCord {
     }
 
     fn handle_dispatch(&mut self, name: &str, d: Value) {
+        let before = self.person_before(name, &d);
+        self.apply_dispatch(name, d);
+        if let Some(before) = before {
+            self.person_after(before);
+        }
+    }
+
+    fn apply_dispatch(&mut self, name: &str, d: Value) {
         match name {
             "PRESENCE_UPDATE" | "GUILD_MEMBER_UPDATE" | "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => self.history_event(&d["user"]),
             "MESSAGE_CREATE" => self.history_event(&d["author"]),
@@ -3304,6 +3329,9 @@ impl RustCord {
                 }
                 // The call view's "Show New Message Previews" (live messages only).
                 self.offer_message_preview(&msg);
+                if pings && !ephemeral && !self.reading(channel) {
+                    self.hold_ping(&msg);
+                }
                 let new_id = msg.id;
                 self.store.insert_message(msg);
                 if self.scans_here(channel) {
@@ -3511,10 +3539,26 @@ impl RustCord {
     }
 
     fn delete_message_locally(&mut self, channel: Id, id: Id) {
-        let action = match self.store.message_mut(channel, id) {
-            Some(msg) => self.rencord.message_delete(msg),
-            None => return,
+        let ping = self.take_ping(channel, id);
+        let Some(msg) = self.store.message_mut(channel, id) else {
+            // (Of a channel that isn't open only the pings are held.)
+            if let Some(mut m) = ping {
+                if self.rencord.message_delete(&mut m) == DeleteAction::Keep {
+                    self.save_pictures(&m);
+                    self.tell_ghost_ping(&m);
+                }
+            }
+            return;
         };
+        let action = self.rencord.message_delete(msg);
+        if action == DeleteAction::Keep {
+            if let Some(m) = self.store.message(channel, id) {
+                self.save_pictures(m);
+            }
+            if let Some(m) = ping {
+                self.tell_ghost_ping(&m);
+            }
+        }
         if action == DeleteAction::Remove {
             // In the open chat it fades out where it was (Phoenix).
             if self.screen == Screen::Main && self.current_channel == Some(channel) && crate::ui::message_motion::live() {

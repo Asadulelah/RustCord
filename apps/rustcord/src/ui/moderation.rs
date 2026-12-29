@@ -211,6 +211,9 @@ enum Pick {
     CopyId,
     CopyUrl,
     ModView,
+    ViewPermissions,
+    /// NotifyUserChanges' and Stalker's switches.
+    Watch(crate::person_alerts::Watch),
     Transfer,
 }
 
@@ -1287,6 +1290,12 @@ impl RustCord {
                 if self.can_mod_view(g) {
                     rows.item(ui, None, "Open in Mod View", false, Pick::ModView);
                 }
+                if self.views_permissions() {
+                    rows.item(ui, None, "View Permissions", false, Pick::ViewPermissions);
+                }
+                for (which, label, on) in self.watch_rows(uid) {
+                    rows.check(ui, label, on, Pick::Watch(which));
+                }
                 if let Some(ch) = thread.filter(|&ch| self.can_remove_thread_member(ch, uid)) {
                     rows.item(ui, None, if self.is_post(ch) { "Remove from Post" } else { "Remove from Thread" }, true, Pick::RemoveFromThread(ch));
                 }
@@ -1491,6 +1500,8 @@ impl RustCord {
             Pick::CopyId => self.ctx.copy_text(uid.to_string()),
             Pick::CopyUrl => self.ctx.copy_text(rencord::plugins::copy_user_urls::profile_url(uid)),
             Pick::ModView => self.open_mod_view(g, user),
+            Pick::ViewPermissions => self.open_permissions(g, uid, self.permissions_channel(g), false),
+            Pick::Watch(which) => self.toggle_watch(which, uid),
             Pick::Transfer => self.moderation.dialog = Some(Dialog::Transfer { guild: g, user, ack: false }),
         }
     }

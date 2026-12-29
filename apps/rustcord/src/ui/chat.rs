@@ -167,6 +167,8 @@ pub enum UiAction {
     AutoMod { guild: Id, clear_raid: bool },
     /// Scroll the chat to a message (a closed poll's "View Poll").
     JumpTo { channel: Id, msg: Id },
+    /// ValidReply: look for a reply's original.
+    FetchReply { channel: Id, msg: Id },
     /// "pinned messages" in a pin notice: open that channel's pins popout.
     OpenPins(Id),
     /// A step of a new server's welcome list (see `guild_welcome`).
@@ -2771,6 +2773,11 @@ impl RustCord {
             UiAction::SaveEdit => self.save_edit(),
             UiAction::CancelEdit => self.editing = None,
             UiAction::JumpTo { channel, msg } => self.jump_to_message(channel, msg, 0),
+            UiAction::FetchReply { channel, msg } if !self.store.lurking_in(channel) => {
+                use rencord::plugins::valid_reply::{path, tag};
+                self.api_get_once(&tag(msg), path(channel, msg));
+            }
+            UiAction::FetchReply { .. } => {}
             UiAction::OpenPins(ch) => self.open_pins(ch),
             UiAction::WelcomeApps(g) => self.api_get_once(&welcome_apps_tag(g), format!("/guilds/{g}/integrations?include_applications=true&include_role_connections_metadata=true")),
             UiAction::WelcomeStep(g, step) => match step {
@@ -5786,7 +5793,8 @@ impl RustCord {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(if compact { 64.0 } else { 72.0 });
                 // (A reply only you can see names its message without carrying it.)
-                let referenced = m.referenced_message.as_deref().or_else(|| m.message_reference.as_ref().and_then(|x| x.message_id).and_then(|id| self.store.message(m.channel_id, id)));
+                let original = m.message_reference.as_ref().and_then(|x| x.message_id);
+                let referenced = m.referenced_message.as_deref().or_else(|| original.and_then(|id| self.store.message(m.channel_id, id).or_else(|| self.valid_replies.get(&id))));
                 match referenced {
                     Some(r) => {
                         if compact || self.store.shunned(r.author.id).0 {
@@ -5825,7 +5833,10 @@ impl RustCord {
                     }
                     None => {
                         super::quote_line::reply_badge(ui, t);
-                        ui.label(RichText::new(crate::i18n::tr("Original message was deleted")).family(crate::style::markup_family(false, true)).size(14.0).color(t.text_muted));
+                        let gone = ui.label(RichText::new(crate::i18n::tr("Original message was deleted")).family(crate::style::markup_family(false, true)).size(14.0).color(t.text_muted));
+                        if let Some(msg) = original.filter(|_| gone.hovered() && self.rencord.enabled(rencord::plugins::valid_reply::ID).is_some()) {
+                            actions.push(UiAction::FetchReply { channel: m.channel_id, msg });
+                        }
                     }
                 }
             }));
@@ -6989,12 +7000,16 @@ impl RustCord {
         }
     }
 
+    /// Someone `m` mentions: from the message, else from what RustCord knows
+    /// (ValidUser has it fetch a profile, see `Inline::User`).
+    fn mentioned_user<'a>(&'a self, m: &'a Message, id: Id) -> Option<&'a User> {
+        let fetched = || self.profiles.get(&(id, None))?.as_ref().ok().map(|p| &p.user);
+        m.mentions.iter().find(|u| u.id == id).or_else(|| self.store.users.get(&id)).or_else(fetched)
+    }
+
     /// A mentioned user as this channel names them.
     pub(super) fn user_name(&self, m: &Message, id: Id) -> String {
-        m.mentions
-            .iter()
-            .find(|u| u.id == id)
-            .or_else(|| self.store.users.get(&id))
+        self.mentioned_user(m, id)
             .map(|u| self.store.name_in(self.guild_of(m), Some(m.channel_id), u))
             .unwrap_or_else(|| "unknown-user".into())
     }
@@ -7177,7 +7192,10 @@ impl RustCord {
                         let name = format!("@{}", self.user_name(m, *user_id));
                         let chip = mention_chip(ui, t, name.clone(), size, self.role_color_in(self.guild_of(m), *user_id, "chatMentions"));
                         whole(ui, chip.rect, name);
-                        let user = m.mentions.iter().find(|u| u.id == *user_id).or_else(|| self.store.users.get(user_id));
+                        let user = self.mentioned_user(m, *user_id);
+                        if user.is_none() && chip.hovered() && self.rencord.enabled(rencord::plugins::valid_user::ID).is_some() {
+                            self.profiles_wanted.borrow_mut().push((*user_id, None, ProfilePlace::Card));
+                        }
                         // Discord opens the profile beside the mention itself.
                         if let (true, Some(user)) = (chip.clicked(), user) {
                             actions.push(UiAction::OpenProfile { user: Box::new(user.clone()), guild: self.guild_of(m), pos: chip.rect.right_top() + vec2(8.0, 0.0) });

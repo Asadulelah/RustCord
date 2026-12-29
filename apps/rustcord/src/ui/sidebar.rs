@@ -3,6 +3,7 @@
 use super::guild_menu::{draw_menu, item, mute_until_label, Row, MUTE_TIMES};
 use super::{acronym, paint_avatar, paint_status_dot};
 use crate::app::{ConnState, RailDrag, RustCord};
+use crate::person_alerts::Watch;
 use crate::store::{ChannelRow, ForumNews, Store};
 use crate::style::{bold, bold_font, icon, icon_font, overlay, Theme};
 use discord::model::{channel_kind, Id};
@@ -22,6 +23,8 @@ const DM_LOOK: u16 = 19;
 const DM_MUTE_FOR: u16 = 20;
 const DM_CLEAR_LOG: u16 = 29;
 const DM_COPY_USER: u16 = 30;
+const DM_NOTIFY_CHANGES: u16 = 31;
+const DM_STALK: u16 = 32;
 /// The DM menu's Favorites rows (after the mute lengths).
 const DM_FAV_ADD: u16 = 40;
 const DM_FAV_REMOVE: u16 = 41;
@@ -3641,8 +3644,12 @@ impl RustCord {
         if let Some(label) = nickname_row {
             rows.push(row(None, label, false, true, 7));
         }
-        if person.is_some() {
+        if let Some(user) = &person {
             rows.push(row(None, super::person_look::LABEL, false, true, DM_LOOK));
+            for (which, label, on) in self.watch_rows(user.id) {
+                let act = if which == Watch::Changes { DM_NOTIFY_CHANGES } else { DM_STALK };
+                rows.push(Row::Check { glyph: None, label: crate::i18n::tr(label).into(), on, act });
+            }
         }
         if is_group {
             if can_invite {
@@ -3750,6 +3757,11 @@ impl RustCord {
             Some(7) => {
                 if let Some(user) = &person {
                     self.open_friend_nickname(user.id);
+                }
+            }
+            Some(act @ (DM_NOTIFY_CHANGES | DM_STALK)) => {
+                if let Some(user) = &person {
+                    self.toggle_watch(if act == DM_STALK { Watch::Stalk } else { Watch::Changes }, user.id);
                 }
             }
             Some(8) => self.open_group_invite(id),

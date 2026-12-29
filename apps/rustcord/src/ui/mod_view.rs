@@ -181,7 +181,7 @@ enum Right {
 }
 
 /// A role chip: its colour's dot and its name (Discord's role pill).
-fn role_pill(ui: &Ui, t: &Theme, at: Pos2, name: &str, color: u32) -> Rect {
+pub(super) fn role_pill(ui: &Ui, t: &Theme, at: Pos2, name: &str, color: u32) -> Rect {
     let galley = ui.painter().layout_no_wrap(name.to_string(), medium(12.0), t.header_primary);
     let r = Rect::from_min_size(at, vec2(galley.size().x + 26.0, 22.0));
     ui.painter().rect_filled(r, 4.0, overlay(0.12));

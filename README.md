@@ -675,7 +675,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | Plugin | Vencord equivalent | What it does |
 | --- | --- | --- |
 | MessageFilter | (none) | Hides or folds chat messages by phrase, regular expression or user ID, optionally in one server or channel. Local only. |
-| MessageLogger | MessageLogger | Keeps deleted messages (red text or overlay) and shows edit history. Ignore lists for users, channels and servers. A searchable log stays in memory unless you opt into local storage. |
+| MessageLogger | MessageLogger | Keeps deleted messages (red text or overlay) and shows edit history. Ignore lists for users, channels and servers. A searchable log stays in memory unless you opt into local storage. Can save the pictures of deleted messages and tell you about ghost pings. |
 | ClearURLs | ClearURLs | Strips tracking parameters (`utm_*`, `fbclid`, `si`, Amazon `/ref=`, …) from links before they're sent. Custom rules supported. |
 | MessageSelect | (none) | Hold Ctrl + Shift and click messages to check them off, then Ctrl + C copies them all; Esc clears. |
 | SilentTyping | SilentTyping | Others don't see "is typing…" from you. |
@@ -757,6 +757,13 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | VcNarrator | VcNarrator | Says aloud who joins and leaves the voice channel you're in, with your system's own voice. |
 | CustomIdle | CustomIdle | How long it takes until your status turns to Idle by itself, or never. |
 | SortFriendRequests | SortFriendRequests | Friend requests are sorted by when they came, the newest first. |
+| PermissionsViewer | PermissionsViewer | "View Permissions" in a member's, channel's or server's menu: what they may do there, and which roles or channel overwrites let them. |
+| ShowConnections | ShowConnections | Someone's connected accounts in the small profile card too. |
+| MutualGroupDMs | MutualGroupDMs | A tab in full profiles with the group DMs you are both in. |
+| ValidUser | ValidUser | Point at an "@unknown-user" mention to load who it is. |
+| ValidReply | ValidReply | Point at a reply's "Original message was deleted" to look for that one message again. |
+| NotifyUserChanges | NotifyUserChanges | A notice when people you picked come online, go offline or change voice channel. |
+| Stalker | Stalker | A notice when people you picked write, start typing or change their name or picture. Nothing is kept. |
 | CopyMessageTimestamp | (none) | Copy a message timestamp as Discord full-date markup. |
 | CopyMessageQuote | (none) | Copy message text as a Markdown blockquote without sending anything. |
 | CopyAttachmentLinks | (none) | Copy non-spoiler HTTPS attachment links from a message. |

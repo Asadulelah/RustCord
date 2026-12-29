@@ -114,6 +114,13 @@ pub mod music_rich_presence;
 pub mod one_ping_per_dm;
 pub mod streamer_mode_on_stream;
 pub mod more_vencord;
+pub mod mutual_group_dms;
+pub mod notify_user_changes;
+pub mod permissions_viewer;
+pub mod show_connections;
+pub mod stalker;
+pub mod valid_reply;
+pub mod valid_user;
 
 use crate::Plugin;
 
@@ -213,6 +220,13 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(DoNotTrack),
         Box::new(BetterSessions),
         Box::new(auto_claim_gifts::AutoClaimGifts),
+        Box::new(permissions_viewer::PermissionsViewer),
+        Box::new(show_connections::ShowConnections),
+        Box::new(mutual_group_dms::MutualGroupDms),
+        Box::new(valid_user::ValidUser),
+        Box::new(valid_reply::ValidReply),
+        Box::new(notify_user_changes::NotifyUserChanges),
+        Box::new(stalker::Stalker),
     ]
 }
 
@@ -223,7 +237,7 @@ mod port_tests {
     #[test]
     fn new_ports_are_registered_once_and_off_by_default() {
         let entries = builtin();
-        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "BetterSessions", "CustomRPC", "MusicRichPresence", "USRBG", "FakeMessage", "IrcColors", "RoleColorEverywhere", "MessageClickActions", "QuickReply", "RevealAllSpoilers", "GifPaste", "FavoriteEmojiFirst", "BlurNSFW", "UserVoiceShow", "VcNarrator", "CustomIdle", "SortFriendRequests"] {
+        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "BetterSessions", "CustomRPC", "MusicRichPresence", "USRBG", "FakeMessage", "IrcColors", "RoleColorEverywhere", "MessageClickActions", "QuickReply", "RevealAllSpoilers", "GifPaste", "FavoriteEmojiFirst", "BlurNSFW", "UserVoiceShow", "VcNarrator", "CustomIdle", "SortFriendRequests", "PermissionsViewer", "ShowConnections", "MutualGroupDMs", "ValidUser", "ValidReply", "NotifyUserChanges", "Stalker"] {
             let mut matches = entries.iter().map(|p| p.meta()).filter(|meta| meta.id == id);
             let meta = matches.next().expect("registered");
             assert!(matches.next().is_none());

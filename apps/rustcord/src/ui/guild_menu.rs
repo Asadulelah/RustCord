@@ -68,6 +68,8 @@ pub enum GuildAct {
     /// A sound of your own for its messages.
     Sound,
     PerServerProfile,
+    /// PermissionsViewer: your own here.
+    ViewPermissions,
     CreateChannel,
     CreateCategory,
     CreateEvent,
@@ -92,6 +94,8 @@ pub enum GuildDialog {
     Security { guild: Id, invites: Option<bool>, dms: Option<bool>, hours: u32 },
     ReportRaid { guild: Id, picked: Vec<&'static str> },
     ActiveThreads { guild: Id },
+    /// PermissionsViewer: `user`'s permissions, with a tab for `channel`.
+    Permissions { guild: Id, user: Id, channel: Option<Id>, on_channel: bool },
 }
 
 /// Something a server folder's menu row does.
@@ -394,6 +398,9 @@ impl RustCord {
         }
         rows.push(item(None, "Privacy Settings", GuildAct::Privacy));
         rows.push(item(None, "Edit Per-server Profile", GuildAct::PerServerProfile));
+        if self.views_permissions() {
+            rows.push(item(None, "View Permissions", GuildAct::ViewPermissions));
+        }
         let can_channels = has(permissions::MANAGE_CHANNELS);
         let can_events = has(super::guild_pages::MANAGE_EVENTS | super::guild_pages::CREATE_EVENTS);
         if can_channels || can_events {
@@ -535,6 +542,11 @@ impl RustCord {
             GuildAct::Notifications => self.guild_dialog = Some(GuildDialog::Notifications { guild: g }),
             GuildAct::Sound => self.open_sound_dialog(super::notify_sounds::SoundFor::Guild(g)),
             GuildAct::PerServerProfile => self.open_profile_editor(Some(g)),
+            GuildAct::ViewPermissions => {
+                if let Some(me) = self.store.me_id() {
+                    self.open_permissions(g, me, self.permissions_channel(g), false);
+                }
+            }
             GuildAct::CreateChannel | GuildAct::CreateCategory => {
                 self.server_dialog = Some(crate::features::ServerDialog::CreateChannel {
                     guild: g,
@@ -737,6 +749,7 @@ impl RustCord {
             GuildDialog::Security { guild, invites, dms, hours } => self.security_dialog(ctx, *guild, invites, dms, hours),
             GuildDialog::ReportRaid { guild, picked } => self.raid_dialog(ctx, *guild, picked),
             GuildDialog::ActiveThreads { guild } => self.threads_dialog(ctx, *guild),
+            GuildDialog::Permissions { guild, user, channel, on_channel } => self.permissions_dialog(ctx, *guild, *user, *channel, on_channel),
         };
         if !close && self.guild_dialog.is_none() {
             self.guild_dialog = Some(d);
@@ -1204,7 +1217,8 @@ fn dialog_guild(d: &GuildDialog) -> Id {
         | GuildDialog::Privacy { guild }
         | GuildDialog::Security { guild, .. }
         | GuildDialog::ReportRaid { guild, .. }
-        | GuildDialog::ActiveThreads { guild } => *guild,
+        | GuildDialog::ActiveThreads { guild }
+        | GuildDialog::Permissions { guild, .. } => *guild,
     }
 }
 

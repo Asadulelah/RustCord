@@ -110,6 +110,8 @@ pub const TAB_SERVERS: u8 = 2;
 pub const TAB_BOARD: u8 = 3;
 /// A bot's profile: its bio, roles and dates.
 pub const TAB_BIO: u8 = 4;
+/// Rencord's MutualGroupDMs: the group DMs you share.
+pub const TAB_GROUPS: u8 = 5;
 /// Not chosen yet: the profile's first tab, as Discord opens it (the Board
 /// when they have one, else Activity).
 pub const TAB_FIRST: u8 = u8::MAX;
@@ -2230,6 +2232,13 @@ impl RustCord {
                 }
             }
 
+            // Rencord's ShowConnections: in the popout too.
+            if kind == CardKind::Popout && self.rencord.enabled(rencord::plugins::show_connections::ID).is_some() {
+                if let Some(p) = profile.filter(|p| !p.connected_accounts.is_empty()) {
+                    self.profile_connections(ui, t, &p.connected_accounts, false);
+                }
+            }
+
             };
             // Like Discord: a popout taller than the window (20 px to spare)
             // scrolls between its header and its message box.
@@ -3610,6 +3619,12 @@ impl RustCord {
         let mut activity_pick: Option<(Option<egui::Pos2>, String)> = None;
         let mut listen = false;
         let is_me = Some(user.id) == self.store.me_id();
+        // Rencord's MutualGroupDMs.
+        let groups: Option<Vec<Id>> = (!is_me && self.rencord.enabled(rencord::plugins::mutual_group_dms::ID).is_some()).then(|| {
+            let shared = |c: &Id| self.store.channels.get(c).is_some_and(|c| c.kind == discord::model::channel_kind::GROUP_DM && c.recipients.iter().any(|u| u.id == user.id));
+            self.store.dm_list().iter().copied().filter(shared).collect()
+        });
+        let mut open_group: Option<Id> = None;
         egui::Area::new(egui::Id::new("full_profile")).order(Order::Foreground).fixed_pos(modal.min).show(ctx, |ui| {
             // To the front as it opens, and not after: layers that all ask
             // for the top keep their old order among themselves, so a tag
@@ -3742,6 +3757,9 @@ impl RustCord {
                 labels.push((TAB_FRIENDS, plural(friends_n as usize, "No Mutual Friends", "1 Mutual Friend", "{n} Mutual Friends")));
                 labels.push((TAB_SERVERS, plural(servers_n, "No Mutual Servers", "1 Mutual Server", "{n} Mutual Servers")));
             }
+            if let Some(groups) = &groups {
+                labels.push((TAB_GROUPS, plural(groups.len(), "No Mutual Groups", "1 Mutual Group", "{n} Mutual Groups")));
+            }
             // Asked for the Board (or no tab yet) before the profile arrived:
             // keep that until RustCord knows what there is.
             if !labels.iter().any(|(k, _)| *k == tab) && !(matches!(tab, TAB_BOARD | TAB_FIRST) && profile.is_none()) {
@@ -3836,6 +3854,26 @@ impl RustCord {
                         let list = profile.as_ref().map(|p| p.shared_guilds()).unwrap_or_default();
                         if let Some(g) = self.mutual_servers_ui(ui, &ct, list) {
                             open_guild = Some(g);
+                        }
+                    }
+                    TAB_GROUPS => {
+                        // (Rows like Mutual Friends'.)
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for c in groups.iter().flatten().filter_map(|c| self.store.channels.get(c)) {
+                            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(row, 4.0, overlay(0.12));
+                            }
+                            let name = self.store.channel_name(c.id);
+                            let av = Rect::from_min_size(pos2(row.left() + 4.0, row.top() + 4.0), vec2(40.0, 40.0));
+                            paint_avatar(ui, av, Some(super::group_dm_icon(ui.ctx(), c, 80)), &name);
+                            let (p, x) = (ui.painter_at(row), av.right() + 10.0);
+                            p.text(pos2(x, row.center().y - 8.0), Align2::LEFT_CENTER, &name, crate::style::medium(16.0), ct.text_normal);
+                            let members = crate::i18n::trf("{n} Members", &[("n", &(c.recipients.len() + 1))]);
+                            p.text(pos2(x, row.center().y + 10.0), Align2::LEFT_CENTER, members, crate::style::medium(12.0), subtle(&ct));
+                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                open_group = Some(c.id);
+                            }
                         }
                     }
                     _ => {
@@ -3948,6 +3986,10 @@ impl RustCord {
         } else if let Some(g) = open_guild {
             self.full_profile = None;
             self.select_guild(Some(g));
+        } else if let Some(c) = open_group {
+            self.full_profile = None;
+            self.select_guild(None);
+            self.select_channel(Some(c));
         } else if let Some(u) = open_user {
             self.open_full_profile(u, None);
         } else if close && self.viewer.is_none() && self.tag_popout.is_none() && self.profile_more.is_none() && self.remove_friend.is_none() && !small_open && !ctx.data(|d| d.get_temp::<RecentMenu>(egui::Id::new("recent_activity_menu")).is_some()) {

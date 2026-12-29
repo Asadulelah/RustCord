@@ -1,0 +1,54 @@
+# Only in this fork: tests and a Windows build to try, for the rencord-* branches.
+name: Try build
+
+on:
+  push:
+    branches: ["rencord-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: try-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [test, build]
+    name: ${{ matrix.job }}
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install NASM
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.job }}
+          cache-on-failure: true
+
+      - name: Test
+        if: matrix.job == 'test'
+        run: cargo test --locked --workspace
+
+      - name: Build
+        if: matrix.job == 'build'
+        run: cargo build --release --locked -p rustcord
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.job == 'build'
+        with:
+          name: rustcord-windows-x64
+          path: target/release/rustcord.exe
+          if-no-files-found: error

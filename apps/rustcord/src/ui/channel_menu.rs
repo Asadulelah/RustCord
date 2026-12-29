@@ -42,6 +42,8 @@ pub enum ChannelAct {
     Notify(u8),
     /// A sound of your own for its messages.
     Sound,
+    /// PermissionsViewer: your own here.
+    ViewPermissions,
     Edit,
     /// Create a channel of this kind beside it (0 text, 2 voice).
     Create(u8),
@@ -227,6 +229,9 @@ impl RustCord {
             notify.push(self.notify_row(ch, "Use Category Default"));
             notify.push(item(None, crate::i18n::tr("Notification Sound…"), ChannelAct::Sound));
         }
+        if self.views_permissions() {
+            notify.push(item(None, crate::i18n::tr("View Permissions"), ChannelAct::ViewPermissions));
+        }
 
         let unfavorite = if favorite { vec![Row::Item { glyph: None, label: crate::i18n::tr("Remove from Favourites").into(), sub: None, act: ChannelAct::Unfavorite, danger: true, enabled: true }] } else { Vec::new() };
         let mut copy = vec![item(Some(icon::ID), "Copy Channel ID", ChannelAct::CopyId)];
@@ -347,7 +352,10 @@ impl RustCord {
             list.push(item(None, crate::i18n::tr("Collapse All Categories"), ChannelAct::CollapseAll));
         }
 
-        let notify = vec![self.mute_row(cat.id, "Mute Category", "Unmute Category"), self.notify_row(cat.id, "Use Server Default")];
+        let mut notify = vec![self.mute_row(cat.id, "Mute Category", "Unmute Category"), self.notify_row(cat.id, "Use Server Default")];
+        if self.views_permissions() {
+            notify.push(item(None, crate::i18n::tr("View Permissions"), ChannelAct::ViewPermissions));
+        }
 
         // Like Discord: with Manage Channels, more than one category, and
         // not while you pick your own channels.
@@ -466,6 +474,11 @@ impl RustCord {
             ChannelAct::Unmute => self.mute_channel(ch, None),
             ChannelAct::Notify(n) => self.set_channel_notify(ch, n),
             ChannelAct::Sound => self.open_sound_dialog(super::notify_sounds::SoundFor::Channel(ch)),
+            ChannelAct::ViewPermissions => {
+                if let (Some(guild), Some(me)) = (guild, self.store.me_id()) {
+                    self.open_permissions(guild, me, Some(ch), true);
+                }
+            }
             ChannelAct::Edit => self.open_channel_settings(ch),
             ChannelAct::Create(kind) => {
                 if let Some(guild) = guild {
