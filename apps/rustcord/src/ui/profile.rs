@@ -3765,8 +3765,12 @@ impl RustCord {
             if !labels.iter().any(|(k, _)| *k == tab) && !(matches!(tab, TAB_BOARD | TAB_FIRST) && profile.is_none()) {
                 tab = if tab == TAB_FIRST { labels[0].0 } else { TAB_ACTIVITY };
             }
-            rui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 24.0;
+            // (MutualGroupDMs' tab can be one too many for the row: the tabs move
+            // closer together, then onto a second line.)
+            let text: f32 = labels.iter().map(|(_, l)| rui.painter().layout_no_wrap(l.clone(), bold_font(14.0), Color32::PLACEHOLDER).size().x).sum();
+            let gap = ((right.width() - text) / (labels.len().max(2) - 1) as f32).floor().clamp(12.0, 24.0);
+            rui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
                 for (kind, label) in labels.iter() {
                     let selected = tab == *kind;
                     let g = ui.painter().layout_no_wrap(label.clone(), bold_font(14.0), Color32::PLACEHOLDER);
