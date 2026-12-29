@@ -1423,6 +1423,11 @@ impl RustCord {
                 let d = RoleDraft::from_value(&v);
                 self.ss_list_upsert(&tag_roles(g), &v);
                 self.store.upsert_role(&json!({ "guild_id": g.to_string(), "role": v }));
+                // (Something was changed on the role shown while the new one was
+                // being made: it stays, and the new one is in the list.)
+                if matches!(p, Pending::CreateRole) && st.role_sel.is_some() && st.role.as_ref().is_some_and(Edit::dirty) {
+                    return;
+                }
                 st.hex = hex_for(d.color);
                 st.role_styles = None;
                 if matches!(p, Pending::CreateRole) {
@@ -1638,7 +1643,8 @@ impl RustCord {
                         self.ctx.include_bytes(ICON_PREVIEW, egui::load::Bytes::Shared(img.bytes));
                         // (Its main colour, for the default banner.)
                         if let Ok(egui::load::ImagePoll::Ready { image }) = self.ctx.try_load_image(ICON_PREVIEW, egui::SizeHint::default()) {
-                            crate::palette::remember(ICON_PREVIEW, crate::palette::pair(bytemuck::cast_slice(&image.pixels), image.size[0], image.size[1]));
+                            let rgba: Vec<u8> = image.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied).collect();
+                            crate::palette::remember(ICON_PREVIEW, crate::palette::pair(&rgba, image.size[0], image.size[1]));
                         }
                         st.icon = IconEdit::New { data_uri: img.data_uri.into() };
                     }

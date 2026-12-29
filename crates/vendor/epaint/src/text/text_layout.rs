@@ -258,7 +258,9 @@ fn layout_section(
 }
 
 /// RustCord: a character a picture is drawn for, with no glyph of its own:
-/// `advance_width` of room, from a whole pixel on.
+/// `advance_width` of room, from a whole pixel on. With none (the rest of an
+/// emoji) it is where the one before it ends: a pixel further on could be over
+/// the edge, and the row would break inside the emoji.
 fn push_gap(
     font: &Font,
     paragraph: &mut Paragraph,
@@ -268,10 +270,13 @@ fn push_gap(
     line_height: f32,
     pixels_per_point: f32,
 ) {
-    let x_whole = (paragraph.cursor_x * pixels_per_point).round();
+    let x = match paragraph.glyphs.last() {
+        Some(before) if advance_width == 0.0 => before.max_x(),
+        _ => (paragraph.cursor_x * pixels_per_point).round() / pixels_per_point,
+    };
     paragraph.glyphs.push(Glyph {
         chr,
-        pos: pos2(x_whole / pixels_per_point, f32::NAN),
+        pos: pos2(x, f32::NAN),
         advance_width,
         line_height,
         font_impl_height: font.row_height(),
@@ -504,6 +509,10 @@ fn resolve_bidi_levels(fonts: &mut FontsImpl, job: &LayoutJob, paragraph: &mut P
         glyph.bidi_level = info.levels[byte].number();
         let Some(mirrored) = mirror(glyph.chr).filter(|_| glyph.is_rtl()) else { continue };
         let Some(section) = job.sections.get(glyph.section_index as usize) else { continue };
+        if 0.0 < section.format.picture {
+            // (Its characters aren't drawn: the first keeps the picture's width.)
+            continue;
+        }
         let (_, mirrored) = fonts.font(&section.format.font_id).font_impl_and_glyph_info(mirrored);
         glyph.uv_rect = mirrored.uv_rect;
         glyph.advance_width = mirrored.advance_width;

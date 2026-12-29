@@ -1185,6 +1185,20 @@ impl Galley {
         self.from_ccursor(ccursor)
     }
 
+    /// RustCord: `cursor`, or the place in front of the emoji it is inside
+    /// of: the same column or x of another row can be between two of the
+    /// characters that make one emoji.
+    fn beside_emoji(&self, cursor: Cursor) -> Cursor {
+        let index = cursor.ccursor.index;
+        match crate::emoji::emoji_at(self.text(), index) {
+            Some(emoji) if emoji.start < index => self.from_ccursor(CCursor {
+                index: emoji.start,
+                ..cursor.ccursor
+            }),
+            _ => cursor,
+        }
+    }
+
     pub fn cursor_up_one_row(&self, cursor: &Cursor) -> Cursor {
         if cursor.rcursor.row == 0 {
             Cursor::default()
@@ -1214,7 +1228,7 @@ impl Galley {
                     column,
                 }
             };
-            self.from_rcursor(new_rcursor)
+            self.beside_emoji(self.from_rcursor(new_rcursor))
         }
     }
 
@@ -1246,7 +1260,7 @@ impl Galley {
                 }
             };
 
-            self.from_rcursor(new_rcursor)
+            self.beside_emoji(self.from_rcursor(new_rcursor))
         } else {
             self.end()
         }

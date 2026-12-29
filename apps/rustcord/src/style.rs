@@ -2566,6 +2566,8 @@ mod tests {
             // One of seven characters and one of two, then two flags.
             ("a\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}\u{2764}\u{fe0f}b", vec![0, 1, 8, 10, 11]),
             ("\u{1f1e9}\u{1f1ea}\u{1f1eb}\u{1f1f7}", vec![0, 2, 4]),
+            // Hands that are only an emoji with a skin tone behind them.
+            ("a\u{270c}\u{1f3fd}\u{261d}\u{1f3ff}b", vec![0, 1, 3, 5, 6]),
             // Between Hebrew letters: it starts on its right.
             ("\u{5d0}\u{1f468}\u{200d}\u{1f469}\u{5d1}", vec![0, 1, 4, 5]),
         ] {
@@ -2587,14 +2589,42 @@ mod tests {
                 assert_eq!((backspace, delete), (rest.clone(), rest));
             }
         }
+        // A joiner with nothing to join takes no line break or letter with it.
+        for (after, left) in [("\n", ""), ("x", "")] {
+            let mut text = format!("\u{1f44d}\u{200d}{after}");
+            assert_eq!(text.delete_previous_char(CCursor::new(3)).index, 2);
+            assert_eq!(text, format!("\u{1f44d}\u{200d}{left}"));
+        }
+    }
+
+    /// The up and down arrows stop beside an emoji as well, where the same
+    /// column or x of the other row is inside one.
+    #[test]
+    fn up_and_down_stop_beside_an_emoji() {
+        use eframe::egui::epaint::{emoji::emoji_at, text::cursor::CCursor};
+        let fonts = Fonts::new(1.0, 1024, FontDefinitions::default());
+        let layout = |text: &str| fonts.layout_job(LayoutJob::single_section(text.into(), TextFormat::default()));
+        let galley = layout("x\n\u{1f1e9}\u{1f1ea}");
+        assert_eq!(galley.cursor_down_one_row(&galley.from_ccursor(CCursor::new(1))).ccursor.index, 2);
+        let galley = layout("\u{1f1e9}\u{1f1ea}\nx");
+        assert_eq!(galley.cursor_up_one_row(&galley.from_ccursor(CCursor::new(4))).ccursor.index, 0);
+        let text = "ab\u{1f1e9}\u{1f1ea}cde\n\u{1f468}\u{200d}\u{1f469}\u{1f467}xyz\nw\u{270c}\u{1f3fd}\u{2764}\u{fe0f}";
+        let galley = layout(text);
+        for i in 0..=text.chars().count() {
+            let from = galley.from_ccursor(CCursor::new(i));
+            for to in [galley.cursor_up_one_row(&from), galley.cursor_down_one_row(&from)] {
+                let to = to.ccursor.index;
+                assert!(emoji_at(text, to).is_none_or(|emoji| emoji.start == to), "from {i} to {to}");
+            }
+        }
     }
 
     /// The same for text drawn as one picture (a custom emoji in the message
     /// box), which never breaks over two rows either.
     #[test]
     fn a_picture_in_text_is_one_character() {
-        let fonts = Fonts::new(1.0, 1024, FontDefinitions::default());
-        for before in ["some words ", "word"] {
+        for (before, zoom) in ["some words ", "word"].into_iter().flat_map(|b| [0.75, 1.0, 1.1, 1.25, 1.5].map(|z| (b, z))) {
+            let fonts = Fonts::new(zoom, 1024, FontDefinitions::default());
             let mut job = LayoutJob::default();
             job.append(before, 0.0, TextFormat::default());
             job.append("<:smile_a:123>", 0.0, TextFormat { picture: 22.0, ..Default::default() });
@@ -2607,7 +2637,7 @@ mod tests {
                 let mut start = 0;
                 for row in &galley.rows {
                     let next = start + row.glyphs.len();
-                    assert!(next <= first || end <= next, "{before:?} breaks inside at {width}");
+                    assert!(next <= first || end <= next, "{before:?} breaks inside at {width}, zoom {zoom}");
                     if (start..next).contains(&first) {
                         let left = row.x_offset(first - start);
                         assert_eq!(row.glyphs[end - 1 - start].max_x(), left + 22.0);
@@ -2618,6 +2648,26 @@ mod tests {
                 assert_eq!(start, job.text.len());
             }
         }
+        // Seven that fill the row to the last point.
+        let one = "<:smile:123>";
+        let mut job = LayoutJob::default();
+        for _ in 0..7 {
+            job.append(one, 0.0, TextFormat { picture: 22.0, ..Default::default() });
+        }
+        job.wrap.max_width = 154.0;
+        for zoom in [0.75, 1.0, 1.1, 1.25, 1.5] {
+            let galley = Fonts::new(zoom, 1024, FontDefinitions::default()).layout_job(job.clone());
+            assert!(galley.rows.iter().all(|row| row.glyphs.len() % one.len() == 0), "zoom {zoom}");
+        }
+        // Between Hebrew letters its brackets aren't drawn turned round, with
+        // a width of their own.
+        let mut job = LayoutJob::default();
+        job.append("\u{5d0}", 0.0, TextFormat::default());
+        job.append("<:12:123>", 0.0, TextFormat { picture: 22.0, ..Default::default() });
+        job.append("\u{5d1}", 0.0, TextFormat::default());
+        let galley = Fonts::new(1.0, 1024, FontDefinitions::default()).layout_job(job);
+        let widths = galley.rows[0].glyphs.iter().filter(|g| g.section_index == 1).map(|g| g.advance_width);
+        assert_eq!(widths.sum::<f32>(), 22.0);
     }
 
     /// A word taken with a double-click or Ctrl and an arrow ends beside an
