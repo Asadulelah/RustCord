@@ -38,7 +38,8 @@ impl RustCord {
             let profile = || self.profiles.get(&(user, Some(g)))?.as_ref().ok()?.guild_member.as_ref();
             self.store.members.get(&(g, user)).map(|m| &m.roles).or_else(|| profile().map(|m| &m.roles))
         };
-        let name = self.store.users.get(&user).map_or_else(|| user.to_string(), |u| self.store.name_in(Some(g), None, u));
+        let known = self.store.me.as_ref().filter(|m| m.id == user).or_else(|| self.store.users.get(&user));
+        let name = known.map_or_else(|| user.to_string(), |u| self.store.name_in(Some(g), None, u));
         // A thread's permissions are its channel's.
         let channel = channel.and_then(|c| self.store.channels.get(&c));
         let source = channel.map(|c| c.parent_id.filter(|_| channel_kind::is_thread(c.kind)).and_then(|p| self.store.channels.get(&p)).unwrap_or(c));
