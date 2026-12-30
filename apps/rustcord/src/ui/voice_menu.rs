@@ -43,15 +43,17 @@ pub enum VoiceMenuKind {
     OwnStream,
     /// The channel header's bell: mute the channel, its notification level.
     Notify(Id),
-    /// The user panel's Share Your Screen while you watch streams: Discord's
-    /// "Stop Watching — name" for each, then your own stream's row.
+    /// The user panel's Share Your Screen while you are live or watch streams: a
+    /// "Stop Watching — name" for each of those, then your own stream's rows.
     ManageStreams,
+    /// The same on the call bar's Share Your Screen.
+    CallShare,
 }
 
 impl VoiceMenuKind {
     /// Menus that belong to the call view's control bar.
     fn in_call_view(self) -> bool {
-        matches!(self, VoiceMenuKind::CallMic | VoiceMenuKind::CallMore)
+        matches!(self, VoiceMenuKind::CallMic | VoiceMenuKind::CallMore | VoiceMenuKind::CallShare)
     }
 }
 
@@ -129,6 +131,30 @@ enum Act {
     /// A channel's notification level (3: use the category / server default).
     ChannelNotify(Id, u8),
     Stage(crate::ui::stage::StageAct),
+}
+
+/// Your stream's rows in its own menu and in Share Your Screen's: what it shows, its
+/// quality and its sound can be changed while it runs.
+fn own_stream_rows(ui: &mut Ui, t: &Theme, own: &crate::golive::OwnStream, acts: &mut Vec<Act>, new_sub: &mut Option<(Sub, f32)>, clear_sub: &mut bool) {
+    let mut on_quality = false;
+    // (Nothing to change until it has started.)
+    ui.add_enabled_ui(own.up, |ui| {
+        if item_row(ui, t, Some(crate::golive::SCREEN), "Change Windows", false).clicked() {
+            acts.push(Act::StreamSettings);
+        }
+        let r = item_row(ui, t, None, "Stream Quality", false);
+        ui.painter().text(pos2(r.rect.right() - 14.0, r.rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(10.0), t.text_muted);
+        on_quality = r.hovered() || r.clicked();
+        if on_quality {
+            *new_sub = Some((Sub::StreamQuality, r.rect.top()));
+        }
+        if check_row(ui, t, "Share Stream Audio", own.audio).clicked() {
+            acts.push(Act::StreamAudio);
+        }
+    });
+    if !on_quality && eframe::pointer_over(ui, ui.min_rect()) {
+        *clear_sub = true;
+    }
 }
 
 fn label_font() -> FontId {
@@ -399,7 +425,7 @@ impl RustCord {
         // A stream's menu goes with the stream.
         if matches!(menu.kind, VoiceMenuKind::Stream(streamer) if self.watched_stream_volume(streamer).is_none())
             || (menu.kind == VoiceMenuKind::OwnStream && self.go_live.is_none())
-            || (menu.kind == VoiceMenuKind::ManageStreams && !self.offers_stop_watching())
+            || (matches!(menu.kind, VoiceMenuKind::ManageStreams | VoiceMenuKind::CallShare) && !self.offers_stream_menu())
         {
             self.voice_ui.menu = None;
             return;
@@ -490,12 +516,11 @@ impl RustCord {
             .map(|c| (c, !self.voice_ui.prefs.message_previews_off.contains(&c.0)));
         // Your Share Your Screen's menu: the streams you watch, by name.
         let manage_rows: Vec<(Id, String)> = match kind {
-            VoiceMenuKind::ManageStreams => self.stop_watching_rows(),
+            VoiceMenuKind::ManageStreams | VoiceMenuKind::CallShare => self.stop_watching_rows(),
             _ => Vec::new(),
         };
-        let live = self.go_live.is_some();
         let statistics = self.voice_ui.prefs.stream_statistics;
-        let own_stream = self.own_stream().filter(|_| kind == VoiceMenuKind::OwnStream);
+        let own_stream = self.own_stream().filter(|_| matches!(kind, VoiceMenuKind::OwnStream | VoiceMenuKind::ManageStreams | VoiceMenuKind::CallShare));
 
         let (pivot, pos) = match kind {
             VoiceMenuKind::Input | VoiceMenuKind::Output => (Align2::LEFT_BOTTOM, pos2(menu.anchor.left(), menu.anchor.top() - 4.0)),
@@ -503,7 +528,7 @@ impl RustCord {
             VoiceMenuKind::CallMore => (Align2::RIGHT_BOTTOM, pos2(menu.anchor.right(), menu.anchor.top() - 8.0)),
             VoiceMenuKind::User(..) | VoiceMenuKind::Stream(_) | VoiceMenuKind::OwnStream => (Align2::LEFT_TOP, menu.anchor.min),
             VoiceMenuKind::Notify(_) => (Align2::RIGHT_TOP, pos2(menu.anchor.right(), menu.anchor.bottom() + 8.0)),
-            VoiceMenuKind::ManageStreams => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
+            VoiceMenuKind::ManageStreams | VoiceMenuKind::CallShare => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
         };
         let notify_state = match kind {
             VoiceMenuKind::Notify(ch) => {
@@ -709,40 +734,31 @@ impl RustCord {
                             if check_row(ui, &t, "Show stream statistics", statistics).clicked() {
                                 acts.push(Act::StreamStatistics);
                             }
-                            // (Nothing to change until it has started.)
-                            let mut on_quality = false;
-                            ui.add_enabled_ui(own.up, |ui| {
-                                if item_row(ui, &t, Some(crate::golive::SCREEN), "Change Stream", false).clicked() {
-                                    acts.push(Act::StreamSettings);
-                                }
-                                let r = item_row(ui, &t, None, "Stream Quality", false);
-                                ui.painter().text(pos2(r.rect.right() - 14.0, r.rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(10.0), t.text_muted);
-                                on_quality = r.hovered() || r.clicked();
-                                if on_quality {
-                                    new_sub = Some((Sub::StreamQuality, r.rect.top()));
-                                }
-                                if check_row(ui, &t, "Share Stream Audio", own.audio).clicked() {
-                                    acts.push(Act::StreamAudio);
-                                }
-                            });
-                            if !on_quality && eframe::pointer_over(ui, ui.min_rect()) {
-                                clear_sub = true;
-                            }
+                            own_stream_rows(ui, &t, own, &mut acts, &mut new_sub, &mut clear_sub);
                         }
-                        VoiceMenuKind::ManageStreams => {
+                        VoiceMenuKind::ManageStreams | VoiceMenuKind::CallShare => {
                             for (streamer, name) in &manage_rows {
                                 let label = crate::i18n::trf("Stop Watching — {username}", &[("username", name)]);
                                 if item_row(ui, &t, Some(crate::golive::SCREEN), &label, false).clicked() {
                                     acts.push(Act::StopWatching(*streamer));
                                 }
                             }
-                            separator(ui, &t);
-                            if live {
-                                if item_row(ui, &t, Some(crate::golive::SCREEN), "Stop Streaming", true).clicked() {
-                                    acts.push(Act::StopStreaming);
+                            if !manage_rows.is_empty() {
+                                separator(ui, &t);
+                            }
+                            match &own_stream {
+                                Some(own) => {
+                                    own_stream_rows(ui, &t, own, &mut acts, &mut new_sub, &mut clear_sub);
+                                    separator(ui, &t);
+                                    if item_row(ui, &t, Some(crate::golive::SCREEN), "Stop Streaming", true).clicked() {
+                                        acts.push(Act::StopStreaming);
+                                    }
                                 }
-                            } else if item_row(ui, &t, Some(crate::golive::SCREEN), "Share Your Screen", false).clicked() {
-                                acts.push(Act::ShareScreen);
+                                None => {
+                                    if item_row(ui, &t, Some(crate::golive::SCREEN), "Share Your Screen", false).clicked() {
+                                        acts.push(Act::ShareScreen);
+                                    }
+                                }
                             }
                         }
                         VoiceMenuKind::Notify(_) => {

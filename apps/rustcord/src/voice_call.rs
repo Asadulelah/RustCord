@@ -2317,16 +2317,13 @@ impl RustCord {
         ui.painter().rect_stroke(share, 8.0, Stroke::new(1.0_f32, rgba(151, 151, 159, 10)));
         let fg = if live { Color32::WHITE } else if can_share { t.header_primary } else { t.text_muted };
         ui.painter().text(share.center(), Align2::CENTER_CENTER, crate::golive::SCREEN, icon_font(18.0), fg);
-        let tip = if live {
-            "Stop Streaming"
-        } else if can_share {
+        let tip = if can_share {
             "Share Your Screen"
         } else if self.golive_ui.picking.is_some() {
             "Waiting for your desktop's screen picker…"
         } else {
             "Share Your Screen (once you're connected)"
         };
-        // (Named after what it does now: "Stop Streaming" while live.)
         let tip = crate::i18n::tr(tip);
         crate::ui::a11y(&sr, egui::WidgetType::Button, tip);
         let share_clicked = sr.on_hover_text(tip).clicked();
@@ -2344,11 +2341,9 @@ impl RustCord {
             self.toggle_soundboard(sb);
         }
         if share_clicked {
-            // Watching streams: Discord's menu with "Stop Watching — name" for each.
-            if self.offers_stop_watching() {
+            // Live or watching streams: Discord's menu for them.
+            if self.offers_stream_menu() {
                 self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::ManageStreams, share);
-            } else if live {
-                self.stop_go_live();
             } else {
                 self.open_share_picker();
             }

@@ -45,6 +45,8 @@ sonora = "=0.3.0"
 # the encoder fallback when Media Foundation has no hardware H.264 encoder. Built from the
 # bundled Cisco sources.
 openh264 = { version = "=0.9.8", default-features = false, features = ["source"] }
+# (Its own, for the option that changes a running encoder's bitrate.)
+openh264-sys2 = { version = "=0.9.8", default-features = false, features = ["source"] }
 # Go Live: decoded pictures are converted to RGBA in parallel row bands. Already in the
 # graph (windows-capture, openmls), so nothing new is compiled.
 rayon = "=1.12.0"

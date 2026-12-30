@@ -4,7 +4,8 @@
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
 // RustCord changes: a direct path for unscaled sources (the common "share at native
-// resolution" case: no bilinear taps, same output), and up to 8 bands instead of 4.
+// resolution" case: no bilinear taps, same output), taps further apart for pictures that get
+// less than half as large, and up to 8 bands instead of 4.
 //! One-pass letterboxed BGRA scaling and BT.601 limited-range 4:2:0 conversion.
 //!
 //! Screen sources rarely match the stream preset (a 1440p monitor streamed at 1080p), so
@@ -41,10 +42,21 @@ struct Axis {
 impl Axis {
     fn new(source: usize, scaled: usize, destination: usize, step: usize) -> Self {
         let start = (destination - scaled) / 2;
+        let ratio = source as f64 / scaled as f64;
+        let last = (source - 1) as f64;
         let taps = (0..scaled)
             .map(|index| {
-                let position = ((index as f64 + 0.5) * source as f64 / scaled as f64 - 0.5)
-                    .clamp(0.0, (source - 1) as f64);
+                let position = ((index as f64 + 0.5) * ratio - 0.5).clamp(0.0, last);
+                if ratio > 2.0 {
+                    // Two neighbours would leave out most of the pixels that become this one,
+                    // and thin lines would flicker as they move: one from each half of them.
+                    let at = |offset: f64| (position + offset).round().clamp(0.0, last) as usize;
+                    return Tap {
+                        near: at(-ratio / 4.0) * step,
+                        far: at(ratio / 4.0) * step,
+                        weight: 128,
+                    };
+                }
                 let near = position as usize;
                 Tap {
                     near: near * step,

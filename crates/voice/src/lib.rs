@@ -45,6 +45,7 @@ mod call_microphone;
 mod ogg_opus;
 mod ogg_writer;
 mod capture;
+mod congestion;
 mod crypto;
 mod echo;
 mod health;
@@ -81,6 +82,7 @@ mod video_feedback;
 mod video_playout;
 mod video_receive;
 mod video_rgba;
+mod video_send;
 mod video_sps;
 mod voice_message;
 // Exercise the exact vendored HPKE SHAKE adapter (see vendor/hpke-rs/SEREIN-PATCH.md).
@@ -1224,6 +1226,11 @@ impl WatchHandle {
     /// "OpenH264"), frames dropped and keyframes requested from the sender.
     pub fn stats(&self) -> StreamStats {
         self.inner.output.stats.snapshot()
+    }
+    /// How large the picture is on your screen, in pixels (width times height). The one who
+    /// streams needs no more bandwidth than that takes, as in Discord.
+    pub fn shown_at(&self, pixels: u32) {
+        self.inner.output.shown.store(pixels, Ordering::Relaxed);
     }
     /// Stream audio volume, `0.0..=5.0` (1.0 is unchanged). Non-finite values are ignored.
     pub fn set_volume(&self, volume: f32) {

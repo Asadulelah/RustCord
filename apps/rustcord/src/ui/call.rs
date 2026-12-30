@@ -667,12 +667,14 @@ impl RustCord {
         let mut clicked: Option<(usize, egui::Pos2)> = None;
         let mut menu: Option<(super::voice_menu::VoiceMenuKind, egui::Pos2)> = None;
         let mut tile_act: Option<(Id, TileAct)> = None;
+        let mut streams: Vec<(Id, egui::Vec2)> = Vec::new();
         let mut grid_bottom = area.bottom() - below;
         let mut place = |ui: &mut Ui, i: usize, rect: Rect| {
             let tile = &tiles[i];
             let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id), false, names);
             if tile.screen {
                 self.stream_overlay(ui, rect, (!tile.me).then_some(tile.id));
+                streams.push((tile.id, rect.size()));
             }
             if let Some(act) = tile_buttons(ui, rect, tile, names) {
                 tile_act = Some((tile.id, act));
@@ -715,6 +717,9 @@ impl RustCord {
                     place(ui, i, Rect::from_min_size(min, size));
                 }
             });
+        }
+        for (streamer, size) in streams {
+            self.stream_shown_at(&ctx, streamer, size);
         }
         if let Some((kind, at)) = menu {
             self.toggle_voice_menu(kind, Rect::from_min_size(at, vec2(1.0, 1.0)));
@@ -1008,7 +1013,7 @@ impl RustCord {
         let staged = (!self.golive_ui.stream_grid).then(|| self.focused_watch().map(|w| w.streamer)).flatten();
         let can_share = live || staged.is_some() || self.can_go_live();
         let (fill, hover, tip) = if live {
-            (crate::golive::LIVE_RED, crate::golive::LIVE_RED.lerp_to_gamma(Color32::BLACK, 0.15), "Stop Streaming")
+            (crate::golive::LIVE_RED, crate::golive::LIVE_RED.lerp_to_gamma(Color32::BLACK, 0.15), "Share Your Screen")
         } else if staged.is_some() {
             (overlay(0.2), overlay(0.24), "Stop Watching")
         } else {
@@ -1022,9 +1027,10 @@ impl RustCord {
             (Color32::TRANSPARENT, overlay(0.16), tip)
         };
         let sr = square_button(ui, slot(0), egui::Id::new("call_share"), fill, hover, crate::golive::SCREEN, if can_share { Color32::WHITE } else { t.text_muted }, tip);
+        self.voice_menu_anchor(VoiceMenuKind::CallShare, slot(0));
         if sr.clicked() {
             if live {
-                self.stop_go_live();
+                self.toggle_voice_menu(VoiceMenuKind::CallShare, slot(0));
             } else if let Some(streamer) = staged {
                 self.stop_watch(streamer);
             } else {

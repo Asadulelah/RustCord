@@ -13,7 +13,7 @@
 // buffers recycled between capture and encoder; 5 s keyframe interval; statistics.
 // Pacing, keyframe handling, bitrate adaptation and the encoder fallback follow Serein.
 //! Explicitly selected, memory-only screen capture and H.264 encoding for Go Live.
-use crate::{stats::Counters, video_receive::VideoSink};
+use crate::{stats::Counters, video_receive::VideoSink, video_send::Limits};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use crate::{stats::Engine, video_receive::Publisher};
 use std::sync::{
@@ -21,6 +21,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[path = "screen/adapt.rs"]
+mod adapt;
 #[cfg(target_os = "linux")]
 #[path = "screen/audio_linux.rs"]
 mod audio_linux;
@@ -88,8 +91,9 @@ pub(crate) const MAX_ENCODED_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const PREVIEW_WIDTH: usize = 1280;
 /// Seconds between periodic keyframes. Viewers that lose a picture or join late ask for
 /// one (PLI); the periodic ones only bound recovery if such a request gets lost. Each IDR
-/// costs many predicted frames' worth of bits, so they are kept rare (Serein used 2 s).
-pub(crate) const KEYFRAME_SECONDS: u32 = 5;
+/// costs many predicted frames' worth of bits, so they are kept rare (Serein used 2 s,
+/// Discord's own apps send none unasked).
+pub(crate) const KEYFRAME_SECONDS: u32 = 10;
 /// The preview refreshes at most this often, and only while the application reads it.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 const PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(66);
@@ -274,43 +278,37 @@ impl Settings {
             && matches!(self.fps, 5 | 15 | 30 | 60 | 90 | 120)
     }
 
-    /// Discord-like targets. At 30 fps: 2.5 Mbit/s at 480p, 4 at 720p, 7 at 1080p, 10 at
-    /// 1440p and 14 at 4K, interpolated by pixel count in between. Closer frames predict
-    /// better, so 60 fps needs 1.5x (1080p60 10.5, 1440p60 15), not 2x; 15 fps 0.7x and
-    /// 5 fps (Discord's "Clearer text" without Nitro) 0.4x.
-    /// Never above 20 Mbit/s (4K60).
+    /// The most a stream sends, as in Discord's own apps: 3.5 Mbit/s up to 720p at 30 fps
+    /// and 9 Mbit/s above. A camera's 2.5 Mbit/s at 720p grow with its size and frame rate.
     pub fn bit_rate(self) -> u32 {
-        const POINTS: [(u64, u64); 5] = [
-            (854 * 480, 2_500_000),
-            (1280 * 720, 4_000_000),
-            (1920 * 1080, 7_000_000),
-            (2560 * 1440, 10_000_000),
-            (3840 * 2160, 14_000_000),
-        ];
         let pixels = u64::from(self.width) * u64::from(self.height);
-        let (first_pixels, first_rate) = POINTS[0];
-        let base = if pixels <= first_pixels {
-            (first_rate * pixels / first_pixels).max(1_000_000)
-        } else {
-            POINTS.windows(2).find(|pair| pixels <= pair[1].0).map_or(
-                POINTS[POINTS.len() - 1].1,
-                |pair| {
-                    let ((low, low_rate), (high, high_rate)) = (pair[0], pair[1]);
-                    low_rate + (high_rate - low_rate) * (pixels - low) / (high - low)
-                },
-            )
-        };
-        let scaled = match self.fps {
-            0..=5 => base * 2 / 5,
-            6..=15 => base * 7 / 10,
-            16..=30 => base,
-            31..=60 => base * 3 / 2,
-            61..=90 => base * 2,
-            _ => base * 5 / 2,
-        };
-        u32::try_from(scaled.min(20_000_000)).unwrap_or(20_000_000)
+        if self.share {
+            return if pixels > 1280 * 720 || self.fps > 30 { 9_000_000 } else { 3_500_000 };
+        }
+        let still = if pixels > 1280 * 720 { 4_000_000 } else { 2_500_000 };
+        if self.fps > 30 { still * 3 / 2 } else { still }
+    }
+    pub(crate) fn limits(self) -> Limits {
+        self.limits_for(None)
+    }
+    /// What to send while the largest of the viewers' pictures has `shown` pixels: as in
+    /// Discord's own apps, a smaller one gets by with less, down to 0.02 bits per pixel.
+    pub(crate) fn limits_for(self, shown: Option<f64>) -> Limits {
+        let minimum = if self.share { 250_000 } else { MIN_BIT_RATE };
+        let most = self.bit_rate();
+        let pixels = f64::from(self.width) * f64::from(self.height);
+        let least = (0.02 * pixels * f64::from(self.fps)).min(f64::from(most));
+        let maximum = shown.map_or(most, |shown| (f64::from(most) * (shown / pixels).min(1.0)).max(least) as u32);
+        let maximum = maximum.max(minimum);
+        Limits { minimum, start: (maximum / 2).clamp(minimum, 2_000_000), maximum }
     }
 }
+/// The frame rate of the quality for text.
+const TEXT_FPS: u32 = 5;
+/// No encoder is asked for less.
+pub(crate) const MIN_BIT_RATE: u32 = 150_000;
+/// While there is no camera, nothing is sent.
+pub(crate) const NO_CAMERA: Limits = Limits { minimum: MIN_BIT_RATE, start: MIN_BIT_RATE, maximum: MIN_BIT_RATE };
 
 #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))] // Windows and macOS capture.
 pub(crate) struct RawFrame {
@@ -689,7 +687,7 @@ impl Worker {
         let ready = Arc::new(AtomicBool::new(false));
         let audio_epoch = Arc::new(AtomicU64::new(0));
         let keyframe = Arc::new(AtomicBool::new(true));
-        let bitrate = Arc::new(AtomicU32::new(settings.bit_rate()));
+        let bitrate = Arc::new(AtomicU32::new(settings.limits().start));
         let failure = Arc::new(std::sync::OnceLock::new());
         let stats = preview.stats.clone();
         stats.set_size(settings.width as usize, settings.height as usize);
@@ -1253,6 +1251,8 @@ fn encode_loop(
     let mut capture = Capturing::start(settings, pick.as_ref(), shared, audio.clone())?;
     let mut resume = Resume::new(settings);
     let mut encoding: Option<ScreenEncoder> = None;
+    let mut shrink = adapt::Shrink::new(Instant::now());
+    let mut settle = adapt::Settle::default();
     let mut first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
     let mut next_frame = Instant::now();
     let mut latest_frame: Option<Shot> = None;
@@ -1307,10 +1307,9 @@ fn encode_loop(
             // A new size or rate needs a new encoder, which starts with a keyframe; system
             // audio from the old capture is left behind.
             audio_epoch.fetch_add(1, Ordering::AcqRel);
-            preview
-                .stats
-                .set_size(settings.width as usize, settings.height as usize);
             encoding = None;
+            shrink = adapt::Shrink::new(Instant::now());
+            settle = adapt::Settle::default();
             keyframe.store(true, Ordering::Release);
             latest_frame = None;
             unsent = false;
@@ -1318,10 +1317,15 @@ fn encode_loop(
             first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
             next_frame = Instant::now();
         }
-        let wait = if latest_frame.is_some() && (unsent || capture.draws_pointer()) {
-            repeat_wait(settings, repeat_due(settings, fresh_at, next_frame), Instant::now())
+        let now = Instant::now();
+        let repeat = if unsent || capture.draws_pointer() {
+            Some(repeat_due(settings, fresh_at, next_frame))
         } else {
-            IDLE_WAIT
+            settle.due(fresh_at, next_frame, now)
+        };
+        let wait = match repeat.filter(|_| latest_frame.is_some()) {
+            Some(due) => repeat_wait(settings, due, now),
+            None => IDLE_WAIT,
         };
         let frame = match capture.next(wait) {
             Ok(frame) => {
@@ -1369,13 +1373,16 @@ fn encode_loop(
             changed = capture.point(&mut latest_frame, false);
         }
         unsent |= changed;
+        let again = settle
+            .due(fresh_at, next_frame, now)
+            .is_some_and(|due| now + Duration::from_millis(2) >= due);
         let previous = latest_frame.take();
         let encode = retain_screen_frame(
             &mut latest_frame,
             previous,
             frame,
             ready.load(Ordering::Acquire),
-            keyframe.load(Ordering::Acquire) || unsent,
+            keyframe.load(Ordering::Acquire) || unsent || again,
             &capture.recycle,
         )?;
         if fresh {
@@ -1397,6 +1404,15 @@ fn encode_loop(
             keyframe.store(true, Ordering::Release);
             continue;
         }
+        let target = bitrate
+            .load(Ordering::Acquire)
+            .clamp(MIN_BIT_RATE, settings.bit_rate());
+        if shrink.tick(settings, target, now) {
+            // The picture that is there goes out in its new size.
+            encoding = None;
+            keyframe.store(true, Ordering::Release);
+            continue;
+        }
         if !encode {
             continue;
         }
@@ -1412,11 +1428,11 @@ fn encode_loop(
             }
             continue;
         }
-        let target = bitrate
-            .load(Ordering::Acquire)
-            .clamp(250_000, settings.bit_rate());
         if encoding.is_none() {
-            encoding = Some(ScreenEncoder::new(settings, target)?);
+            let sent = shrink.apply(settings);
+            log::info!("video: encoding {}x{} at {} fps", sent.width, sent.height, sent.fps);
+            preview.stats.set_size(sent.width as usize, sent.height as usize);
+            encoding = Some(ScreenEncoder::new(sent, target)?);
         }
         let encoder = encoding.as_mut().expect("secure screen encoder");
         if encoder.set_bitrate(target)? {
@@ -1425,12 +1441,26 @@ fn encode_loop(
         // Retain one current source snapshot, never encoded media, for a viewer's keyframe
         // request on an unchanged desktop.
         let force_keyframe = keyframe.swap(false, Ordering::AcqRel);
-        unsent = false;
-        let (data, is_keyframe) = encoder.encode(
+        let new = std::mem::take(&mut unsent) || force_keyframe;
+        let encoded = encoder.encode(
             latest_frame.as_ref().expect("latest screen frame"),
             force_keyframe,
-        )?;
+        );
+        if encoded.is_err() && shrink.give_up() {
+            // Not every encoder scales the pictures it gets.
+            encoding = None;
+            unsent = true;
+            keyframe.store(true, Ordering::Release);
+            continue;
+        }
+        let (data, is_keyframe) = encoded?;
         preview.stats.set_engine(encoder.engine());
+        settle.encoded(settings, target, new, data.len(), now);
+        if new {
+            shrink.encoded(data.len());
+        } else {
+            next_frame = next_frame.max(now + adapt::Settle::INTERVAL);
+        }
         if force_keyframe && (data.is_empty() || !is_keyframe) {
             keyframe.store(true, Ordering::Release);
         }
@@ -1541,20 +1571,18 @@ impl ScreenEncoder {
             self.bitrate = bitrate;
             return Ok(false);
         }
-        if self.hardware.is_none() {
-            // OpenH264 exposes no safe runtime bitrate setter, and a restart costs an IDR:
-            // follow only large moves so gradual recovery cannot cause a keyframe per second.
-            if !software_rate_change(self.bitrate, bitrate) {
-                return Ok(false);
-            }
-            self.software = Some(encoder(self.settings, bitrate)?);
+        if self
+            .software
+            .as_mut()
+            .is_some_and(|encoder| set_software_bitrate(encoder, self.bitrate, bitrate))
+        {
             self.bitrate = bitrate;
-        } else {
-            // Reopen native encoders that refuse a live rate change at the target rate.
-            // Release scarce hardware sessions before requesting their replacement.
-            self.hardware = None;
-            *self = Self::new(self.settings, bitrate)?;
+            return Ok(false);
         }
+        // Reopen encoders that refuse a live rate change at the target rate.
+        // Release scarce hardware sessions before requesting their replacement.
+        self.hardware = None;
+        *self = Self::new(self.settings, bitrate)?;
         Ok(true)
     }
 
@@ -1671,11 +1699,34 @@ fn encode_bgra(
     )
 }
 
-/// Whether a software encoder should restart for a new transport target.
-pub(crate) fn software_rate_change(current: u32, target: u32) -> bool {
-    // Always honor congestion cuts of at least 15%; grow in 25% steps.
-    u64::from(target) * 100 <= u64::from(current) * 85
-        || u64::from(target) * 100 >= u64::from(current) * 125
+/// Let a running OpenH264 encoder aim for another rate; the pictures go on without a
+/// keyframe. False if it can't, as before its first picture.
+#[allow(unsafe_code)]
+pub(crate) fn set_software_bitrate(
+    encoder: &mut openh264::encoder::Encoder,
+    current: u32,
+    bitrate: u32,
+) -> bool {
+    use openh264_sys2::{
+        ENCODER_OPTION, ENCODER_OPTION_BITRATE, ENCODER_OPTION_MAX_BITRATE, SBitrateInfo,
+        SPATIAL_LAYER_0,
+    };
+    let mut set = |option: ENCODER_OPTION, rate: u32| {
+        let mut info = SBitrateInfo {
+            iLayer: SPATIAL_LAYER_0,
+            iBitrate: rate as i32,
+        };
+        // SAFETY: the encoder is alive and used by this thread alone, and OpenH264 only reads
+        // the `SBitrateInfo` both options take, during the call.
+        unsafe { encoder.raw_api().set_option(option, (&raw mut info).cast()) == 0 }
+    };
+    // It refuses a rate above its maximum, and a maximum below its rate.
+    let maximum = bitrate / 2 * 3;
+    if bitrate > current {
+        set(ENCODER_OPTION_MAX_BITRATE, maximum) && set(ENCODER_OPTION_BITRATE, bitrate)
+    } else {
+        set(ENCODER_OPTION_BITRATE, bitrate) && set(ENCODER_OPTION_MAX_BITRATE, maximum)
+    }
 }
 
 #[cfg(test)]
@@ -1707,16 +1758,28 @@ pub(crate) fn encoder(
     use openh264::{
         OpenH264API,
         encoder::{
-            BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod,
+            BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, QpRange,
             RateControlMode, UsageType,
         },
     };
+    // Its mode for screens finds text that scrolled, but makes a keyframe of every picture that
+    // changed all over and then sends several times the bitrate asked for, which is no good for
+    // games and videos. So it is for the text quality alone.
+    let text = settings.share && settings.fps == TEXT_FPS;
+    let usage = if text {
+        UsageType::ScreenContentRealTime
+    } else {
+        UsageType::CameraVideoRealTime
+    };
     let config = EncoderConfig::new()
         .bitrate(BitRate::from_bps(
-            bitrate.clamp(250_000, settings.bit_rate()),
+            bitrate.clamp(MIN_BIT_RATE, settings.bit_rate()),
         ))
         .max_frame_rate(FrameRate::from_hz(settings.fps as f32))
-        .usage_type(UsageType::ScreenContentRealTime)
+        .usage_type(usage)
+        .scene_change_detect(text)
+        // Rather a coarse picture for a moment than one the connection can't carry.
+        .qp(QpRange::new(10, 51))
         .rate_control_mode(RateControlMode::Bitrate)
         .complexity(Complexity::Low)
         // RustCord: under a tight bitrate (Discord caps streams without Nitro near 4 Mbit/s)
@@ -1938,41 +2001,35 @@ mod tests {
     }
 
     #[test]
-    fn quality_presets_keep_aspect_ratio_even_sizes_and_serein_bitrates() {
+    fn quality_presets_keep_aspect_ratio_even_sizes_and_discord_bitrates() {
         let source = SourceId::Display(7);
         let hd = Settings::new(source, (1920, 1080), quality(720, 30), false).unwrap();
         assert_eq!((hd.width, hd.height, hd.fps), (1280, 720, 30));
-        assert_eq!(hd.bit_rate(), 4_000_000);
+        assert_eq!(hd.bit_rate(), 3_500_000);
         let full = Settings::new(source, (2560, 1440), quality(1080, 60), true).unwrap();
         assert_eq!((full.width, full.height, full.fps), (1920, 1080, 60));
-        assert_eq!(full.bit_rate(), 10_500_000);
-        // Discord-like targets across the presets, 1440p included.
+        assert_eq!(full.bit_rate(), 9_000_000);
         let qhd = Settings::new(source, (2560, 1440), quality(1440, 60), false).unwrap();
         assert_eq!(
             (qhd.width, qhd.height, qhd.bit_rate()),
-            (2560, 1440, 15_000_000)
+            (2560, 1440, 9_000_000)
         );
         let qhd30 = Settings::new(source, (3840, 2160), quality(1440, 30), false).unwrap();
         assert_eq!(
             (qhd30.width, qhd30.height, qhd30.bit_rate()),
-            (2560, 1440, 10_000_000)
+            (2560, 1440, 9_000_000)
         );
         for (size, fps, expected) in [
-            ((1920, 1080), 30, 7_000_000),
-            ((1280, 720), 60, 6_000_000),
-            ((1280, 720), 15, 2_800_000),
-            ((1920, 1080), 5, 2_800_000),
-            ((3840, 2160), 30, 14_000_000),
-            ((3840, 2160), 60, 20_000_000),
-            ((640, 360), 30, 1_405_152),
-            ((320, 180), 30, 1_000_000),
+            ((1920, 1080), 30, 9_000_000),
+            ((1280, 720), 60, 9_000_000),
+            ((1280, 720), 15, 3_500_000),
+            ((1920, 1080), 5, 9_000_000),
+            ((3840, 2160), 60, 9_000_000),
+            ((640, 360), 30, 3_500_000),
         ] {
             let settings = Settings::new(source, size, quality(0, fps), false).unwrap();
             assert_eq!(settings.bit_rate(), expected, "{size:?}@{fps}");
         }
-        // Monotonic in size between the anchor points.
-        let mid = Settings::new(source, (2240, 1260), quality(0, 30), false).unwrap();
-        assert!((7_000_001..10_000_000).contains(&mid.bit_rate()));
         let ultrawide = Settings::new(source, (3440, 1440), quality(720, 15), false).unwrap();
         assert_eq!(
             (ultrawide.width, ultrawide.height, ultrawide.fps),
@@ -2152,6 +2209,102 @@ mod tests {
         );
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum Scene {
+        /// Grainy, and everything in it moves sideways this many pixels a picture.
+        Motion(usize),
+        /// Black on white, scrolled this many pixels a picture.
+        Text(usize),
+        /// Like `Motion`, and something else entirely every tenth picture.
+        Cuts,
+    }
+    /// Two seconds of it: the bits of the last one, how many pictures were keyframes, and how
+    /// close the decoded ones are to it (PSNR).
+    fn encode_scene(encoder: &mut openh264::encoder::Encoder, (width, height): (usize, usize), scene: Scene) -> (u32, usize, f64) {
+        use openh264::formats::YUVSource;
+        let mut decoder = openh264::decoder::Decoder::new().unwrap();
+        let (mut bytes, mut keyframes, mut error, mut compared) = (0, 0, 0.0, 0);
+        let mut seed = 1_u32;
+        for index in 0..60 {
+            let mut i420 = vec![128; width * height * 3 / 2];
+            for (at, luma) in i420[..width * height].iter_mut().enumerate() {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let (x, y) = (at % width, at / width);
+                *luma = match scene {
+                    Scene::Text(speed) => {
+                        let y = y + index * speed;
+                        let letter = (x / 8) as u32 * 7919 + (y / 16) as u32 * 104_729;
+                        let stroke = letter.wrapping_mul(2_654_435_761) >> ((x % 8 / 2 + y % 16 / 3 * 4) % 32) & 1;
+                        if y % 16 < 12 && x % 8 < 6 && stroke == 1 { 20 } else { 235 }
+                    }
+                    Scene::Motion(_) | Scene::Cuts => {
+                        let (speed, scene) = match scene {
+                            Scene::Motion(speed) => (speed, 0.0),
+                            _ => (6, (index / 10) as f64),
+                        };
+                        let (x, y) = ((x + index * speed) as f64, y as f64);
+                        let texture = (x / (9.0 + scene)).sin() * (y / (7.0 + scene)).cos() * 50.0
+                            + (x / 31.0 + y / (23.0 - scene)).sin() * 40.0;
+                        (124.0 + texture + f64::from(seed >> 30)) as u8
+                    }
+                };
+            }
+            let (y, chroma) = i420.split_at(width * height);
+            let (u, v) = chroma.split_at(width * height / 4);
+            let strides = (width, width / 2, width / 2);
+            let picture = openh264::formats::YUVSlices::new((y, u, v), (width, height), strides);
+            let (encoded, keyframe) = encode_yuv(encoder, &picture, index == 0).unwrap();
+            keyframes += usize::from(keyframe);
+            let decoded = decoder.decode(&encoded).unwrap().expect("a picture");
+            if index >= 30 {
+                bytes += encoded.len();
+                for (row, original) in y.chunks(width).enumerate() {
+                    let decoded = &decoded.y()[row * decoded.strides().0..][..width];
+                    for (a, b) in original.iter().zip(decoded) {
+                        error += (f64::from(*a) - f64::from(*b)).powi(2);
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        (bytes as u32 * 8, keyframes, 10.0 * (255.0_f64.powi(2) * f64::from(compared) / error).log10())
+    }
+
+    #[test]
+    fn a_software_encoder_keeps_to_its_bitrate_in_motion_and_keeps_scrolled_text_sharp() {
+        let encode = |fps, scene, bitrate| {
+            let settings =
+                Settings::new(SourceId::Display(1), (480, 272), quality(0, fps), false).unwrap();
+            encode_scene(&mut encoder(settings, bitrate).unwrap(), (480, 272), scene)
+        };
+        for scene in [Scene::Motion(12), Scene::Cuts] {
+            let (bits, keyframes, psnr) = encode(30, scene, 500_000);
+            assert!((400_000..600_000).contains(&bits), "{scene:?}: {bits}");
+            assert!(keyframes == 1 && psnr > 40.0, "{scene:?}: {keyframes}, {psnr} dB");
+        }
+        let (_, keyframes, psnr) = encode(TEXT_FPS, Scene::Text(16), 1_000_000);
+        // (One every ten seconds, which are 50 pictures.)
+        assert!(keyframes == 2 && psnr > 35.0, "{keyframes}, {psnr} dB");
+    }
+
+    #[test]
+    fn a_running_software_encoder_follows_its_bitrate_both_ways() {
+        let settings =
+            Settings::new(SourceId::Display(1), (640, 360), quality(720, 30), false).unwrap();
+        let mut encoder = encoder(settings, 300_000).unwrap();
+        // Before the first picture, it has to be opened again instead.
+        assert!(!set_software_bitrate(&mut encoder, 300_000, 400_000));
+        let (low, ..) = encode_scene(&mut encoder, (480, 272), Scene::Motion(3));
+        assert!(set_software_bitrate(&mut encoder, 300_000, 3_000_000));
+        let (high, ..) = encode_scene(&mut encoder, (480, 272), Scene::Motion(3));
+        assert!(set_software_bitrate(&mut encoder, 3_000_000, 300_000));
+        let (low_again, ..) = encode_scene(&mut encoder, (480, 272), Scene::Motion(3));
+        let rates = format!("{low} {high} {low_again}");
+        assert!((240_000..360_000).contains(&low), "{rates}");
+        assert!((2_000_000..3_500_000).contains(&high), "{rates}");
+        assert!((100_000..360_000).contains(&low_again), "{rates}");
+    }
+
     #[test]
     fn synthetic_frame_encodes_a_bounded_keyframe() {
         let settings =
@@ -2181,9 +2334,6 @@ mod tests {
         assert!(keyframe);
         assert!(!encoded.is_empty() && encoded.len() <= MAX_ENCODED_BYTES);
         assert!(crate::video_codec::is_keyframe(&encoded));
-        assert!(software_rate_change(4_000_000, 3_400_000));
-        assert!(!software_rate_change(4_000_000, 3_500_000));
-        assert!(software_rate_change(4_000_000, 5_000_000));
     }
 
     #[test]
