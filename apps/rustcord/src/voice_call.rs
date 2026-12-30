@@ -241,6 +241,8 @@ impl VoiceSession {
                     log::info!("voice: rejoining ({})", r.why);
                     self.rejoin = None;
                     self.joined_at = now;
+                    // (What came since the call ended was still about the old one.)
+                    (self.session_id, self.server) = (None, None);
                     Step::Join
                 }
                 Some(_) => Step::Wait(Duration::from_millis(200)),
@@ -262,6 +264,12 @@ impl VoiceSession {
             _ if self.dropped => Step::Out,
             _ => Step::TimedOut,
         }
+    }
+
+    /// Whether another of your devices joining voice takes the call from here. Not before
+    /// Discord has answered the join: until then it is news from before it.
+    fn gives_way(&self) -> bool {
+        self.session_id.is_some() || self.dropped || self.rejoin.is_some()
     }
 
     /// The connection to Discord was lost and is back with the same session: what was
@@ -2017,7 +2025,7 @@ impl RustCord {
                 match own_voice_state(v.guild, v.channel, v.session_id.is_some(), my_session.as_deref(), d) {
                     OwnState::Ignore => return,
                     OwnState::OtherDevice { joined } => {
-                        if joined && (v.connected || v.dropped) {
+                        if joined && v.gives_way() {
                             // Joined voice elsewhere: Discord moves the call there (like the official app).
                             log::info!("voice: joined on another device; leaving here");
                             self.backend.send(Command::VoiceDisconnect);
@@ -2740,8 +2748,21 @@ mod tests {
         v.resumed(at(10));
         assert_eq!(v.step(at(10), true), Step::Leave);
         v.rejoin.as_mut().unwrap().departed = true;
+        // The old call's voice server, named late, isn't the new one's.
+        (v.session_id, v.server) = (Some("old".into()), Some(("old".into(), "old".into())));
         assert_eq!(v.step(at(11), true), Step::Join);
-        assert!(v.rejoin.is_none() && v.joined_at == at(11));
+        assert!(v.rejoin.is_none() && v.joined_at == at(11) && v.session_id.is_none() && v.server.is_none());
+    }
+
+    #[test]
+    fn a_call_taken_up_on_another_device_is_not_taken_back() {
+        let mut v = VoiceSession::new(None, Id(1), None);
+        assert!(!v.gives_way(), "you left it there to join here");
+        v.session_id = Some("here".into());
+        assert!(v.gives_way(), "answered, and still connecting");
+        v.session_id = None;
+        v.rejoin = Some(Rejoin { due: Instant::now(), left_at: None, departed: false, why: String::new() });
+        assert!(v.gives_way(), "about to be joined again");
     }
 
     #[test]

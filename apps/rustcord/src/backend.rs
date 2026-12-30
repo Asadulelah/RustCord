@@ -708,6 +708,9 @@ struct AckQueue {
     ended: std::sync::atomic::AtomicBool,
     /// The channels' marks still waiting.
     waiting: Mutex<HashMap<Id, WaitingMark>>,
+    /// Channels whose mark wasn't wanted any more: what had its turn before
+    /// this one doesn't wait again.
+    dropped: Mutex<HashMap<Id, u64>>,
     turns: AtomicU64,
 }
 
@@ -744,11 +747,18 @@ impl AckQueue {
         waiting.remove(&channel)
     }
 
-    /// `mark` couldn't be sent yet: the new turn to wait for. None: one that
-    /// came meanwhile waits already.
+    /// `mark` couldn't be sent yet: the new turn to wait for. None: another
+    /// one waits already (the later message counts), or the channel's was let
+    /// go meanwhile.
     fn put_back(&self, channel: Id, mark: WaitingMark) -> Option<u64> {
         let mut waiting = self.waiting.lock().ok()?;
-        if waiting.contains_key(&channel) {
+        if self.dropped.lock().ok()?.get(&channel).is_some_and(|turn| mark.turn < *turn) {
+            return None;
+        }
+        if let Some(other) = waiting.get_mut(&channel) {
+            if other.msg < mark.msg {
+                *other = WaitingMark { turn: other.turn, ..mark };
+            }
             return None;
         }
         let turn = self.turns.fetch_add(1, Relaxed);
@@ -756,10 +766,11 @@ impl AckQueue {
         Some(turn)
     }
 
-    /// The mark waiting for `channel` isn't wanted any more.
+    /// The mark waiting for `channel`, or being sent, isn't wanted any more.
     fn let_go(&self, channel: Id) {
-        if let Ok(mut waiting) = self.waiting.lock() {
+        if let (Ok(mut waiting), Ok(mut dropped)) = (self.waiting.lock(), self.dropped.lock()) {
             waiting.remove(&channel);
+            dropped.insert(channel, self.turns.load(Relaxed));
         }
     }
 }
@@ -3231,7 +3242,19 @@ mod tests {
         // (A newer one that waits already is enough.)
         let newer = queue.wait(Id(4), Id(42), None, None).unwrap();
         assert_eq!(queue.put_back(Id(4), mark), None);
-        assert_eq!(queue.take(Id(4), newer).map(|m| m.msg), Some(Id(42)));
+        let newer = queue.take(Id(4), newer).unwrap();
+        assert_eq!(newer.msg, Id(42));
+        // Neither could be sent, and the older one was put back first.
+        let again = queue.put_back(Id(4), mark).unwrap();
+        assert_eq!(queue.put_back(Id(4), newer), None);
+        let mark = queue.take(Id(4), again).unwrap();
+        assert_eq!(mark.msg, Id(42));
+        // Marked unread while one was being sent: it isn't sent again.
+        queue.let_go(Id(4));
+        assert_eq!(queue.put_back(Id(4), mark), None);
+        let turn = queue.wait(Id(4), Id(43), None, None).unwrap();
+        let mark = queue.take(Id(4), turn).unwrap();
+        assert!(queue.put_back(Id(4), mark).is_some());
         // Signed out meanwhile.
         let last = queue.wait(Id(3), Id(30), None, None).unwrap();
         queue.ended.store(true, std::sync::atomic::Ordering::Relaxed);

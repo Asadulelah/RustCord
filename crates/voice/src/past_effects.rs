@@ -9,7 +9,7 @@
 //! the effects are to blame, and the microphone is used without them until RustCord is closed.
 
 use cpal::traits::{DeviceTrait, StreamTrait};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -19,8 +19,9 @@ const SILENT: Duration = Duration::from_secs(2);
 const TRACE: f32 = 1e-4;
 /// Somebody talking or a noise nearby (-36 dBFS), not the room.
 const LOUD: f32 = 0.016;
-/// How much loud sound (10 ms pieces) it takes: half a second.
-const LOUD_PIECES: u32 = 50;
+/// How loud it has to get, where 10 ms of loud sound add two and 10 ms of quiet take one
+/// back: half a second on end, or a sentence. A keyboard or a door never gets there.
+const ENOUGH: u32 = 100;
 
 /// The microphones (their IDs) that are used without their effects.
 static WITHOUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -81,8 +82,8 @@ pub(crate) struct Watch {
 
 struct Second {
     _stream: Option<cpal::Stream>,
-    /// How many loud pieces it gave.
-    loud: Arc<AtomicU32>,
+    /// It got loud [`ENOUGH`].
+    loud: Arc<AtomicBool>,
 }
 
 impl Watch {
@@ -108,7 +109,7 @@ impl Watch {
             }
             return false;
         };
-        if second.loud.load(Ordering::Relaxed) < LOUD_PIECES {
+        if !second.loud.load(Ordering::Relaxed) {
             return false;
         }
         (self.second, self.done) = (None, true);
@@ -121,9 +122,9 @@ impl Watch {
 /// Listens to `device` without its effects, only for how loud it is.
 fn listen_without_effects(device: &cpal::Device) -> Option<Second> {
     let bare = without_effects(device)?;
-    let loud = Arc::new(AtomicU32::new(0));
+    let loud = Arc::new(AtomicBool::new(false));
     let opened = crate::audio::first_that_opens(&bare, |config| {
-        let meter = Meter { piece: config.sample_rate() as usize / 100 * usize::from(config.channels()), peak: 0.0, seen: 0, loud: loud.clone() };
+        let meter = Meter::new(config.sample_rate() as usize / 100 * usize::from(config.channels()), loud.clone());
         let stream_config = crate::audio::input_stream_config(&bare, config);
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => meter.stream::<f32>(&bare, stream_config),
@@ -146,15 +147,21 @@ fn listen_without_effects(device: &cpal::Device) -> Option<Second> {
     }
 }
 
-/// Counts loud pieces of 10 ms.
+/// Hears whether it gets loud, 10 ms at a time.
 struct Meter {
+    /// So many samples are 10 ms.
     piece: usize,
     peak: f32,
     seen: usize,
-    loud: Arc<AtomicU32>,
+    level: u32,
+    loud: Arc<AtomicBool>,
 }
 
 impl Meter {
+    fn new(piece: usize, loud: Arc<AtomicBool>) -> Self {
+        Self { piece, peak: 0.0, seen: 0, level: 0, loud }
+    }
+
     fn listen<T: cpal::SizedSample>(&mut self, data: &[T])
     where
         f32: cpal::FromSample<T>,
@@ -163,8 +170,10 @@ impl Meter {
             self.peak = self.peak.max(sample.to_sample::<f32>().abs());
             self.seen += 1;
             if self.seen >= self.piece {
-                if self.peak >= LOUD {
-                    self.loud.fetch_add(1, Ordering::Relaxed);
+                self.level = if self.peak >= LOUD { self.level + 2 } else { self.level.saturating_sub(1) };
+                if self.level >= ENOUGH {
+                    self.level = 0;
+                    self.loud.store(true, Ordering::Relaxed);
                 }
                 (self.peak, self.seen) = (0.0, 0);
             }
@@ -196,20 +205,25 @@ mod tests {
     }
 
     #[test]
-    fn half_a_second_of_talking_is_loud_and_a_room_is_not() {
-        let loud = Arc::new(AtomicU32::new(0));
-        let mut meter = Meter { piece: 480, peak: 0.0, seen: 0, loud: loud.clone() };
-        // A quiet room, for ten seconds.
+    fn half_a_second_of_talking_is_loud_and_a_room_or_a_keyboard_is_not() {
+        let loud = Arc::new(AtomicBool::new(false));
+        let mut meter = Meter::new(480, loud.clone());
+        let (quiet, noise) = ([0.004f32, -0.008].repeat(240), [0.0f32, 0.05, -0.03].repeat(160));
+        // A quiet room for ten seconds, then a minute of typing in it, eight keys a second.
         for _ in 0..1000 {
-            meter.listen(&[0.004f32, -0.008].repeat(240));
+            meter.listen(&quiet);
         }
-        assert_eq!(loud.load(Ordering::Relaxed), 0);
+        for _ in 0..500 {
+            for piece in 0..12 {
+                meter.listen(if piece < 3 { &noise } else { &quiet });
+            }
+        }
+        assert!(!loud.load(Ordering::Relaxed));
         // Talking, in pieces as uneven as devices give them.
-        let talk = [0.0f32, 0.05, -0.03].repeat(8_000);
-        for piece in talk.chunks(441) {
+        for piece in noise.repeat(50).chunks(441) {
             meter.listen(piece);
         }
-        assert_eq!(loud.load(Ordering::Relaxed), LOUD_PIECES);
+        assert!(loud.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -237,7 +251,7 @@ mod tests {
             };
             std::thread::sleep(Duration::from_millis(700));
             // As if it was loud, while the one with the effects gave nothing.
-            println!("{name}: {} loud pieces", second.loud.swap(LOUD_PIECES, Ordering::Relaxed));
+            println!("{name}: loud: {}", second.loud.swap(true, Ordering::Relaxed));
             let mut watch = Watch::new(Heard::default());
             watch.second = Some(second);
             assert!(!known(&device));

@@ -801,6 +801,8 @@ fn too_soon(wait: Duration) -> (u16, Value) {
 /// hundred.)
 const AT_ONCE: usize = if cfg!(target_os = "macos") { 100 } else { 6 };
 static CONNECTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AT_ONCE);
+/// [`Http::logout`]'s route.
+const LOGOUT: &str = "POST/auth/logout";
 /// Held for as long as a request is out.
 pub(crate) type Connection = tokio::sync::SemaphorePermit<'static>;
 
@@ -809,13 +811,18 @@ pub(crate) async fn connection() -> Connection {
 }
 
 /// Wait until `route` may take a request and there is a connection for it, or
-/// say how long the route is held.
-async fn turn(limits: &Limits, route: &str) -> std::result::Result<Connection, ApiError> {
+/// say how long the route is held. Logging out opens one more if it has to:
+/// RustCord may be about to close, and answers that take long would leave the
+/// login open.
+async fn turn(limits: &Limits, route: &str) -> std::result::Result<Option<Connection>, ApiError> {
     limits.acquire(route).await.map_err(ApiError::held_back)?;
+    if route == LOGOUT {
+        return Ok(CONNECTIONS.try_acquire().ok());
+    }
     loop {
         let connection = connection().await;
         if limits.stopped(route).is_zero() {
-            return Ok(connection);
+            return Ok(Some(connection));
         }
         // Discord asked for a pause while this one waited for its connection.
         drop(connection);
@@ -2753,6 +2760,9 @@ mod tests {
         }
         let short = Duration::from_millis(50);
         assert!(tokio::time::timeout(short, turn(&limits, "GET/b")).await.is_err());
+        // Only logging out doesn't.
+        assert_eq!(ratelimit::route_key(&Method::POST, "/auth/logout"), LOGOUT);
+        assert!(matches!(tokio::time::timeout(short, turn(&limits, LOGOUT)).await, Ok(Ok(None))));
         // Discord asks for a pause meanwhile: the next one minds that too.
         let next = async { (turn(&limits, "GET/b").await.map(drop), Instant::now()) };
         let pause = async {
