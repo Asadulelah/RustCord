@@ -21,13 +21,16 @@ export async function onRequestGet({ env, request, waitUntil }) {
 
 export const onRequestPost = ({ env, request }) => answer(env, request, report);
 
-/** Does `what` with what a RustCord posted: 204, 400 for nonsense, or 404 for somebody unknown. */
+/** Does `what` with what a RustCord posted: 204, 400 for nonsense, 403 with a reason, or 404 for somebody unknown. */
 export async function answer(env, request, what) {
   if (!ready(env)) return json({ error: "unavailable" }, 0, 503);
   const body = await posted(request);
   if (!body) return json({ error: "unreadable" }, 0, 400);
   try {
-    return (await what(env, body, seconds())) ? new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }) : json({ error: "unknown" }, 0, 404);
+    const done = await what(env, body, seconds());
+    if (done === null) return json({ error: "unreadable" }, 0, 400);
+    if (typeof done === "string") return json({ error: done }, 0, 403);
+    return done ? new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }) : json({ error: "unknown" }, 0, 404);
   } catch (error) {
     console.log(`ram: ${error.message}`);
     return json({ error: "unavailable" }, 0, 503);

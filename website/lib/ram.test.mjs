@@ -102,8 +102,8 @@ now += 601;
 assert.deepEqual(names((await seen()).windows), ["User 1", "User 2", "User 5", "User 3"]);
 
 // Nothing but what RustCord sends.
-for (const mb of [4.9, 5001, -1, "60", null, undefined, [60], {}, true]) assert.equal(await tell(1, mb), 404, String(mb));
-assert.equal(await post(onRequestPost, '{"secret":"' + secret(1) + '","mb":1e999}'), 404);
+for (const mb of [9.9, 100001, -1, "60", null, undefined, [60], {}, true]) assert.equal(await tell(1, mb), 400, String(mb));
+assert.equal(await post(onRequestPost, '{"secret":"' + secret(1) + '","mb":1e999}'), 400);
 for (const wrong of ["", "x".repeat(64), "A".repeat(64), secret(1) + "0", 5, null, { a: 1 }, [secret(1)]]) {
   assert.equal(await post(onRequestPost, { secret: wrong, mb: 60 }), 404);
   assert.equal(await post(leaves, { secret: wrong }), 404);
@@ -127,6 +127,9 @@ for (const [n, mb] of [[6, 10], [7, 11], [8, 12]]) {
   assert.equal(await tell(n, mb), 204);
 }
 assert.equal(await add(9), 404);
+// (An account made a week ago.)
+person(10, { id: String(BigInt((now - 7 * 24 * 3600) * 1000 - 1_420_070_400_000) << 22n) });
+assert.equal(await add(10), 403);
 now += 601;
 const [six, seven, eight] = (await seen()).windows.top;
 assert.match(six.name, /^gnp\.exe <img src=x onerror=/, "plain text, which RustCord paints as such");
@@ -166,9 +169,41 @@ assert.equal(renamed.find((row) => row.mb === 70).name, "User 3");
 // Leaving is at once, and only one's own place.
 assert.equal(await post(leaves, { secret: secret(1) }), 204);
 assert.ok(!JSON.stringify(await seen()).includes("New name"));
-assert.ok(!JSON.stringify(db.prepare("SELECT * FROM ram_list").all()).includes("New name"));
 assert.equal(await tell(1, 31), 404);
-assert.equal(await post(leaves, { secret: secret(1) }), 204, "nothing left to do");
+assert.equal(await post(leaves, { secret: secret(1) }), 404, "nothing left to do");
+
+// Somebody leaves while the list is being made: it isn't kept with them on it.
+person(11);
+assert.equal(await add(11), 204);
+assert.equal(await tell(11, 12.5), 204);
+now += 601;
+const batch = DB.batch;
+DB.batch = async (all) => {
+  const results = await batch(all);
+  DB.batch = batch;
+  assert.equal(await post(leaves, { secret: secret(11) }), 204);
+  return results;
+};
+await seen();
+assert.ok(!JSON.stringify(await seen()).includes("User 11"));
+
+// On two computers in turn, only the second one's place is there to leave.
+person(12);
+assert.equal(await post(joins, { code: "code-number-12", secret: secret(120), system: "windows" }), 204);
+assert.equal(await post(joins, { code: "code-number-12", secret: secret(121), system: "windows" }), 204);
+assert.equal(await post(leaves, { secret: secret(120) }), 404);
+assert.equal(await post(leaves, { secret: secret(121) }), 204);
+
+// Joined and never heard of again: another system's reports don't keep that.
+person(13);
+assert.equal(await add(13, "linux"), 204);
+assert.equal(await post(joins, { code: "code-number-13", secret: secret(130), system: "macos" }), 204);
+for (let week = 0; week < 5; week++) {
+  assert.equal(await tell(130, 80), 204);
+  now += 7 * 24 * 3600 + 1;
+}
+await seen();
+assert.deepEqual(db.prepare("SELECT system FROM ram WHERE name = 'User 13'").all().map((row) => row.system), ["macos"]);
 
 // Two weeks without a report: off the list. A month: gone.
 now += 14 * 24 * 3600 + 601;

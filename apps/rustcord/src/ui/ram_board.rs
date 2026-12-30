@@ -8,7 +8,7 @@ use super::button::{Alert, Button, Size};
 use crate::app::RustCord;
 use crate::backend::Command;
 use crate::i18n::{tr, trf};
-use crate::ram_board::{self, Ask, Board, List, Person, Place, System, Told, ENOUGH};
+use crate::ram_board::{self, Ask, Board, List, Own, Person, Place, System, Told, ENOUGH};
 use crate::style::{bold_font, medium, overlay, Theme};
 use discord::model::Id;
 use eframe::egui::{self, epaint::Shadow, epaint::TextShape, pos2, vec2, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
@@ -59,25 +59,24 @@ pub struct RamBoard {
 }
 
 impl RustCord {
-    /// You, if you're on the leaderboard with this account.
-    fn ram_board_me(&self) -> Option<Id> {
-        self.store.me_id().filter(|me| self.prefs.ram_board.joined.contains(me))
+    /// This account, if it's on the leaderboard.
+    fn ram_board_me(&self) -> Option<&Own> {
+        let me = self.store.me_id()?;
+        self.prefs.ram_board.iter().find(|own| own.id == me)
     }
 
     /// Every frame: once a minute, while you're on the leaderboard and
     /// RustCord's window is open, it's measured.
     pub fn ram_board_tick(&mut self, ctx: &egui::Context) {
         self.ram_board_joining();
-        if self.ram_board_me().is_none() {
-            return;
-        }
+        let Some(me) = self.ram_board_me().map(|own| own.id) else { return };
         // (The first minute after a start isn't a usual one.)
         let last = *self.ram_board.measured.get_or_insert_with(Instant::now);
         if last.elapsed() < MINUTE || self.do_not_track() || self.is_out_of_sight(ctx) || crate::hibernate::active() {
             return;
         }
         self.ram_board.measured = Some(Instant::now());
-        self.backend.send(Command::RamBoard(Ask::Measure));
+        self.backend.send(Command::RamBoard(Ask::Measure { me }));
     }
 
     pub fn ram_board_told(&mut self, told: Told) {
@@ -90,67 +89,58 @@ impl RustCord {
                 log::warn!("ram board: {e}");
                 self.ram_board.failed = true;
             }
-            Told::Measured(mb) => {
-                self.prefs.ram_board.add(mb);
-                if self.prefs.ram_board.minutes % 10 == 0 {
-                    self.save_prefs();
-                }
+            Told::Measured(me, mb) => {
                 let now = crate::app::now_ms() / 1000;
                 let paused = self.ram_board.paused.is_some_and(|at| at.elapsed() < PAUSE);
-                if let Some(me) = self.ram_board_me().filter(|_| self.prefs.ram_board.due(now) && !paused) {
+                let Some(own) = self.prefs.ram_board.iter_mut().find(|own| own.id == me) else { return };
+                own.add(mb);
+                let (mb, due) = (own.mb, own.due(now) && !paused);
+                if own.minutes % 10 == 0 {
+                    self.save_prefs();
+                }
+                if due {
                     self.ram_board.paused = Some(Instant::now());
-                    self.backend.send(Command::RamBoard(Ask::Report { me, mb: self.prefs.ram_board.mb }));
+                    self.backend.send(Command::RamBoard(Ask::Report { me, mb }));
                 }
             }
-            Told::Reported(me, Ok(known)) => {
-                if known {
-                    self.prefs.ram_board.sent = crate::app::now_ms() / 1000;
-                    self.ram_board.paused = None;
-                } else {
-                    self.ram_board_forget(me);
-                    self.ram_board.dropped = true;
+            Told::Reported(me, Ok(true)) => {
+                if let Some(own) = self.prefs.ram_board.iter_mut().find(|own| own.id == me) {
+                    own.sent = crate::app::now_ms() / 1000;
                 }
+                self.ram_board.paused = None;
                 self.save_prefs();
             }
             Told::Reported(_, Err(e)) => log::warn!("ram board: the average didn't get through: {e}"),
-            Told::Joined(me, result) => {
-                self.ram_board.joining = None;
-                match result {
-                    Ok(()) => {
-                        let saved = &mut self.prefs.ram_board;
-                        saved.joined.retain(|id| *id != me);
-                        saved.joined.push(me);
-                        (saved.mb, saved.minutes, saved.sent) = (0.0, 0, 0);
-                        self.ram_board.dropped = false;
-                        self.ram_board.measured = None;
-                        self.save_prefs();
-                        self.toast_success(tr("You joined the RAM Leaderboard."));
-                    }
-                    Err(e) => self.ram_board_not_joined(&e),
-                }
-            }
-            Told::Left(me, result) => {
+            Told::Reported(me, Ok(false)) | Told::Left(me, Ok(false)) => {
                 self.ram_board.leaving = None;
-                match result {
-                    Ok(()) => {
-                        self.ram_board_forget(me);
-                        self.save_prefs();
-                        self.toast_success(tr("You left the RAM Leaderboard."));
-                    }
-                    Err(e) => {
-                        log::warn!("ram board: not left: {e}");
-                        self.toast(tr("Couldn't leave the leaderboard. Try again later."), true);
-                    }
-                }
+                self.ram_board.dropped = true;
+                self.ram_board_forget(me);
+            }
+            Told::Joined(me, Ok(())) => {
+                self.ram_board = RamBoard { board: self.ram_board.board.take(), asked: self.ram_board.asked, system: self.ram_board.system, ..Default::default() };
+                self.prefs.ram_board.retain(|own| own.id != me);
+                self.prefs.ram_board.push(Own::new(me));
+                self.save_prefs();
+                self.toast_success(tr("You joined the RAM Leaderboard."));
+            }
+            Told::Joined(_, Err(e)) => self.ram_board_not_joined(&e),
+            Told::Left(me, Ok(true)) => {
+                self.ram_board.leaving = None;
+                self.ram_board_forget(me);
+                self.toast_success(tr("You left the RAM Leaderboard."));
+            }
+            Told::Left(_, Err(e)) => {
+                self.ram_board.leaving = None;
+                log::warn!("ram board: not left: {e}");
+                self.toast(tr("Couldn't leave the leaderboard. Try again later."), true);
             }
         }
     }
 
     /// `me` isn't on it (any more), on this PC and in the lists on screen.
     fn ram_board_forget(&mut self, me: Id) {
-        let saved = &mut self.prefs.ram_board;
-        saved.joined.retain(|id| *id != me);
-        (saved.mb, saved.minutes, saved.sent) = (0.0, 0, 0);
+        self.prefs.ram_board.retain(|own| own.id != me);
+        self.save_prefs();
         if let Some(board) = &mut self.ram_board.board {
             let list = &mut board.lists[System::HERE as usize];
             let before = list.top.len();
@@ -201,20 +191,20 @@ impl RustCord {
             self.ram_board.system = Some(System::ALL[i]);
         }
         ui.add_space(20.0);
-        let me = self.ram_board_me().filter(|_| system == System::HERE);
+        let own = self.ram_board_me().filter(|_| system == System::HERE).cloned();
+        let me = own.as_ref().map(|own| own.id);
         match &self.ram_board.board {
             Some(board) => {
                 let list = board.of(system);
                 podium(ui, t, list, me);
                 ui.add_space(16.0);
                 rows(ui, t, list, me);
-                if let (Some(me), Some(own)) = (me, &self.store.me) {
-                    let mb = self.prefs.ram_board.mb;
-                    if let Some(place @ Place::About(_)) = list.place(me, mb).filter(|_| self.prefs.ram_board.sent > 0) {
+                if let (Some(own), Some(user)) = (own.filter(|own| own.sent > 0), &self.store.me) {
+                    if let Some(place @ Place::About(_)) = list.place(own.id, own.mb) {
                         ui.add_space(8.0);
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-                        let person = Person::new(me, own.display_name(), mb);
-                        row(ui, t, r, &said(place), &person, Some(super::avatar_uri(own, 64, false)), true, 0.0);
+                        let person = Person::new(own.id, user.display_name(), own.mb);
+                        row(ui, t, r, &said(place), &person, Some(super::avatar_uri(user, 64, false)), true, 0.0);
                     }
                 }
             }
@@ -236,10 +226,9 @@ impl RustCord {
 
     /// Whether you're on it, your average, and the button to change that.
     fn ram_board_own(&mut self, ui: &mut Ui, t: &Theme) {
-        let Some(own) = self.store.me.clone() else { return };
-        let saved = &self.prefs.ram_board;
-        let joined = self.ram_board_me().is_some();
-        let place = self.ram_board.board.as_ref().filter(|_| saved.sent > 0).and_then(|b| b.of(System::HERE).place(own.id, saved.mb));
+        let Some(user) = self.store.me.clone() else { return };
+        let (joined, saved) = (self.ram_board_me().is_some(), self.ram_board_me().cloned().unwrap_or_else(|| Own::new(user.id)));
+        let place = self.ram_board.board.as_ref().filter(|_| saved.sent > 0).and_then(|b| b.of(System::HERE).place(user.id, saved.mb));
         let people = self.ram_board.board.as_ref().map_or(0, |b| b.of(System::HERE).people);
         let (title, text) = if !joined {
             let text = if self.ram_board.dropped { "Another PC with this account took your place, or it ran out after a month. Join again to be on the list." } else { "RustCord measures and sends nothing for this until you join." };
@@ -265,7 +254,7 @@ impl RustCord {
         let height = (20.0 + 4.0 + text.size().y + if measuring.is_some() { 12.0 } else { 0.0 }).max(48.0) + 32.0;
         let (r, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         ui.painter().rect(r, 8.0, overlay(0.06), Stroke::new(1.0_f32, t.border_subtle));
-        super::paint_avatar(ui, Rect::from_center_size(pos2(r.left() + 16.0 + 24.0, r.center().y), Vec2::splat(48.0)), Some(super::avatar_uri(&own, 96, false)), own.display_name());
+        super::paint_avatar(ui, Rect::from_center_size(pos2(r.left() + 16.0 + 24.0, r.center().y), Vec2::splat(48.0)), Some(super::avatar_uri(&user, 96, false)), user.display_name());
         let left = r.left() + 16.0 + 48.0 + 14.0;
         super::settings::text_line(ui, left, r.top() + 26.0, &title, medium(16.0), t.header_primary, text_w);
         let bottom = r.top() + 40.0 + text.size().y;

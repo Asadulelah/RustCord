@@ -71,20 +71,26 @@ impl System {
     }
 }
 
-/// What RustCord keeps about it (in its own settings).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Saved {
-    /// The accounts of yours that are on the leaderboard.
-    pub joined: Vec<Id>,
-    /// Your average in MB, and over how many minutes it goes.
+/// An account of yours that is on the leaderboard, as RustCord's settings
+/// keep it. (On this PC only: a backup of the settings leaves it out.)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Own {
+    pub id: Id,
+    /// The average in MB, and over how many minutes it goes.
+    #[serde(default)]
     pub mb: f32,
+    #[serde(default)]
     pub minutes: u32,
     /// When it last went out (Unix seconds).
+    #[serde(default)]
     pub sent: u64,
 }
 
-impl Saved {
+impl Own {
+    pub fn new(id: Id) -> Own {
+        Own { id, mb: 0.0, minutes: 0, sent: 0 }
+    }
+
     /// Another minute's figure. Old ones fade once there are enough.
     pub fn add(&mut self, mb: f32) {
         if mb.is_finite() && mb > 0.0 {
@@ -151,8 +157,9 @@ impl List {
         if self.people as usize <= self.top.len() {
             return None;
         }
-        let less: u32 = self.marks.iter().filter(|(whole, _)| *whole < mb as u32).fold(0, |sum, (_, n)| sum.saturating_add(*n));
-        Some(Place::About(less.max(self.top.len() as u32).saturating_add(1).min(self.people)))
+        // (Those with the same whole number are taken to be spread over it.)
+        let less: f32 = self.marks.iter().map(|(whole, n)| (mb - *whole as f32).clamp(0.0, 1.0) * *n as f32).sum();
+        Some(Place::About((less as u32).max(self.top.len() as u32).saturating_add(1).min(self.people)))
     }
 }
 
@@ -220,8 +227,8 @@ pub enum Ask {
     Board,
     /// On to the leaderboard, with Discord's answer to who you are.
     Join { me: Id, code: String },
-    /// What RustCord and its helpers use right now.
-    Measure,
+    /// What RustCord and its helpers use right now, for this account's average.
+    Measure { me: Id },
     /// Your average goes out.
     Report { me: Id, mb: f32 },
     /// Off the leaderboard, everything about you deleted.
@@ -233,22 +240,22 @@ pub enum Ask {
 pub enum Told {
     Board(Result<Board, String>),
     Joined(Id, Result<(), String>),
-    Measured(f32),
-    /// Whether the site still knows you.
+    Measured(Id, f32),
+    /// Whether the site still knew you.
     Reported(Id, Result<bool, String>),
-    Left(Id, Result<(), String>),
+    Left(Id, Result<bool, String>),
 }
 
 pub async fn answer(ask: Ask) -> Told {
     match ask {
         Ask::Board => Told::Board(board().await),
-        Ask::Measure => Told::Measured(tokio::task::spawn_blocking(crate::ui::process_viewer::memory_now).await.unwrap_or(0.0)),
+        Ask::Measure { me } => Told::Measured(me, tokio::task::spawn_blocking(crate::ui::process_viewer::memory_now).await.unwrap_or(0.0)),
         Ask::Join { me, code } => {
             let known = tell("/join", me, json!({ "code": code, "system": System::HERE.key() })).await;
             Told::Joined(me, known.and_then(|known| known.then_some(()).ok_or_else(|| "rustcord.app didn't accept Discord's answer".into())))
         }
         Ask::Report { me, mb } => Told::Reported(me, tell("", me, json!({ "mb": mb })).await),
-        Ask::Leave { me } => Told::Left(me, tell("/leave", me, json!({})).await.map(|_| ())),
+        Ask::Leave { me } => Told::Left(me, tell("/leave", me, json!({})).await),
     }
 }
 
@@ -265,6 +272,7 @@ async fn tell(path: &str, me: Id, mut body: Value) -> Result<bool, String> {
     match answer.status().as_u16() {
         204 => Ok(true),
         404 => Ok(false),
+        403 => Err(crate::i18n::tr("your Discord account is less than 30 days old").into()),
         other => Err(format!("rustcord.app answered {other}")),
     }
 }
@@ -306,7 +314,7 @@ mod tests {
 
     #[test]
     fn the_average_needs_half_an_hour_and_follows_what_changes() {
-        let mut saved = Saved::default();
+        let mut saved = Own::new(Id(1));
         // "Free unused memory" and a screenshot: a moment doesn't count for much.
         saved.add(1.0);
         for _ in 0..28 {
@@ -370,6 +378,7 @@ mod tests {
         assert_eq!(list.place(Id(100000000000000004), 40.0), Some(Place::At(5)));
         assert_eq!(list.place(Id(7), 60.0), Some(Place::About(221)));
         assert_eq!(list.place(Id(7), 41.0), Some(Place::About(121)));
+        assert_eq!(list.place(Id(7), 55.75), Some(Place::About(196)));
         // (Below the shown ones, whatever the figure is by now.)
         assert_eq!(list.place(Id(7), 12.0), Some(Place::About(101)));
         assert_eq!(list.place(Id(7), 900.0), Some(Place::About(340)));

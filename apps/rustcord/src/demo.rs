@@ -246,9 +246,9 @@ fn ram_board(ask: crate::ram_board::Ask) -> crate::ram_board::Told {
             Told::Board(Ok(Board { lists: [list(&windows), list(&mac), list(&[(FERRIS, "Ferris 🦀", 61.2)])] }))
         }
         Ask::Join { me, .. } => Told::Joined(me, Ok(())),
-        Ask::Measure => Told::Measured(52.3),
+        Ask::Measure { me } => Told::Measured(me, 52.3),
         Ask::Report { me, .. } => Told::Reported(me, Ok(true)),
-        Ask::Leave { me } => Told::Left(me, Ok(())),
+        Ask::Leave { me } => Told::Left(me, Ok(true)),
     }
 }
 

@@ -154,8 +154,9 @@ system. Nobody is on it who didn't join there. It uses the Discord application a
 - `GET /api/ram` is the list: the best 100 of each system, and how many people use each whole
   number of megabytes, from which everybody else's RustCord works out their place. It's made at
   most every ten minutes and kept in one row, and Cloudflare keeps the answer for five.
-- IDs, hashes and numbers each have to match exactly, only small JSON posts are read, and a name
-  that is an address or an advert stays off it. RustCord checks all of it again.
+- IDs, hashes and numbers each have to match exactly, only small JSON posts are read, a name
+  that is an address or an advert stays off it, and an account has to be 30 days old. RustCord
+  checks what comes back once more.
 - The averages come from people's own computers, so somebody who changes RustCord's code can send
   a wrong one. To take an account off the list, which keeps working after they join again: `npx
   wrangler d1 execute rustcord-donations --remote --command "INSERT INTO ram_hidden VALUES

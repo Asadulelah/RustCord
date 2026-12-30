@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS ram (
   secret   TEXT    NOT NULL UNIQUE, -- SHA-256 of what their RustCord reports with
   mb       REAL,             -- its average memory; none until the first report
   reported INTEGER,          -- when that came (Unix time)
+  joined   INTEGER NOT NULL, -- when they joined
   checked  INTEGER NOT NULL, -- when the name and the picture came from Discord
   PRIMARY KEY (discord, system)
 );
@@ -45,6 +46,6 @@ CREATE TABLE IF NOT EXISTS ram_hidden (
 -- The leaderboard as everybody gets it.
 CREATE TABLE IF NOT EXISTS ram_list (
   id   INTEGER PRIMARY KEY CHECK (id = 1),
-  made INTEGER NOT NULL, -- Unix time
+  made INTEGER NOT NULL, -- Unix time; 0 when somebody has left since
   body TEXT    NOT NULL  -- JSON
 );
