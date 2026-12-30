@@ -1053,6 +1053,9 @@ struct Resume {
 impl Resume {
     /// How long to look for it, and how often.
     const PATIENCE: std::time::Duration = std::time::Duration::from_secs(6);
+    /// How long to look for a game's next window: its launcher comes back some seconds after a match.
+    #[cfg(target_os = "windows")]
+    const PATIENCE_GAME: std::time::Duration = std::time::Duration::from_secs(15);
     const PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
     /// A capture that keeps ending is given up after this many in a minute.
     const MOST: usize = 5;
@@ -1078,6 +1081,14 @@ impl Resume {
         if let Some(window) = &mut self.window {
             window.tick();
         }
+    }
+
+    fn patience(&self) -> std::time::Duration {
+        #[cfg(target_os = "windows")]
+        if self.follow && self.window.as_ref().is_some_and(capture::Followed::is_game) {
+            return Self::PATIENCE_GAME;
+        }
+        Self::PATIENCE
     }
 
     /// What to capture now, if it is there.
@@ -1109,7 +1120,7 @@ impl Resume {
             return Err(ENDED);
         }
         self.times.push(lost);
-        while lost.elapsed() < Self::PATIENCE {
+        while lost.elapsed() < self.patience() {
             if over() {
                 return Ok(None);
             }

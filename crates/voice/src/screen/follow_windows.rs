@@ -2,7 +2,7 @@
 //! close theirs and open another on the way in and out of fullscreen (#578), and a game's
 //! launcher hands over to the game itself (#711).
 use super::{cloaked, window_id};
-use crate::screen::follow_key::game_key;
+use crate::screen::follow_key::{game_key, same_game};
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     time::{Duration, Instant},
@@ -33,11 +33,12 @@ struct Seen {
     game: String,
 }
 
-/// The shared window as last seen, and the windows there were then (`None`: Windows has not
-/// listed them yet, so none can be told to be new).
+/// The shared window as last seen, and the windows there were then and when its share began
+/// (`None`: Windows has not listed them yet, so none can be told to be new).
 pub(crate) struct Followed {
     window: Seen,
     others: Option<Vec<u64>>,
+    before: Option<Vec<u64>>,
     looked: Instant,
 }
 
@@ -47,9 +48,15 @@ impl Followed {
         let others = others(&window);
         Some(Self {
             window,
+            before: others.clone(),
             others,
             looked: Instant::now(),
         })
+    }
+
+    /// Whether it belongs to an installed game, whose launcher and own window follow one another.
+    pub(crate) fn is_game(&self) -> bool {
+        !self.window.game.is_empty()
     }
 
     /// Looks at the window again, now and then.
@@ -79,16 +86,18 @@ impl Followed {
         successor(
             &self.window,
             self.others.as_deref().filter(|_| follow),
+            self.before.as_deref().filter(|_| follow),
             &seen,
         )
     }
 }
 
-/// The same window, or one that takes its place: of the same process, class and title, or of
-/// the same installed game, and not there the last time anyone looked. A window that was
-/// already open (another document of the same application) is never shared by itself, and
-/// neither is one of several, or any without `others`: then only the same window is.
-fn successor(shared: &Seen, others: Option<&[u64]>, now: &[Seen]) -> Option<u64> {
+/// The same window, or one that takes its place: of the same process, class and title and not
+/// there the last time anyone looked, or of the same installed game and opened since the share
+/// began (`before`: a game's window is often there a moment before its launcher closes). A
+/// window that was already open (another document of the same application) is never shared by
+/// itself, and neither is one of several, or any without `others`: then only the same window is.
+fn successor(shared: &Seen, others: Option<&[u64]>, before: Option<&[u64]>, now: &[Seen]) -> Option<u64> {
     let same = |seen: &&Seen| seen.process == shared.process && seen.class == shared.class;
     if now.iter().filter(same).any(|seen| seen.id == shared.id) {
         return Some(shared.id);
@@ -101,18 +110,12 @@ fn successor(shared: &Seen, others: Option<&[u64]>, now: &[Seen]) -> Option<u64>
     if let Some(id) = only(replacement) {
         return Some(id);
     }
-    if shared.game.is_empty() {
-        return None;
-    }
-    let handover = now
-        .iter()
-        .filter(|seen| seen.game == shared.game && !others.contains(&seen.id));
-    only(handover)
+    let before = before?;
+    only(now.iter().filter(|seen| same_game(&seen.game, &shared.game) && !before.contains(&seen.id)))
 }
 
 /// The one candidate there is, if there is just one.
-fn only<'a>(candidates: impl Iterator<Item = &'a Seen>) -> Option<u64> {
-    let mut candidates = candidates;
+fn only<'a>(mut candidates: impl Iterator<Item = &'a Seen>) -> Option<u64> {
     let first = candidates.next()?;
     candidates.next().is_none().then_some(first.id)
 }
@@ -154,11 +157,13 @@ fn process(window: &Window) -> u32 {
 /// The program `process` runs, full path, or `None` when Windows won't say.
 #[allow(unsafe_code)]
 fn program_path(process: u32) -> Option<String> {
+    // SAFETY: the call takes plain values; the handle it returns is this function's own.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) }.ok()?;
-    // The owned handle closes the process handle on every path.
+    // SAFETY: an open handle nothing else closes; the owner closes it on every path.
     let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
     let mut buffer = [0_u16; 1024];
     let mut length = buffer.len() as u32;
+    // SAFETY: the buffer's length goes with it, and the handle is open until this returns.
     let read = unsafe {
         QueryFullProcessImageNameW(
             HANDLE(process.as_raw_handle()),
@@ -187,7 +192,6 @@ fn class(window: &Window) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screen::follow_key::game_key;
 
     fn seen(id: u64, process: u32, title: &str) -> Seen {
         Seen {
@@ -207,6 +211,7 @@ mod tests {
             successor(
                 &shared,
                 Some(&[]),
+                Some(&[]),
                 &[seen(2, 7, "Some Game"), shared.clone()]
             ),
             Some(1)
@@ -215,6 +220,7 @@ mod tests {
         assert_eq!(
             successor(
                 &shared,
+                Some(&[]),
                 Some(&[]),
                 &[seen(9, 8, "Some Game"), seen(2, 7, "Some Game")]
             ),
@@ -228,16 +234,17 @@ mod tests {
         // Another window of the application that was already open, one with another title
         // or class, another application's, or two that could be it.
         assert_eq!(
-            successor(&shared, Some(&[2]), &[seen(2, 7, "Document")]),
+            successor(&shared, Some(&[2]), Some(&[2]), &[seen(2, 7, "Document")]),
             None
         );
         assert_eq!(
-            successor(&shared, Some(&[]), &[seen(2, 7, "Private")]),
+            successor(&shared, Some(&[]), Some(&[]), &[seen(2, 7, "Private")]),
             None
         );
         assert_eq!(
             successor(
                 &shared,
+                Some(&[]),
                 Some(&[]),
                 &[Seen {
                     class: "Dialog".into(),
@@ -247,22 +254,23 @@ mod tests {
             None
         );
         assert_eq!(
-            successor(&shared, Some(&[]), &[seen(2, 8, "Document")]),
+            successor(&shared, Some(&[]), Some(&[]), &[seen(2, 8, "Document")]),
             None
         );
         assert_eq!(
             successor(
                 &shared,
                 Some(&[]),
+                Some(&[]),
                 &[seen(2, 7, "Document"), seen(3, 7, "Document")]
             ),
             None
         );
-        assert_eq!(successor(&shared, Some(&[]), &[]), None);
+        assert_eq!(successor(&shared, Some(&[]), Some(&[]), &[]), None);
         // Not a game, or the windows there were are not known: only the same window.
-        assert_eq!(successor(&shared, None, &[seen(2, 7, "Document")]), None);
+        assert_eq!(successor(&shared, None, None, &[seen(2, 7, "Document")]), None);
         assert_eq!(
-            successor(&shared, None, &[seen(2, 7, "Document"), shared.clone()]),
+            successor(&shared, None, None, &[seen(2, 7, "Document"), shared.clone()]),
             Some(1)
         );
     }
@@ -280,18 +288,23 @@ mod tests {
             game: game_key(r"C:\Riot Games\League of Legends\Game\League of Legends.exe").unwrap(),
             ..seen(2, 9, "")
         };
-        assert_eq!(successor(&launcher, Some(&[]), &[client.clone()]), Some(2));
-        // Another game, or the game's window that was already open: not taken.
+        assert_eq!(successor(&launcher, Some(&[]), Some(&[]), &[client.clone()]), Some(2));
+        // It opened while the launcher was still there.
+        assert_eq!(successor(&launcher, Some(&[2]), Some(&[]), &[client.clone()]), Some(2));
+        // And back, once the match is over.
+        assert_eq!(successor(&client, Some(&[]), Some(&[]), &[launcher.clone()]), Some(1));
+        // Another game's window is never taken, nor is one that was open before the share, or
+        // one of two.
         let other = Seen {
             game: game_key(r"C:\Riot Games\VALORANT\live\VALORANT.exe").unwrap(),
             ..seen(3, 10, "VALORANT")
         };
-        assert_eq!(
-            successor(&launcher, Some(&[]), &[other.clone(), client.clone()]),
-            None
-        );
-        assert_eq!(successor(&launcher, Some(&[2]), &[client]), None);
+        assert_eq!(successor(&launcher, Some(&[]), Some(&[]), &[other.clone()]), None);
+        assert_eq!(successor(&launcher, Some(&[]), Some(&[]), &[other, client.clone()]), Some(2));
+        assert_eq!(successor(&launcher, Some(&[2]), Some(&[2]), &[client.clone()]), None);
+        let second = Seen { id: 4, ..client.clone() };
+        assert_eq!(successor(&launcher, Some(&[]), Some(&[]), &[client.clone(), second]), None);
         // Not when the share does not follow games.
-        assert_eq!(successor(&launcher, None, &[other]), None);
+        assert_eq!(successor(&launcher, None, None, &[client]), None);
     }
 }
