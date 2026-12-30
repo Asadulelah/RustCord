@@ -41,7 +41,16 @@ pub(crate) struct Agc {
     /// What the limiter takes off that at the end of the last frame (1.0: nothing).
     limit: f32,
     speech_db: Option<f32>,
-    floor_db: f32,
+    /// Running background level (dBFS), initialised from the first live frame so a loud
+    /// steady fan running from the start isn't mistaken for speech above a fixed -60 dBFS.
+    floor_db: Option<f32>,
+    /// Consecutive digital-silence frames (<= -90 dBFS): brief zero-padded startup buffers
+    /// or dropouts don't collapse `floor_db` to -100 dBFS.
+    silent_frames: u8,
+    /// Short-term average level and consecutive flat-level frames (+/- 2 dB), so a fan that
+    /// steps up suddenly mid-call is absorbed into `floor_db` within about a second.
+    level_avg: f32,
+    steady_frames: u8,
     speech_frames: u32,
     /// Frames in a row that looked like a voice.
     voiced_frames: u8,
@@ -54,7 +63,10 @@ impl Default for Agc {
             applied: 1.0,
             limit: 1.0,
             speech_db: None,
-            floor_db: -60.0,
+            floor_db: None,
+            silent_frames: 0,
+            level_avg: -60.0,
+            steady_frames: 0,
             speech_frames: 0,
             voiced_frames: 0,
         }
@@ -65,8 +77,30 @@ impl Agc {
     /// Raises `frame` in place; returns the gain it ended on, in dB.
     pub fn apply(&mut self, frame: &mut Frame) -> f32 {
         let level = crate::activity::level_db(frame);
-        self.floor_db = level.min(self.floor_db + FLOOR_RISE_DB);
-        let voice = level > QUIETEST_SPEECH_DB && level > self.floor_db + SPEECH_ABOVE_FLOOR_DB && voiced(frame);
+        let floor = if level <= -90.0 {
+            self.silent_frames = self.silent_frames.saturating_add(1);
+            self.steady_frames = 0;
+            if self.silent_frames >= 5 { Some(level) } else { self.floor_db }
+        } else {
+            self.silent_frames = 0;
+            if self.floor_db.is_none() {
+                self.level_avg = level;
+                self.steady_frames = 0;
+            } else {
+                if (level - self.level_avg).abs() < 2.0 {
+                    self.steady_frames = self.steady_frames.saturating_add(1);
+                } else {
+                    self.steady_frames = 0;
+                }
+                self.level_avg += 0.15 * (level - self.level_avg);
+            }
+            let rise = if self.steady_frames >= 25 { 1.0 } else { FLOOR_RISE_DB };
+            Some(self.floor_db.map_or(level, |prev| level.min(prev + rise)))
+        };
+        self.floor_db = floor;
+        let voice = floor.is_some_and(|floor| {
+            level > QUIETEST_SPEECH_DB && level > floor + SPEECH_ABOVE_FLOOR_DB
+        }) && voiced(frame);
         self.voiced_frames = if voice { self.voiced_frames.saturating_add(1) } else { 0 };
         if self.voiced_frames >= VOICED_FRAMES {
             let speech = self.speech_db.map_or(level, |speech| speech + (level - speech) * 0.05);
@@ -194,6 +228,33 @@ mod tests {
             gain = gain.max(agc.apply(&mut frame));
         }
         assert!(gain < 1.0, "a fan is not speech: {gain}");
+    }
+
+    #[test]
+    fn a_tonal_fan_running_from_the_first_frame_is_not_raised() {
+        let mut agc = Agc::default();
+        let mut seed = 1u32;
+        let mut last = 0.0f32;
+        let mut gain = 0.0f32;
+        // Zero-padded capture startup followed by ten seconds of a tonal laptop fan at
+        // about -35 dBFS (broadband + 400 Hz low-pass + 200 Hz motor hum and overtones).
+        for n in 0..503 {
+            let mut frame = if n < 3 {
+                [0.0; 960]
+            } else {
+                let amp = 10f32.powf(-35.0 / 20.0);
+                std::array::from_fn(|i| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let w = seed as i32 as f32 / i32::MAX as f32;
+                    last += 0.05 * (w - last);
+                    let p = std::f32::consts::TAU * 200.0 * (n * 960 + i) as f32 / 48_000.0;
+                    let hum = 0.5 * (p.sin() + 0.35 * (2.0 * p).sin() + 0.15 * (3.0 * p).sin());
+                    amp * (0.6 * w + 1.8 * last + hum)
+                })
+            };
+            gain = gain.max(agc.apply(&mut frame));
+        }
+        assert!(gain < 1.0, "a tonal fan is not speech: {gain}");
     }
 
     #[test]
