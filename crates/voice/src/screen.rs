@@ -45,7 +45,7 @@ mod capture;
 #[cfg(target_os = "macos")]
 #[path = "screen/capture_macos.rs"]
 mod capture;
-#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+#[cfg_attr(not(any(test, target_os = "windows", target_os = "macos")), allow(dead_code))]
 #[path = "screen/convert.rs"]
 mod convert;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -74,6 +74,9 @@ mod portal;
 #[cfg(target_os = "linux")]
 #[path = "screen/pulse_linux.rs"]
 mod pulse;
+#[cfg_attr(not(any(test, target_os = "windows", target_os = "macos")), allow(dead_code))]
+#[path = "screen/rows.rs"]
+mod rows;
 
 /// The desktop's own choice of screen or window, approved before going live (Linux's
 /// screen-sharing portal, macOS' chooser).
@@ -366,7 +369,7 @@ impl Picture for RawFrame {
         validate_frame(self).map(|_| ())
     }
     fn preview(&self, width: usize, height: usize, out: &mut [u8]) -> Result<(), &'static str> {
-        downscale_bgra(self, width, height, out)
+        convert::bgra_to_rgba(self, width, height, out)
     }
     fn into_memory(self) -> Option<Vec<u8>> {
         Some(self.data)
@@ -590,7 +593,7 @@ pub(crate) fn thumbnail(id: SourceId, max_width: usize) -> Option<(usize, usize,
             .ok()??;
         let (width, height) = preview_size(frame.width as usize, frame.height as usize, max_width);
         let mut rgba = vec![0; width * height * 4];
-        downscale_bgra(&frame, width, height, &mut rgba).ok()?;
+        convert::bgra_to_rgba(&frame, width, height, &mut rgba).ok()?;
         Some((width, height, rgba))
     }
     #[cfg(target_os = "macos")]
@@ -1908,50 +1911,6 @@ pub(crate) fn preview_size(width: usize, height: usize, max_width: usize) -> (us
     (max_width, ((height * max_width + width / 2) / width).max(1))
 }
 
-/// Scale a BGRA capture into RGBA (opaque), averaging a 2x2 tap footprint per pixel, in
-/// parallel row bands (a 1280-wide preview of a 1440p capture is ~1M pixels).
-#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))] // Windows and macOS capture.
-pub(crate) fn downscale_bgra(
-    frame: &RawFrame,
-    width: usize,
-    height: usize,
-    out: &mut [u8],
-) -> Result<(), &'static str> {
-    validate_frame(frame)?;
-    if width == 0 || height == 0 || out.len() != width * height * 4 {
-        return Err("Invalid screen preview size");
-    }
-    let (source_width, source_height) = (frame.width as usize, frame.height as usize);
-    // Half a destination pixel apart, so a 4:1 reduction still averages spread-out samples.
-    let step_x = (source_width / width / 2).min(source_width - 1);
-    let step_y = (source_height / height / 2).min(source_height - 1);
-    crate::video_rgba::for_each_band(out, width * 4, width * height, |first, rows| {
-        for (index, line) in rows.chunks_exact_mut(width * 4).enumerate() {
-            let y = first + index;
-            let top = (y * source_height / height).min(source_height - 1);
-            let bottom = (top + step_y).min(source_height - 1);
-            let (top, bottom) = (
-                &frame.data[top * frame.stride..],
-                &frame.data[bottom * frame.stride..],
-            );
-            for (x, pixel) in line.chunks_exact_mut(4).enumerate() {
-                let left = (x * source_width / width).min(source_width - 1);
-                let right = (left + step_x).min(source_width - 1);
-                let (left, right) = (left * 4, right * 4);
-                for (channel, byte) in [2usize, 1, 0].into_iter().enumerate() {
-                    let sum = u16::from(top[left + byte])
-                        + u16::from(top[right + byte])
-                        + u16::from(bottom[left + byte])
-                        + u16::from(bottom[right + byte]);
-                    pixel[channel] = ((sum + 2) / 4) as u8;
-                }
-                pixel[3] = 255;
-            }
-        }
-    });
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2223,7 +2182,7 @@ mod tests {
             data: vec![1, 2, 3, 0, 9, 9, 9, 9, 4, 5, 6, 0, 9, 9, 9, 9],
         };
         let mut out = [0; 8];
-        downscale_bgra(&frame, 1, 2, &mut out).unwrap();
+        convert::bgra_to_rgba(&frame, 1, 2, &mut out).unwrap();
         assert_eq!(out, [3, 2, 1, 255, 6, 5, 4, 255]);
         assert_eq!(preview_size(3840, 2160, 640), (640, 360));
         assert_eq!(preview_size(320, 200, 640), (320, 200));
@@ -2236,10 +2195,10 @@ mod tests {
             data: vec![0, 0, 0, 0, 0, 0, 0, 0, 200, 200, 200, 0, 200, 200, 200, 0],
         };
         let mut out = [0; 4];
-        downscale_bgra(&wide, 1, 1, &mut out).unwrap();
+        convert::bgra_to_rgba(&wide, 1, 1, &mut out).unwrap();
         assert_eq!(out, [100, 100, 100, 255]);
         assert!(
-            downscale_bgra(
+            convert::bgra_to_rgba(
                 &RawFrame {
                     width: 2,
                     height: 2,
@@ -2607,6 +2566,102 @@ mod tests {
         }
     }
 
+    /// What each part of a share costs the processor (run by hand, with something moving on
+    /// the first screen):
+    /// `cargo test -p voice --lib --release -- --ignored --nocapture what_a_share_costs`
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore]
+    #[allow(unsafe_code)]
+    fn what_a_share_costs() {
+        use std::time::{Duration, Instant};
+        use windows::Win32::{
+            Foundation::{CloseHandle, FILETIME, HLOCAL, LocalFree},
+            System::{Diagnostics::ToolHelp::*, Threading::*},
+        };
+        /// The processor time each of this program's threads has used so far, by its name.
+        fn used() -> std::collections::BTreeMap<(String, u32), Duration> {
+            let mut all = std::collections::BTreeMap::new();
+            // SAFETY: a list of threads, and of this program's a handle each that is closed
+            // again; the system's text is copied before it is given back.
+            unsafe {
+                let threads = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).unwrap();
+                let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+                let mut more = Thread32First(threads, &mut entry).is_ok();
+                while more {
+                    let mine = entry.th32OwnerProcessID == GetCurrentProcessId();
+                    if let Some(thread) = mine.then(|| OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, entry.th32ThreadID).ok()).flatten() {
+                        let mut times = [FILETIME::default(); 4];
+                        let [created, ended, kernel, user] = &mut times;
+                        let known = GetThreadTimes(thread, created, ended, kernel, user).is_ok();
+                        let ticks = |t: &FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+                        let name = GetThreadDescription(thread).map(|text| {
+                            let name = text.to_string().unwrap_or_default();
+                            LocalFree(Some(HLOCAL(text.0.cast())));
+                            name
+                        });
+                        if known {
+                            let name = (name.unwrap_or_default(), entry.th32ThreadID);
+                            all.insert(name, Duration::from_nanos((ticks(kernel) + ticks(user)) * 100));
+                        }
+                        let _ = CloseHandle(thread);
+                    }
+                    more = Thread32Next(threads, &mut entry).is_ok();
+                }
+                let _ = CloseHandle(threads);
+            }
+            all
+        }
+        let screen = capture::sources()
+            .unwrap()
+            .into_iter()
+            .find(|source| matches!(source.id, SourceId::Display(_)))
+            .expect("a screen");
+        let size = source_size(screen.id).unwrap();
+        for (height, fps) in [(720, 30), (0, 60)] {
+            let settings = Settings::new(screen.id, size, quality(height, fps), false).unwrap();
+            println!("{size:?} as {}x{} at {fps} fps", settings.width, settings.height);
+            let wanted = Arc::new(AtomicBool::new(false));
+            let preview = crate::video_receive::Output::new(|| {});
+            let (_worker, mut video) =
+                Worker::start(settings, None, preview, wanted.clone(), Arc::default()).unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+            for (what, shown, sent) in [
+                ("capture", false, false),
+                ("with the preview", true, false),
+                ("with encoding", false, true),
+            ] {
+                video.ready.store(sent, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(500));
+                let (began, before) = (Instant::now(), used());
+                let mut pictures = 0;
+                while began.elapsed() < Duration::from_secs(5) {
+                    if shown {
+                        wanted.store(true, Ordering::Release);
+                    }
+                    while video.frames.try_recv().is_ok() {
+                        pictures += 1;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let share = |time: Duration| time.as_secs_f64() / began.elapsed().as_secs_f64() * 100.0;
+                let mut threads: Vec<_> = used()
+                    .into_iter()
+                    .map(|(thread, now)| {
+                        let earlier = before.get(&thread).copied().unwrap_or_default();
+                        (share(now - earlier), thread)
+                    })
+                    .collect();
+                threads.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let all: f64 = threads.iter().map(|(share, _)| share).sum();
+                println!("  {what}: {all:.1} % of one core, {pictures} pictures sent");
+                for (share, (name, id)) in threads.iter().filter(|(share, _)| *share > 0.5) {
+                    println!("    {share:4.1} % {name} {id}");
+                }
+            }
+        }
+    }
+
     /// Go Live 1440p60 benchmark (run by hand, in release):
     /// `cargo test -p voice --lib --release -- --ignored --nocapture go_live_1440p`
     /// Encodes synthetic screen content with the real share encoder, then decodes the
@@ -2656,7 +2711,7 @@ mod tests {
             .unwrap();
             nv12_time += started.elapsed();
             let started = Instant::now();
-            downscale_bgra(&frame, preview_width, preview_height, &mut preview).unwrap();
+            convert::bgra_to_rgba(&frame, preview_width, preview_height, &mut preview).unwrap();
             preview_time += started.elapsed();
             let started = Instant::now();
             let (data, keyframe) = encoder.encode(&frame, index == 0).unwrap();

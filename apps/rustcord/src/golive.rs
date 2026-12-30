@@ -132,6 +132,15 @@ fn connection_lost(reason: &str) -> bool {
     LOST.iter().any(|r| reason.contains(r))
 }
 
+/// Why a stream ended, said the way a person reads it.
+fn explain_stream(reason: &str) -> String {
+    if reason.contains("did not negotiate encrypted") || reason.contains("encryption downgrade") {
+        crate::i18n::tr("this stream isn't end-to-end encrypted, and RustCord only joins encrypted ones.").into()
+    } else {
+        reason.to_string()
+    }
+}
+
 /// Your own Go Live.
 pub struct GoLive {
     pub key: String,
@@ -1340,10 +1349,10 @@ impl RustCord {
                 }
                 if mine {
                     self.stop_go_live();
-                    self.toast(crate::i18n::trf("Your stream stopped: {reason}", &[("reason", &r)]), true);
+                    self.toast(crate::i18n::trf("Your stream stopped: {reason}", &[("reason", &explain_stream(&r))]), true);
                 } else if let Some(streamer) = watched {
                     self.stop_watch(streamer);
-                    self.toast(crate::i18n::trf("Stopped watching: {reason}", &[("reason", &r)]), true);
+                    self.toast(crate::i18n::trf("Stopped watching: {reason}", &[("reason", &explain_stream(&r))]), true);
                 }
             }
         }
