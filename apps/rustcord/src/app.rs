@@ -3072,8 +3072,11 @@ impl RustCord {
             "CHANNEL_INFO" => self.store.channel_info(&d),
             "VOICE_CHANNEL_STATUS_UPDATE" => self.store.voice_status_update(&d),
             "VOICE_CHANNEL_START_TIME_UPDATE" => self.store.voice_start_time_update(&d),
-            // (Discord asks again after a resume.)
-            "RESUMED" => self.store.channel_info_asked.clear(),
+            "RESUMED" => {
+                // (Discord asks again after a resume.)
+                self.store.channel_info_asked.clear();
+                self.voice_after_resume();
+            }
             // Scheduled events, kept up to date from the gateway as in Discord web.
             "GUILD_SCHEDULED_EVENT_CREATE" | "GUILD_SCHEDULED_EVENT_UPDATE" => self.store.scheduled_event_upsert(&d),
             "GUILD_SCHEDULED_EVENT_DELETE" => self.store.scheduled_event_delete(&d),

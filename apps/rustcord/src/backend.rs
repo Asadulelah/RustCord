@@ -214,6 +214,9 @@ pub enum Command {
     /// Ask the gateway to put you in (or take you out of: `channel` None) a
     /// voice channel: op 4.
     VoiceState { guild: Option<Id>, channel: Option<Id>, mute: bool, deaf: bool },
+    /// Ask the gateway whether its connection still answers: a call that dropped
+    /// often means that the network changed.
+    CheckConnection,
     /// Somebody moved you to this voice channel: later voice state updates name it.
     VoiceMoved(Id),
     /// Both halves of the voice credentials arrived: start the call.
@@ -1762,6 +1765,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 if let Some(g) = &gateway {
                     let _ = g.send(GatewayCommand::Send(voice_state(guild, channel, mute, deaf, false)));
+                }
+            }
+            Command::CheckConnection => {
+                if let Some(g) = &gateway {
+                    let _ = g.send(GatewayCommand::Check);
                 }
             }
             Command::VoiceMoved(channel) => {

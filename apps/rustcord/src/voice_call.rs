@@ -55,6 +55,8 @@ const REJOIN_BACKOFF: [Duration; 5] =
 const LEAVE_WAIT: Duration = Duration::from_secs(3);
 /// How long a call Discord dropped (close 4014) waits to hear where you went.
 const MOVE_WAIT: Duration = Duration::from_secs(5);
+/// How long a join waits for its answer once a lost connection to Discord is back.
+const RESUME_WAIT: Duration = Duration::from_secs(5);
 /// A call that stayed up this long starts its next drop from the first attempt again.
 const STABLE_AFTER: Duration = Duration::from_secs(30);
 
@@ -174,6 +176,104 @@ pub struct VoiceSession {
     pub gateway_session: Option<String>,
     /// The outgoing bitrate last handed to the call (`voice_bitrate`).
     pub bitrate_sent: Option<u32>,
+}
+
+/// What a call that isn't up has to do now ([`VoiceSession::step`]).
+#[derive(Debug, PartialEq)]
+enum Step {
+    Nothing,
+    /// Look again after this long.
+    Wait(Duration),
+    /// Rejoining: tell Discord you left, then join again.
+    Leave,
+    Join,
+    /// Discord ended the call and never said where you went: you're out of it.
+    Out,
+    /// Nobody answered in time.
+    TimedOut,
+}
+
+impl VoiceSession {
+    /// The call in `channel`, about to be joined.
+    fn new(guild: Option<Id>, channel: Id, gateway_session: Option<String>) -> Self {
+        Self {
+            guild,
+            channel,
+            gen: next_gen(),
+            joined_at: Instant::now(),
+            attempt: 0,
+            rejoin: None,
+            leave_pending: false,
+            up_since: None,
+            session_id: None,
+            server: None,
+            started: false,
+            connected: false,
+            encrypted: false,
+            secured: false,
+            dropped: false,
+            ping: None,
+            speaking: HashSet::new(),
+            pings: VecDeque::with_capacity(PING_HISTORY),
+            stats_open: false,
+            alone_since: None,
+            quality: Default::default(),
+            connected_at: None,
+            phase: "",
+            gateway_session,
+            bitrate_sent: None,
+        }
+    }
+
+    /// `asking`: Discord can be asked. Without a connection to it nothing here can go on,
+    /// so nothing is asked and no time runs out until there is one again.
+    fn step(&mut self, now: Instant, asking: bool) -> Step {
+        if let Some(r) = self.rejoin.as_mut() {
+            return match r.left_at {
+                _ if !asking => Step::Nothing,
+                None if now >= r.due => {
+                    r.left_at = Some(now);
+                    self.leave_pending = true;
+                    Step::Leave
+                }
+                None => Step::Wait(r.due - now),
+                Some(at) if r.departed || now >= at + LEAVE_WAIT => {
+                    log::info!("voice: rejoining ({})", r.why);
+                    self.rejoin = None;
+                    self.joined_at = now;
+                    Step::Join
+                }
+                Some(_) => Step::Wait(Duration::from_millis(200)),
+            };
+        }
+        if self.connected {
+            if self.attempt > 0 && self.up_since.is_some_and(|at| now >= at + STABLE_AFTER) {
+                self.attempt = 0;
+            }
+            return Step::Nothing;
+        }
+        if !asking {
+            self.joined_at = now;
+            return Step::Nothing;
+        }
+        let over = self.joined_at + if self.dropped { MOVE_WAIT } else { JOIN_TIMEOUT };
+        match over.checked_duration_since(now) {
+            Some(left) if !left.is_zero() => Step::Wait(left),
+            _ if self.dropped => Step::Out,
+            _ => Step::TimedOut,
+        }
+    }
+
+    /// The connection to Discord was lost and is back with the same session: what was
+    /// asked for meanwhile may never have arrived.
+    fn resumed(&mut self, now: Instant) {
+        if let Some(r) = self.rejoin.as_mut() {
+            (r.due, r.left_at, r.departed) = (now, None, false);
+        } else if !(self.connected || self.started || self.dropped) {
+            // (A join that waited for the connection is answered at once, a lost one never.)
+            self.joined_at = now.checked_sub(JOIN_TIMEOUT - RESUME_WAIT).unwrap_or(now);
+        }
+    }
 }
 
 /// The most a voice channel's bitrate counts for at each server boost level, in bit/s
@@ -1248,33 +1348,10 @@ impl RustCord {
         // Nothing is sent, and joins stay blocked.
         if let (Ok("connected"), None, Some(channel)) = (crate::diagnostics::dev_var("RUSTCORD_DEV_CALL").as_deref(), self.voice.as_ref(), self.current_channel) {
             let now = Instant::now();
-            self.voice = Some(VoiceSession {
-                guild: self.current_guild,
-                channel,
-                gen: next_gen(),
-                joined_at: now,
-                attempt: 0,
-                rejoin: None,
-                leave_pending: false,
-                up_since: Some(now),
-                session_id: None,
-                server: None,
-                started: true,
-                connected: true,
-                encrypted: !self.is_stage(channel),
-                secured: false,
-                dropped: false,
-                ping: Some(30),
-                speaking: HashSet::new(),
-                pings: VecDeque::new(),
-                stats_open: false,
-                alone_since: None,
-                quality: Default::default(),
-                connected_at: Some(now),
-                phase: "",
-                gateway_session: None,
-                bitrate_sent: None,
-            });
+            let mut v = VoiceSession::new(self.current_guild, channel, None);
+            (v.started, v.connected, v.encrypted) = (true, true, !self.is_stage(channel));
+            (v.up_since, v.connected_at, v.ping) = (Some(now), Some(now), Some(30));
+            self.voice = Some(v);
             // Combine with RUSTCORD_DEV_VIEW=guild:Rust Lounge/Hangout in the demo.
             if self.showing_call_view() && crate::diagnostics::dev_var("RUSTCORD_DEV_POPOUT").as_deref() == Ok("1") {
                 self.open_call_popout(channel);
@@ -1705,33 +1782,7 @@ impl RustCord {
         }
         // (Nor is a call to somebody else, which Discord was still asked about, wanted any more.)
         self.call_check = None;
-        self.voice = Some(VoiceSession {
-            guild,
-            channel,
-            gen: next_gen(),
-            joined_at: Instant::now(),
-            attempt: 0,
-            rejoin: None,
-            leave_pending: false,
-            up_since: None,
-            session_id: None,
-            server: None,
-            started: false,
-            connected: false,
-            encrypted: false,
-            secured: false,
-            dropped: false,
-            ping: None,
-            speaking: HashSet::new(),
-            pings: VecDeque::with_capacity(PING_HISTORY),
-            stats_open: false,
-            alone_since: None,
-            quality: Default::default(),
-            connected_at: None,
-            phase: "",
-            gateway_session: self.store.session_id.clone(),
-            bitrate_sent: None,
-        });
+        self.voice = Some(VoiceSession::new(guild, channel, self.store.session_id.clone()));
         // Who's there already isn't news to a "Leave voice?".
         self.voice_warning_watch();
         // The call's server sends its voice changes one by one from here on,
@@ -2109,6 +2160,13 @@ impl RustCord {
         self.schedule_rejoin(crate::i18n::tr("the connection to Discord was renewed").into());
     }
 
+    /// The connection to Discord is back with the session it had (RESUMED).
+    pub fn voice_after_resume(&mut self) {
+        if let Some(v) = self.voice.as_mut() {
+            v.resumed(Instant::now());
+        }
+    }
+
     /// Drives rejoins and the join timeout; cheap, runs every frame.
     pub fn voice_tick(&mut self) {
         let now = Instant::now();
@@ -2122,60 +2180,38 @@ impl RustCord {
                 }
             }
         }
-        let mut wake: Option<Duration> = None;
-        let mut timed_out = false;
-        let mut unheard = false;
-        if let Some(v) = self.voice.as_mut() {
-            if let Some(r) = v.rejoin.as_mut() {
-                match r.left_at {
-                    None if now >= r.due => {
-                        r.left_at = Some(now);
-                        v.leave_pending = true;
-                        self.backend.send(Command::VoiceState { guild: v.guild, channel: None, mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
-                        wake = Some(Duration::from_millis(200));
-                    }
-                    None => wake = Some(r.due - now),
-                    Some(at) if r.departed || now >= at + LEAVE_WAIT => {
-                        log::info!("voice: rejoining ({})", r.why);
-                        v.rejoin = None;
-                        v.joined_at = now;
-                        self.backend.send(Command::VoiceState { guild: v.guild, channel: Some(v.channel), mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
-                        wake = Some(Duration::from_millis(500));
-                    }
-                    Some(_) => wake = Some(Duration::from_millis(200)),
-                }
-            } else if v.dropped {
-                if now >= v.joined_at + MOVE_WAIT {
-                    unheard = true;
-                } else {
-                    wake = Some(v.joined_at + MOVE_WAIT - now);
-                }
-            } else if !v.connected {
-                if now >= v.joined_at + JOIN_TIMEOUT {
-                    timed_out = true;
-                } else {
-                    wake = Some(v.joined_at + JOIN_TIMEOUT - now);
-                }
-            } else if v.attempt > 0 && v.up_since.is_some_and(|at| now >= at + STABLE_AFTER) {
-                v.attempt = 0;
+        let asking = !matches!(self.conn, crate::app::ConnState::Connecting | crate::app::ConnState::Reconnecting(_));
+        let Some(v) = self.voice.as_mut() else { return };
+        let (guild, channel) = (v.guild, v.channel);
+        let state = |channel, mute, deaf| Command::VoiceState { guild, channel, mute: mute || deaf, deaf };
+        let wake = match v.step(now, asking) {
+            Step::Nothing => return,
+            Step::Wait(left) => left,
+            Step::Leave => {
+                self.backend.send(state(None, self.self_mute, self.self_deaf));
+                Duration::from_millis(200)
             }
-        }
-        if unheard {
-            self.toast(crate::i18n::trf("Voice disconnected: {r}", &[("r", &"Discord disconnected this device from the call")]), true);
-            self.leave_voice();
-        }
-        if timed_out {
-            let why = match self.voice.as_ref() {
-                Some(v) if v.session_id.is_none() => crate::i18n::tr("Discord didn't answer the join (no permission, or the channel is full?)"),
-                Some(v) if v.server.is_none() => crate::i18n::tr("Discord didn't assign a voice server"),
-                _ => crate::i18n::tr("the voice server didn't answer"),
-            };
-            self.schedule_rejoin(why.to_string());
-            wake = Some(Duration::from_millis(500));
-        }
-        if let Some(w) = wake {
-            self.ctx.request_repaint_after(w.max(Duration::from_millis(16)));
-        }
+            Step::Join => {
+                self.backend.send(state(Some(channel), self.self_mute, self.self_deaf));
+                Duration::from_millis(500)
+            }
+            Step::Out => {
+                self.toast(crate::i18n::trf("Voice disconnected: {r}", &[("r", &"Discord disconnected this device from the call")]), true);
+                self.leave_voice();
+                return;
+            }
+            Step::TimedOut => {
+                let why = match (&v.session_id, &v.server) {
+                    (None, _) => crate::i18n::tr("Discord didn't answer the join (no permission, or the channel is full?)"),
+                    (_, None) => crate::i18n::tr("Discord didn't assign a voice server"),
+                    _ => crate::i18n::tr("the voice server didn't answer"),
+                };
+                self.backend.send(Command::CheckConnection);
+                self.schedule_rejoin(why.to_string());
+                Duration::from_millis(500)
+            }
+        };
+        self.ctx.request_repaint_after(wake.max(Duration::from_millis(16)));
     }
 
     pub fn on_voice_event(&mut self, gen: u64, e: voice::VoiceEvent) {
@@ -2266,7 +2302,11 @@ impl RustCord {
                         self.leave_voice();
                     }
                     // Everything else (server restart, timeouts, network change…): rejoin.
-                    Some(r) => self.schedule_rejoin(r),
+                    // (A network that changed took the connection to Discord with it.)
+                    Some(r) => {
+                        self.backend.send(Command::CheckConnection);
+                        self.schedule_rejoin(r);
+                    }
                 }
             }
         }
@@ -2648,6 +2688,53 @@ mod tests {
         assert_eq!(joined.as_deref(), Some("first"));
         assert!(voice_session_changed(&mut joined, Some("second")));
         assert!(!voice_session_changed(&mut joined, Some("second")));
+    }
+
+    #[test]
+    fn a_join_waits_for_the_connection_to_discord() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut v = VoiceSession::new(None, Id(1), None);
+        v.joined_at = t;
+        assert_eq!(v.step(at(19), true), Step::Wait(Duration::from_secs(1)));
+        assert_eq!(v.step(at(20), true), Step::TimedOut);
+        // No time runs out while no answer could come.
+        assert_eq!(v.step(at(60), false), Step::Nothing);
+        assert_eq!(v.step(at(61), true), Step::Wait(Duration::from_secs(19)));
+        // Back with the same session: a join that got lost isn't waited for as long.
+        v.resumed(at(61));
+        assert_eq!(v.step(at(61), true), Step::Wait(RESUME_WAIT));
+        // The voice server is being asked already, or answered.
+        v.joined_at = at(61);
+        v.started = true;
+        v.resumed(at(62));
+        assert_eq!(v.step(at(62), true), Step::Wait(Duration::from_secs(19)));
+        (v.connected, v.attempt, v.up_since) = (true, 3, Some(at(63)));
+        assert_eq!((v.step(at(92), true), v.attempt), (Step::Nothing, 3));
+        assert_eq!((v.step(at(93), true), v.attempt), (Step::Nothing, 0));
+        // Discord ended the call and says nothing more.
+        (v.connected, v.started, v.dropped, v.joined_at) = (false, false, true, at(100));
+        assert_eq!(v.step(at(104), true), Step::Wait(Duration::from_secs(1)));
+        assert_eq!(v.step(at(105), true), Step::Out);
+    }
+
+    #[test]
+    fn a_rejoin_asks_again_once_the_connection_is_back() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut v = VoiceSession::new(None, Id(1), None);
+        v.rejoin = Some(Rejoin { due: at(1), left_at: None, departed: false, why: String::new() });
+        assert_eq!(v.step(at(1), false), Step::Nothing);
+        assert_eq!(v.step(at(2), true), Step::Leave);
+        assert!(v.leave_pending);
+        assert!(matches!(v.step(at(3), true), Step::Wait(_)));
+        // It breaks before Discord said anything.
+        assert_eq!(v.step(at(9), false), Step::Nothing);
+        v.resumed(at(10));
+        assert_eq!(v.step(at(10), true), Step::Leave);
+        v.rejoin.as_mut().unwrap().departed = true;
+        assert_eq!(v.step(at(11), true), Step::Join);
+        assert!(v.rejoin.is_none() && v.joined_at == at(11));
     }
 
     #[test]
