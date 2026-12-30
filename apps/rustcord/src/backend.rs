@@ -741,6 +741,18 @@ impl AckQueue {
         waiting.remove(&channel)
     }
 
+    /// `mark` couldn't be sent yet: the new turn to wait for. None: one that
+    /// came meanwhile waits already.
+    fn put_back(&self, channel: Id, mark: WaitingMark) -> Option<u64> {
+        let mut waiting = self.waiting.lock().ok()?;
+        if waiting.contains_key(&channel) {
+            return None;
+        }
+        let turn = self.turns.fetch_add(1, Relaxed);
+        waiting.insert(channel, WaitingMark { turn, ..mark });
+        Some(turn)
+    }
+
     /// The mark waiting for `channel` isn't wanted any more.
     fn let_go(&self, channel: Id) {
         if let Ok(mut waiting) = self.waiting.lock() {
@@ -1500,16 +1512,23 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
             }
             Command::Ack { channel, msg, viewed, flags, at_once } => {
-                let Some(turn) = ack_queue.wait(channel, msg, viewed, flags) else { continue };
+                let Some(mut turn) = ack_queue.wait(channel, msg, viewed, flags) else { continue };
                 let (http, tok, queue) = (http.clone(), ack_token.clone(), ack_queue.clone());
                 tokio::spawn(async move {
-                    if !at_once {
-                        tokio::time::sleep(Duration::from_secs(3)).await;
-                    }
-                    let Some(mark) = queue.take(channel, turn) else { return };
-                    let mut token = tok.lock().await;
-                    if let Ok(next) = http.ack(channel, mark.msg, token.clone(), mark.viewed, mark.flags).await {
-                        *token = next;
+                    let mut wait = if at_once { Duration::ZERO } else { Duration::from_secs(3) };
+                    loop {
+                        tokio::time::sleep(wait).await;
+                        let Some(mark) = queue.take(channel, turn) else { return };
+                        let sent = {
+                            let mut token = tok.lock().await;
+                            let sent = http.ack(channel, mark.msg, token.clone(), mark.viewed, mark.flags).await;
+                            sent.map(|next| *token = next)
+                        };
+                        // Discord wants a long pause: the channel is told to be read after
+                        // that, up to where it is read by then.
+                        let Some(held) = sent.err().as_ref().and_then(discord::http::ApiError::held) else { return };
+                        let Some(again) = queue.put_back(channel, mark) else { return };
+                        (turn, wait) = (again, held);
                     }
                 });
             }
@@ -3194,6 +3213,17 @@ mod tests {
         let again = queue.wait(Id(2), Id(21), None, Some(1)).expect("a new wait");
         assert_eq!(queue.take(Id(2), other), None);
         assert_eq!(queue.take(Id(2), again).map(|m| m.msg), Some(Id(21)));
+        // Discord wants a long pause: it waits again, and the next ones join it.
+        let turn = queue.wait(Id(4), Id(40), None, None).unwrap();
+        let mark = queue.take(Id(4), turn).unwrap();
+        let again = queue.put_back(Id(4), mark).expect("it waits again");
+        assert_eq!(queue.wait(Id(4), Id(41), None, None), None);
+        let mark = queue.take(Id(4), again).unwrap();
+        assert_eq!(mark.msg, Id(41));
+        // (A newer one that waits already is enough.)
+        let newer = queue.wait(Id(4), Id(42), None, None).unwrap();
+        assert_eq!(queue.put_back(Id(4), mark), None);
+        assert_eq!(queue.take(Id(4), newer).map(|m| m.msg), Some(Id(42)));
         // Signed out meanwhile.
         let last = queue.wait(Id(3), Id(30), None, None).unwrap();
         queue.ended.store(true, std::sync::atomic::Ordering::Relaxed);
