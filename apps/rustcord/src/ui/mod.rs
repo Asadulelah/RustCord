@@ -2773,6 +2773,22 @@ fn paint_styled_name_in(
     rect
 }
 
+/// A name's layout on lines of `width`, as [`paint_styled_name_in`] draws it.
+fn name_galley(ui: &Ui, name: &str, font: &FontId, user: &discord::model::User, width: f32) -> std::sync::Arc<egui::Galley> {
+    let job = name_job(name, &name_font(user, font.clone()), name_spacing(user, font.size), width, |_, _| Color32::PLACEHOLDER);
+    ui.fonts(|f| f.layout_job(job))
+}
+
+/// Where each line of a name from [`paint_styled_name_in`] is, for a layout at
+/// `min`: without the space it broke at, as CSS underlines it.
+fn name_lines(min: egui::Pos2, galley: &egui::Galley) -> Vec<Rect> {
+    let line = |row: &egui::epaint::text::Row| {
+        let right = row.glyphs.iter().rev().find(|g| !g.chr.is_whitespace()).map_or(row.rect.left(), |g| g.max_x());
+        row.rect.with_max_x(right).translate(min.to_vec2())
+    };
+    galley.rows.iter().map(line).collect()
+}
+
 /// A name cut with "…" to fit `max_w`, measured as [`paint_styled_name`] draws
 /// it for `user` in `font` (as `Painter::text` does without one).
 pub fn elide_name<'a>(ui: &Ui, name: &'a str, font: &FontId, user: Option<&discord::model::User>, max_w: f32) -> std::borrow::Cow<'a, str> {
@@ -3470,6 +3486,18 @@ mod name_gradient_tests {
             let wrapped = layout(110.0);
             assert!(wrapped.rows.len() > 1);
             assert!(wrapped.size().x <= 110.0);
+            // Each line is underlined by itself, and not under its last space.
+            let lines = super::name_lines(egui::pos2(5.0, 7.0), &wrapped);
+            assert_eq!(lines.len(), wrapped.rows.len());
+            assert!(lines.windows(2).all(|l| l[0].bottom() <= l[1].top() + 0.5));
+            assert!(wrapped.rows[0].text().ends_with(' '));
+            assert!(lines[0].right() < 5.0 + wrapped.rows[0].rect.right());
+            // No letter is lost, and a name without spaces wraps too.
+            let text = |g: &egui::Galley| g.rows.iter().map(|r| r.text()).collect::<String>();
+            assert_eq!(text(&wrapped), "Long friend nickname");
+            let unbroken = ctx.fonts(|f| f.layout_job(super::name_job("Longfriendnickname", &FontId::proportional(20.0), 0.0, 60.0, |_, _| Color32::WHITE)));
+            assert!(unbroken.rows.len() > 1 && unbroken.size().x <= 60.0);
+            assert_eq!(text(&unbroken), "Longfriendnickname");
         });
     }
 
