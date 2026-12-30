@@ -214,6 +214,9 @@ pub enum Command {
     /// Ask the gateway to put you in (or take you out of: `channel` None) a
     /// voice channel: op 4.
     VoiceState { guild: Option<Id>, channel: Option<Id>, mute: bool, deaf: bool },
+    /// Ask the gateway whether its connection still answers: a call that dropped
+    /// often means that the network changed.
+    CheckConnection,
     /// Somebody moved you to this voice channel: later voice state updates name it.
     VoiceMoved(Id),
     /// Both halves of the voice credentials arrived: start the call.
@@ -263,8 +266,11 @@ pub enum Command {
     FetchDetectables(Option<String>),
     /// Is this site on Discord's list of harmful ones (see `bad_domains`)?
     CheckDomain(String),
-    /// How loud one person plays (0.0–5.0; 0 for a local mute). Kept for later calls too.
-    VoiceUserVolume { user: Id, volume: f32 },
+    /// How loud one person plays (0.0–5.0; 0 for a local mute), `None` at the default
+    /// volume. Kept for later calls too.
+    VoiceUserVolume { user: Id, volume: Option<f32> },
+    /// How loud everyone without a volume of their own plays (0.0–2.0). Kept likewise.
+    VoiceDefaultVolume(f32),
     /// The call's outgoing voice bitrate (bit/s), from its channel.
     VoiceBitrate(u32),
     CompareRegions(std::sync::mpsc::Sender<Vec<voice::RegionLatency>>),
@@ -316,6 +322,8 @@ pub enum Command {
     Registry { me: Id, share: bool, invisible: bool },
     /// Ask the registry whether these users are on RustCord (profiles being drawn).
     RegistryLookup(Vec<Id>),
+    /// Settings → RAM Leaderboard: the lists, your place on them.
+    RamBoard(crate::ram_board::Ask),
     /// Op 8 by name: members whose username / nickname starts with `query`,
     /// `limit` at most.
     SearchMembers { guild: Id, query: String, limit: u16 },
@@ -508,6 +516,7 @@ pub enum Event {
     Rpc(crate::rpc::RpcEvent),
     /// Whether some users are on RustCord, as of now (the RustCord badge).
     Registry(crate::registry::Answer),
+    RamBoard(crate::ram_board::Told),
     /// Your custom status ran out: it's to be cleared from the account's
     /// settings, as Discord web does then.
     CustomStatusExpired,
@@ -699,6 +708,9 @@ struct AckQueue {
     ended: std::sync::atomic::AtomicBool,
     /// The channels' marks still waiting.
     waiting: Mutex<HashMap<Id, WaitingMark>>,
+    /// Channels whose mark wasn't wanted any more: what had its turn before
+    /// this one doesn't wait again.
+    dropped: Mutex<HashMap<Id, u64>>,
     turns: AtomicU64,
 }
 
@@ -735,10 +747,30 @@ impl AckQueue {
         waiting.remove(&channel)
     }
 
-    /// The mark waiting for `channel` isn't wanted any more.
+    /// `mark` couldn't be sent yet: the new turn to wait for. None: another
+    /// one waits already (the later message counts), or the channel's was let
+    /// go meanwhile.
+    fn put_back(&self, channel: Id, mark: WaitingMark) -> Option<u64> {
+        let mut waiting = self.waiting.lock().ok()?;
+        if self.dropped.lock().ok()?.get(&channel).is_some_and(|turn| mark.turn < *turn) {
+            return None;
+        }
+        if let Some(other) = waiting.get_mut(&channel) {
+            if other.msg < mark.msg {
+                *other = WaitingMark { turn: other.turn, ..mark };
+            }
+            return None;
+        }
+        let turn = self.turns.fetch_add(1, Relaxed);
+        waiting.insert(channel, WaitingMark { turn, ..mark });
+        Some(turn)
+    }
+
+    /// The mark waiting for `channel`, or being sent, isn't wanted any more.
     fn let_go(&self, channel: Id) {
-        if let Ok(mut waiting) = self.waiting.lock() {
+        if let (Ok(mut waiting), Ok(mut dropped)) = (self.waiting.lock(), self.dropped.lock()) {
             waiting.remove(&channel);
+            dropped.insert(channel, self.turns.load(Relaxed));
         }
     }
 }
@@ -1266,6 +1298,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     };
     // Per-person volumes (and local mutes as 0), applied to every call.
     let mut user_volumes: std::collections::HashMap<u64, f32> = std::collections::HashMap::new();
+    let mut default_volume = 1.0;
     // The voice channel's bitrate, applied to every call (64 kbit/s until the app says).
     let mut voice_bitrate: Option<u32> = None;
     // Discord hands back a token with each ack; the next ack sends it.
@@ -1493,16 +1526,23 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
             }
             Command::Ack { channel, msg, viewed, flags, at_once } => {
-                let Some(turn) = ack_queue.wait(channel, msg, viewed, flags) else { continue };
+                let Some(mut turn) = ack_queue.wait(channel, msg, viewed, flags) else { continue };
                 let (http, tok, queue) = (http.clone(), ack_token.clone(), ack_queue.clone());
                 tokio::spawn(async move {
-                    if !at_once {
-                        tokio::time::sleep(Duration::from_secs(3)).await;
-                    }
-                    let Some(mark) = queue.take(channel, turn) else { return };
-                    let mut token = tok.lock().await;
-                    if let Ok(next) = http.ack(channel, mark.msg, token.clone(), mark.viewed, mark.flags).await {
-                        *token = next;
+                    let mut wait = if at_once { Duration::ZERO } else { Duration::from_secs(3) };
+                    loop {
+                        tokio::time::sleep(wait).await;
+                        let Some(mark) = queue.take(channel, turn) else { return };
+                        let sent = {
+                            let mut token = tok.lock().await;
+                            let sent = http.ack(channel, mark.msg, token.clone(), mark.viewed, mark.flags).await;
+                            sent.map(|next| *token = next)
+                        };
+                        // Discord wants a long pause: the channel is told to be read after
+                        // that, up to where it is read by then.
+                        let Some(held) = sent.err().as_ref().and_then(discord::http::ApiError::held) else { return };
+                        let Some(again) = queue.put_back(channel, mark) else { return };
+                        (turn, wait) = (again, held);
                     }
                 });
             }
@@ -1738,6 +1778,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     let _ = g.send(GatewayCommand::Send(voice_state(guild, channel, mute, deaf, false)));
                 }
             }
+            Command::CheckConnection => {
+                if let Some(g) = &gateway {
+                    let _ = g.send(GatewayCommand::Check);
+                }
+            }
             Command::VoiceMoved(channel) => {
                 if let Some((guild, at, mute, deaf)) = voice_where.as_mut() {
                     *at = channel;
@@ -1775,8 +1820,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     handle.set_self_mute(mute || suppressed);
                     handle.set_self_deaf(deaf);
                 }
+                handle.set_default_volume(default_volume);
                 for (user, volume) in &user_volumes {
-                    handle.set_user_volume(*user, *volume);
+                    handle.set_user_volume(*user, Some(*volume));
                 }
                 if let Some(bitrate) = voice_bitrate {
                     handle.set_bitrate(bitrate);
@@ -1894,13 +1940,18 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
             }
             Command::VoiceUserVolume { user, volume } => {
-                if (volume - 1.0).abs() < 0.005 {
-                    user_volumes.remove(&user.0);
-                } else {
-                    user_volumes.insert(user.0, volume);
-                }
+                match volume {
+                    Some(volume) => user_volumes.insert(user.0, volume),
+                    None => user_volumes.remove(&user.0),
+                };
                 if let Some(c) = &call {
                     c.set_user_volume(user.0, volume);
+                }
+            }
+            Command::VoiceDefaultVolume(volume) => {
+                default_volume = volume;
+                if let Some(c) = &call {
+                    c.set_default_volume(volume);
                 }
             }
             Command::VoiceDisconnect => {
@@ -2171,6 +2222,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
             Command::RegistryLookup(users) => {
                 tokio::spawn(crate::registry::ask(em.clone(), users));
+            }
+            Command::RamBoard(ask) => {
+                let em = em.clone();
+                tokio::spawn(async move { em.emit(Event::RamBoard(crate::ram_board::answer(ask).await)) });
             }
             Command::Api { tag, method, path, body } => {
                 let request = ApiRequest { tag, method, path, body, context: None };
@@ -3177,6 +3232,29 @@ mod tests {
         let again = queue.wait(Id(2), Id(21), None, Some(1)).expect("a new wait");
         assert_eq!(queue.take(Id(2), other), None);
         assert_eq!(queue.take(Id(2), again).map(|m| m.msg), Some(Id(21)));
+        // Discord wants a long pause: it waits again, and the next ones join it.
+        let turn = queue.wait(Id(4), Id(40), None, None).unwrap();
+        let mark = queue.take(Id(4), turn).unwrap();
+        let again = queue.put_back(Id(4), mark).expect("it waits again");
+        assert_eq!(queue.wait(Id(4), Id(41), None, None), None);
+        let mark = queue.take(Id(4), again).unwrap();
+        assert_eq!(mark.msg, Id(41));
+        // (A newer one that waits already is enough.)
+        let newer = queue.wait(Id(4), Id(42), None, None).unwrap();
+        assert_eq!(queue.put_back(Id(4), mark), None);
+        let newer = queue.take(Id(4), newer).unwrap();
+        assert_eq!(newer.msg, Id(42));
+        // Neither could be sent, and the older one was put back first.
+        let again = queue.put_back(Id(4), mark).unwrap();
+        assert_eq!(queue.put_back(Id(4), newer), None);
+        let mark = queue.take(Id(4), again).unwrap();
+        assert_eq!(mark.msg, Id(42));
+        // Marked unread while one was being sent: it isn't sent again.
+        queue.let_go(Id(4));
+        assert_eq!(queue.put_back(Id(4), mark), None);
+        let turn = queue.wait(Id(4), Id(43), None, None).unwrap();
+        let mark = queue.take(Id(4), turn).unwrap();
+        assert!(queue.put_back(Id(4), mark).is_some());
         // Signed out meanwhile.
         let last = queue.wait(Id(3), Id(30), None, None).unwrap();
         queue.ended.store(true, std::sync::atomic::Ordering::Relaxed);

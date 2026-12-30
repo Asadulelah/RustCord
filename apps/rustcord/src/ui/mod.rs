@@ -64,6 +64,7 @@ mod gallery;
 mod chat_export;
 mod image_zoom;
 pub mod process_viewer;
+pub mod ram_board;
 mod profile;
 pub use profile::ReplySource;
 pub use profile::ProfileMore;
@@ -1243,10 +1244,12 @@ fn gif_plays(awake: bool, by_itself: bool, pointed_at: bool) -> bool {
     awake && (by_itself || pointed_at)
 }
 
-/// A picture Discord was asked to send with all its frames (as a WebP).
+/// A picture Discord was asked to send with all its frames (as a WebP), or a USRBG banner:
+/// about half of those are GIFs, and their addresses don't say which.
 fn asks_for_frames(url: &str) -> bool {
     let address = url.split('#').next().unwrap_or(url);
-    address.split_once('?').is_some_and(|(_, query)| query.split('&').any(|q| q == "animated=true"))
+    let usrbg = address.strip_prefix("https://").and_then(|a| a.strip_prefix(rencord::plugins::usrbg::HOST));
+    address.split_once('?').is_some_and(|(_, query)| query.split('&').any(|q| q == "animated=true")) || usrbg.is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn anim_if(url: &str, play: bool) -> String {
@@ -3457,6 +3460,33 @@ mod name_gradient_tests {
         assert!(near(to_right_bottom(egui::pos2(0.0, 24.0), size), 0.5));
         // Halfway down a wide name, it runs a quarter to three quarters.
         assert!(near(to_right_bottom(egui::pos2(0.0, 12.0), size), 0.25));
+    }
+}
+
+#[cfg(test)]
+mod long_word_tests {
+    /// A word too long for a line, some way after an emoji: its lines begin where the text
+    /// does. They began left of it, which moved the whole chat to the left with them.
+    #[test]
+    fn a_long_word_after_an_emoji_starts_at_the_left_edge() {
+        use eframe::egui::{self, Color32, FontId};
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let format = egui::TextFormat::simple(FontId::proportional(14.0), Color32::WHITE);
+        let text = format!(" Gather, craft and fight all night long! {} The end", "▬".repeat(60));
+        // (The space before it is where the line's first words and the emoji are.)
+        for before in [0.0, 100.0, 299.0] {
+            let mut job = egui::text::LayoutJob::default();
+            job.append(&text, before, format.clone());
+            job.wrap.max_width = 300.0;
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            assert!(galley.rows.len() > 3);
+            for row in &galley.rows {
+                assert!(row.rect.left() >= 0.0 && row.rect.right() <= 300.5, "{before}: {:?} at {:?}", row.text(), row.rect);
+            }
+            assert_eq!(galley.rows.iter().map(|r| r.text()).collect::<String>(), text);
+        }
     }
 }
 

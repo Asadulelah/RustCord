@@ -55,6 +55,12 @@ impl ApiError {
         ApiError { status: 429, code: None, message: "You are being rate limited.".into(), retry_after: Some(wait) }
     }
 
+    /// How long the request behind `e` would have had to wait, if it wasn't
+    /// sent because of that.
+    pub fn held(e: &anyhow::Error) -> Option<Duration> {
+        e.downcast_ref::<ApiError>().filter(|a| a.status == 429 && a.code.is_none())?.retry_after
+    }
+
     /// Discord's error code behind `e`, if Discord refused the request.
     pub fn code_of(e: &anyhow::Error) -> Option<u64> {
         e.downcast_ref::<ApiError>().and_then(|a| a.code)
@@ -789,6 +795,41 @@ fn too_soon(wait: Duration) -> (u16, Value) {
     (held.status, json!({ "message": held.message, "retry_after": wait.as_secs_f64() }))
 }
 
+/// How many requests are out to discord.com at the same time: over HTTP/1.1
+/// each has a connection of its own until its answer is here, and a browser
+/// opens six to one site at most. (Over HTTP/2 they share one, and it takes a
+/// hundred.)
+const AT_ONCE: usize = if cfg!(target_os = "macos") { 100 } else { 6 };
+static CONNECTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AT_ONCE);
+/// [`Http::logout`]'s route.
+const LOGOUT: &str = "POST/auth/logout";
+/// Held for as long as a request is out.
+pub(crate) type Connection = tokio::sync::SemaphorePermit<'static>;
+
+pub(crate) async fn connection() -> Connection {
+    CONNECTIONS.acquire().await.expect("never closed")
+}
+
+/// Wait until `route` may take a request and there is a connection for it, or
+/// say how long the route is held. Logging out opens one more if it has to:
+/// RustCord may be about to close, and answers that take long would leave the
+/// login open.
+async fn turn(limits: &Limits, route: &str) -> std::result::Result<Option<Connection>, ApiError> {
+    limits.acquire(route).await.map_err(ApiError::held_back)?;
+    if route == LOGOUT {
+        return Ok(CONNECTIONS.try_acquire().ok());
+    }
+    loop {
+        let connection = connection().await;
+        if limits.stopped(route).is_zero() {
+            return Ok(Some(connection));
+        }
+        // Discord asked for a pause while this one waited for its connection.
+        drop(connection);
+        limits.acquire(route).await.map_err(ApiError::held_back)?;
+    }
+}
+
 /// Send `req` and read its answer, noting both in the Request Log. A 429
 /// holds the route and gives `None`: send it again.
 async fn answer(limits: &Limits, req: wreq::RequestBuilder, route: &str, trace: &mut Option<Sent>) -> Result<Option<(StatusCode, String)>> {
@@ -1252,6 +1293,7 @@ pub async fn page_request(req: &PageRequest) -> Result<PageAnswer> {
         return Err(anyhow!("the page sent a login of its own"));
     }
     let path = url.path().to_string();
+    let _connection = connection().await;
     let mut trace = Sent::start(&method, &path_shape(&path), Duration::ZERO);
     let started = Instant::now();
     let builder = identified(&discord_client(), method.clone(), url.as_str(), page_headers(req, discord_headers()));
@@ -1455,7 +1497,7 @@ impl Http {
         let mut unreached = 0;
         for attempt in 0..5 {
             let waiting = Instant::now();
-            self.limits.acquire(&route).await.map_err(ApiError::held_back)?;
+            let connection = turn(&self.limits, &route).await?;
             let (token, live) = self.authorization()?;
             let mut trace = Sent::start(&method, path, held + waiting.elapsed());
             held = Duration::ZERO;
@@ -1479,6 +1521,7 @@ impl Http {
                     Sent::done(&mut trace, None, 0, Some(e.clone()));
                     log::warn!("GET {} failed ({e}), retrying", log_path(path));
                     unreached += 1;
+                    drop(connection);
                     tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
                     continue;
                 }
@@ -1550,7 +1593,7 @@ impl Http {
         guard::note(&Method::POST, path, None);
         for _ in 0..3 {
             let waiting = Instant::now();
-            self.limits.acquire(&route).await.map_err(ApiError::held_back)?;
+            let _connection = turn(&self.limits, &route).await?;
             let mut trace = Sent::start(&Method::POST, path, waiting.elapsed());
             let mut form = Form::new();
             for (k, v) in fields {
@@ -1608,6 +1651,11 @@ impl Http {
         }
         let req = with_body(req, &method, body.as_ref());
         let route = ratelimit::route_key(&method, path);
+        let _connection = connection().await;
+        let stopped = self.limits.stopped(&route);
+        if !stopped.is_zero() {
+            return Ok(too_soon(stopped));
+        }
         guard::note(&method, path, body.as_ref());
         let mut trace = Sent::start(&method, path, Duration::ZERO);
         match answer(&self.limits, req, &route, &mut trace).await? {
@@ -2671,6 +2719,60 @@ mod tests {
         assert_eq!((value(0, "Connection"), value(0, "Authorization")), (Some("keep-alive"), Some("TOKEN")));
         assert_eq!((value(1, "Content-Length"), value(3, "Content-Length")), (Some("0"), Some("16")));
         assert_eq!((value(3, "Content-Type"), value(3, "Origin")), (Some("application/json"), Some("https://discord.com")));
+    }
+
+    /// So are the page and the script of it that the build number is looked up in.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn the_page_is_asked_for_as_a_browser_opens_it() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let page = format!("http://{}/app", listener.local_addr().unwrap());
+        let client = browser_client().no_proxy().build().unwrap();
+        let mut heads = Vec::new();
+        for of in [None, Some(page.as_str())] {
+            let ask = crate::fingerprint::page_load(&client, &page, of).send();
+            let (answer, head) = tokio::join!(ask, answer_one(&listener, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"));
+            answer.unwrap();
+            heads.push(head);
+        }
+        let names = |head: &str| head.lines().skip(1).filter_map(|line| line.split_once(": ").map(|(name, _)| name.to_string())).collect::<Vec<_>>();
+        // (As recorded from Chromium 159 on 2026-12-30.)
+        assert_eq!(names(&heads[0]), [
+            "Host", "Connection", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "Upgrade-Insecure-Requests", "User-Agent", "Accept", "Sec-Fetch-Site",
+            "Sec-Fetch-Mode", "Sec-Fetch-User", "Sec-Fetch-Dest", "Accept-Encoding", "Accept-Language",
+        ]);
+        assert_eq!(names(&heads[1]), [
+            "Host", "Connection", "sec-ch-ua-platform", "User-Agent", "sec-ch-ua", "sec-ch-ua-mobile", "Accept", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest",
+            "Referer", "Accept-Encoding", "Accept-Language",
+        ]);
+        assert!(heads[0].contains("Sec-Fetch-Dest: document\r\n") && heads[1].contains("Sec-Fetch-Dest: script\r\n"));
+        assert!(heads[1].contains(&format!("Referer: {page}\r\n")));
+    }
+
+    /// A browser has six requests at a time out to one site, not dozens.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn requests_wait_for_a_connection() {
+        let limits = Limits::default();
+        let mut out = Vec::new();
+        for _ in 0..AT_ONCE {
+            out.push(turn(&limits, "GET/a").await.unwrap());
+        }
+        let short = Duration::from_millis(50);
+        assert!(tokio::time::timeout(short, turn(&limits, "GET/b")).await.is_err());
+        // Only logging out doesn't.
+        assert_eq!(ratelimit::route_key(&Method::POST, "/auth/logout"), LOGOUT);
+        assert!(matches!(tokio::time::timeout(short, turn(&limits, LOGOUT)).await, Ok(Ok(None))));
+        // Discord asks for a pause meanwhile: the next one minds that too.
+        let next = async { (turn(&limits, "GET/b").await.map(drop), Instant::now()) };
+        let pause = async {
+            tokio::time::sleep(short).await;
+            limits.limited("GET/b", 0.2, false);
+            out.pop();
+            Instant::now()
+        };
+        let ((went, at), paused) = tokio::join!(next, pause);
+        assert!(went.is_ok() && at - paused >= Duration::from_millis(200));
     }
 
     /// Nothing goes out while its route is held, not an account change either.

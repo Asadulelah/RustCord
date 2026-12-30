@@ -3398,7 +3398,7 @@ impl RustCord {
             let name_y = if sub.is_some() { inner.center().y - 7.0 } else { inner.center().y };
             let name_pos = pos2(inner.left() + 52.0, name_y);
             // (What stands after the name keeps its room, as on Discord.)
-            let after = match (recipient.filter(|u| u.system).and_then(|u| super::bot_badge_width(&painter, u)), &tag) {
+            let after = match (recipient.and_then(|u| super::bot_badge_width(&painter, u)), &tag) {
                 (Some(badge), _) => 6.0 + badge,
                 (None, Some((tag, badge))) => 6.0 + super::tag_chip_width(&painter, tag, badge.is_some()),
                 (None, None) => 0.0,
@@ -3437,9 +3437,9 @@ impl RustCord {
                 ui.painter().text(pos2(inner.right() - 16.0, inner.center().y), Align2::CENTER_CENTER, icon::PIN, icon_font(14.0), c);
             }
             let (mut x, mut right_edge) = (name_rect.right() + 6.0, name_rect.right());
-            // (Discord's DM rows carry no APP tag for bots; only Discord's own
-            // system account keeps its OFFICIAL tag.)
-            if let Some(right) = recipient.filter(|u| u.system).and_then(|u| super::paint_bot_badge(&painter, x, name_y, u, t)) {
+            // (Discord's DM rows carry the OFFICIAL tag, but no APP tag. Here
+            // they do: a bot shouldn't pass for a person.)
+            if let Some(right) = recipient.and_then(|u| super::paint_bot_badge(&painter, x, name_y, u, t)) {
                 (x, right_edge) = (right + 4.0, right);
             }
             if let Some((tag, badge)) = &tag {
@@ -3569,7 +3569,8 @@ impl RustCord {
         let (friend, blocked, ignored) = (rel.is_some_and(|r| r.kind == 1), rel.is_some_and(|r| r.kind == 2), rel.is_some_and(|r| r.user_ignored));
         let bot = person.as_ref().is_some_and(|u| u.bot);
         // Discord's mute item: "Mute @name" (a group: "Mute Conversation") with
-        // its lengths, or "Unmute …" with when the mute ends.
+        // its lengths (clicked itself: the last one, until you turn it back
+        // on), or "Unmute …" with when the mute ends.
         let muted = self.store.channel_muted(id);
         let mute_row = {
             let at_name = format!("@{}", self.store.label(chan));
@@ -3584,7 +3585,7 @@ impl RustCord {
                 Row::Item { glyph: None, label, sub, act: DM_UNMUTE, danger: false, enabled: true }
             } else {
                 let times = MUTE_TIMES.iter().enumerate().map(|(i, (_, l))| item(None, crate::i18n::tr(l), DM_MUTE_FOR + i as u16)).collect();
-                Row::Sub { glyph: None, label, sub: None, rows: times }
+                Row::SubAct { label, act: DM_MUTE_FOR + MUTE_TIMES.len() as u16 - 1, rows: times }
             }
         };
         // Discord's DM menu (2026-11-22): "Mark As Read" alone, then Pin, the

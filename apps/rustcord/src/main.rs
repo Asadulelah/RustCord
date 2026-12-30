@@ -16,6 +16,7 @@ mod keybinds;
 mod music_rich_presence;
 mod quest_video;
 mod quiet;
+mod ram_board;
 mod registry;
 mod release_notes;
 mod rgb;

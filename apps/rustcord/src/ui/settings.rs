@@ -16,6 +16,7 @@ use crate::app::{RustCord, SettingsTab};
 use crate::dates::Clock;
 use crate::hibernate::GameMode;
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
+use crate::voice_call::InputProfile;
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, CollapsingHeader, Color32, FontId, Frame, Grid, Key, Layout, Margin, Order, Rect, RichText,
     Sense, Slider, Stroke, TextEdit, Ui,
@@ -710,6 +711,7 @@ const NAV: &[(&str, &[Page])] = &[
             page(SettingsTab::Plugins, "Rencord Plugins", icon::PLUGIN, &[]),
             page(SettingsTab::Themes, "Themes", "appearance", &[]),
             page(SettingsTab::ProcessViewer, "Process Viewer", "developer", &[]),
+            page(SettingsTab::RamBoard, "RAM Leaderboard", "trophy", &[]),
             // (Listed only where they can be sent from.)
             page(SettingsTab::TeamMessages, "Team Messages", icon::ANNOUNCEMENT, &[]),
             page(SettingsTab::Experimental, "Experimental", "experimental", &[]),
@@ -1320,6 +1322,7 @@ impl RustCord {
                             SettingsTab::Connections => self.connections_tab(ui, &t),
                             SettingsTab::Developer => self.developer_tab(ui, &t),
                             SettingsTab::ProcessViewer => self.process_viewer_tab(ui, &t),
+                            SettingsTab::RamBoard => self.ram_board_tab(ui, &t),
                             SettingsTab::TeamMessages => self.team_messages_tab(ui, &t),
                             SettingsTab::Experimental => self.experimental_tab(ui, &t),
                             SettingsTab::Plugins => self.plugins_tab(ui, &t),
@@ -2219,7 +2222,7 @@ impl RustCord {
         if r.drag_stopped() || (r.changed() && !r.dragged()) {
             self.save_prefs();
             if self.prefs.sounds_allowed() {
-                self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
+                self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message));
             }
         }
         note(ui, t, "How loud message sounds, incoming rings and call sounds are. Voices in calls keep their own volume.");
@@ -2239,7 +2242,7 @@ impl RustCord {
         if changed {
             self.save_prefs();
             if self.prefs.sound_message && self.prefs.sounds_allowed() {
-                self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
+                self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message));
             }
         }
         self.message_sounds_ui(ui, t);
@@ -4632,12 +4635,25 @@ impl RustCord {
         if save {
             self.voice_ui.changed();
         }
+        ui.add_space(18.0);
+        field_label(ui, t, "Default User Volume");
+        let w = ui.available_width().min(420.0);
+        let r = volume_slider(ui, t, &mut self.voice_ui.prefs.default_user_volume, 200.0, w);
+        if r.changed() {
+            self.send_default_volume();
+        }
+        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+            self.voice_ui.changed();
+        }
+        note(ui, t, "How loud people in calls are until you change their own User Volume.");
 
         // Mic test: your voice as others get it (processing and send gate
         // applied), played back on the speaker above.
         ui.add_space(22.0);
         let testing = self.voice_ui.mic_testing();
         let auto = self.voice_ui.prefs.auto_sensitivity_on();
+        // The microphone's level right now: the mic test's, or the call's.
+        let mut live = if self.voice.as_ref().is_some_and(|v| v.connected) && !self.self_mute && !self.self_deaf { voice::call_input_level_db() } else { -100.0 };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             let b = primary_button(ui, t, if testing { "Stop Testing" } else { "Mic Test" });
@@ -4647,6 +4663,7 @@ impl RustCord {
             let meter = self.voice_ui.test_meter(ui.input(|i| i.stable_dt));
             mic_meter(ui, if testing { meter } else { -100.0 }, self.voice_ui.prefs.meter_mark(), ui.available_width());
             if testing {
+                live = meter;
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
             }
         });
@@ -4658,8 +4675,12 @@ impl RustCord {
             None => ui.label(RichText::new(crate::i18n::tr("Say something: RustCord plays your voice back the way others hear it. The bright part of the meter is what gets sent.")).size(13.0).color(t.text_muted)),
         };
 
-        ui.add_space(18.0);
-        field_label(ui, t, "Input Sensitivity");
+        // (Studio, and Custom's Always Open, are an open microphone: no sensitivity to set.)
+        let open_mic = self.voice_ui.prefs.open_mic();
+        if !open_mic {
+            ui.add_space(18.0);
+            field_label(ui, t, "Input Sensitivity");
+        }
         // Discord's switch. It uses noise suppression's speech detection, so it is
         // offered while noise suppression is on (and costs nothing extra).
         if self.voice_ui.prefs.voice_isolation {
@@ -4669,13 +4690,18 @@ impl RustCord {
             }
         }
         // The slider is for setting it yourself, as in Discord.
-        if !auto {
-            let (track, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 24.0), Sense::hover());
-            let mut v = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0) + 70.0;
-            let (changed, done) =
-                super::voice_menu::paint_slider_fmt(ui, t, egui::Id::new("settings_in_sens"), track, &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
+        if self.voice_ui.prefs.manual_sensitivity() {
+            // The level in numbers sits beside it, while there is one.
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width().min(490.0), 24.0), Sense::hover());
+            let track = row.with_max_x(row.right() - 70.0);
+            let mut db = self.voice_ui.prefs.input_sensitivity;
+            let (changed, done) = super::voice_menu::paint_sensitivity(ui, egui::Id::new("settings_in_sens"), track, &mut db, live);
+            if live > super::voice_menu::QUIETEST_DB {
+                ui.painter().text(row.right_center(), Align2::RIGHT_CENTER, format!("{live:.0} dB"), egui::FontId::proportional(14.0), t.text_normal);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            }
             if changed || done {
-                self.voice_ui.prefs.set_input_sensitivity(v - 70.0);
+                self.voice_ui.prefs.set_input_sensitivity(db);
                 if done {
                     self.voice_ui.changed();
                 } else {
@@ -4696,22 +4722,25 @@ impl RustCord {
         ui.add_space(16.0);
         subheading(ui, t, "Input Profile");
         let iso = self.voice_ui.prefs.voice_isolation;
-        let custom = self.voice_ui.prefs.custom_profile;
-        for (on, title, desc) in [
-            (true, "Voice Isolation", "Just your voice: background noise like fans, keys and traffic is cut out"),
-            (false, "Studio", "Pure audio: open mic with no processing"),
+        let profile = self.voice_ui.prefs.input_profile();
+        if profile.is_none() {
+            note(ui, t, "Noise Suppression was turned off, so no profile is chosen. Your microphone is still sent only above the Input Sensitivity level.");
+        }
+        for (pick, title, desc) in [
+            (InputProfile::VoiceIsolation, "Voice Isolation", "Just your voice: background noise like fans, keys and traffic is cut out"),
+            (InputProfile::Studio, "Studio", "Pure audio: open mic with no processing"),
+            (InputProfile::Custom, "Custom", "Advanced mode: set the processing switches below yourself."),
         ] {
-            if radio_row(ui, t, title, desc, !custom && iso == on) && (custom || iso != on) {
-                self.voice_ui.prefs.custom_profile = false;
-                self.voice_ui.set_voice_isolation(on);
+            if radio_row(ui, t, title, desc, profile == Some(pick)) && profile != Some(pick) {
+                self.voice_ui.prefs.set_input_profile(pick);
                 self.voice_ui.changed();
             }
         }
-        if radio_row(ui, t, "Custom", "Advanced mode: set the processing switches below yourself.", custom) && !custom {
-            self.voice_ui.prefs.custom_profile = true;
+        if profile == Some(InputProfile::Custom) {
+        if let Some(v) = toggle_row(ui, t, "Always Open", "Sends everything your microphone picks up, whatever the Input Sensitivity.", self.voice_ui.prefs.always_open) {
+            self.voice_ui.prefs.always_open = v;
             self.voice_ui.changed();
         }
-        if custom {
         if let Some(v) = toggle_row(ui, t, "Noise Suppression", "Reduces background noise from your microphone.", iso) {
             self.voice_ui.set_voice_isolation(v);
         }
@@ -4726,7 +4755,7 @@ impl RustCord {
         }
         subheading(ui, t, "Input Mode");
         let ptt = self.voice_ui.prefs.push_to_talk;
-        let activity = if auto { "RustCord sends while it hears you speak." } else { "RustCord sends while you speak, above the Input Sensitivity level." };
+        let activity = if open_mic { "Your microphone stays open: everything it picks up is sent." } else if auto { "RustCord sends while it hears you speak." } else { "RustCord sends while you speak, above the Input Sensitivity level." };
         for (on, title, desc) in [
             (false, "Voice Activity", activity),
             (true, "Push to Talk", "Your microphone is sent only while you hold the shortcut, in any app."),
@@ -4772,6 +4801,27 @@ impl RustCord {
             }
         }
         if self.voice_ui.prefs.sounds {
+            use crate::audio::Cue;
+            let w = ui.available_width().min(420.0);
+            for (label, cue) in [("Join and Leave Volume", Cue::UserJoin), ("Mute and Deafen Volume", Cue::Mute), ("Ring Volume", Cue::Ringing)] {
+                field_label(ui, t, label);
+                let prefs = &mut self.voice_ui.prefs;
+                let value = match cue {
+                    Cue::Mute => &mut prefs.mute_sounds_volume,
+                    Cue::Ringing => &mut prefs.ring_sounds_volume,
+                    _ => &mut prefs.join_sounds_volume,
+                };
+                let r = volume_slider(ui, t, value, 100.0, w);
+                if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                    self.voice_ui.changed();
+                    // (A ring loops until it's answered: no preview.)
+                    if cue != Cue::Ringing {
+                        self.voice_cue(cue);
+                    }
+                }
+                ui.add_space(8.0);
+            }
+            note(ui, t, "On top of Notification Volume. Streams starting and stopping count as Join and Leave, Push to Talk as Mute and Deafen.");
             let mut seen: Vec<&str> = Vec::new();
             let mut flip: Option<(&'static str, bool)> = None;
             for cue in crate::audio::Cue::ALL {
@@ -4790,7 +4840,7 @@ impl RustCord {
                         }
                         let play = ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Preview")).size(13.0).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                         if play.clicked() && self.prefs.sounds_allowed() && !matches!(cue, crate::audio::Cue::Calling | crate::audio::Cue::Ringing) {
-                            self.audio.cue(cue, self.cue_volume());
+                            self.audio.cue(cue, self.cue_volume(cue));
                         }
                     });
                 });
@@ -4847,6 +4897,7 @@ impl RustCord {
         if button_row(ui, t, "Reset all Voice & Video settings", "Return to the default set of Voice & Video settings: devices, volumes, input sensitivity, input profile, input mode and sounds.", if sure { "Click again to confirm" } else { "Reset Voice Settings" }, ButtonKind::Critical) {
             if sure {
                 self.voice_ui.prefs.reset();
+                self.send_default_volume();
                 self.voice_ui.changed();
                 self.prefs.muted_cues.clear();
                 self.save_prefs();

@@ -1,17 +1,19 @@
-//! A whole screen through DXGI Desktop Duplication, for Windows 10.
+//! A whole screen through DXGI Desktop Duplication, for Windows 10, and for Windows 11 where
+//! Windows Graphics Capture has stopped answering.
 //!
 //! On Windows 10, Windows Graphics Capture draws a yellow border around a shared screen, and
 //! nothing turns it off: `IsBorderRequired` arrived with Windows 11 (issue #208). Desktop
 //! Duplication, which OBS's display capture also uses, draws no border. Where it can't be used
 //! (a screen turned to portrait, a refusal), Windows Graphics Capture shares the screen as
-//! before. Windows 11 keeps Windows Graphics Capture, which hides its border there.
+//! before. Windows 11 keeps Windows Graphics Capture, which hides its border there, for as long
+//! as it answers.
 #![allow(unsafe_code)]
 
 use super::Flags;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
-    mpsc::sync_channel,
+    mpsc::{RecvTimeoutError, sync_channel},
 };
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -40,6 +42,8 @@ use windows::core::Interface;
 
 /// How long one wait for a new picture lasts, so that a stop is noticed soon.
 const WAIT_MS: u32 = 100;
+/// How long opening a screen may take; it takes well under a second.
+const OPEN_WAIT: Duration = Duration::from_secs(4);
 /// The pause before opening the screen again after Windows took it away.
 const REOPEN_DELAY: Duration = Duration::from_millis(250);
 
@@ -51,9 +55,6 @@ enum Error {
     /// For good: the screen is gone or turned, or Windows refuses.
     Failed(&'static str),
 }
-
-/// Why a screen couldn't be duplicated, with the flags for Windows Graphics Capture.
-pub(super) type Refused = (&'static str, Flags);
 
 /// A screen being duplicated on a thread of its own; dropping it ends the thread.
 pub(super) struct Duplication {
@@ -70,51 +71,42 @@ impl Drop for Duplication {
     }
 }
 
-/// Duplicate `monitor` into `flags`' frames. When it can't be, the flags come back with the
-/// reason, for Windows Graphics Capture to use instead.
-pub(super) fn start(monitor: HMONITOR, flags: Flags) -> Result<Duplication, Box<Refused>> {
+/// Duplicate `monitor` into `flags`' frames, or say why that can't be done.
+pub(super) fn start(monitor: HMONITOR, mut flags: Flags) -> Result<Duplication, &'static str> {
     let quit = Arc::new(AtomicBool::new(false));
     let (opened, outcome) = sync_channel(1);
-    let (hand_over, handed) = sync_channel::<Flags>(1);
     // (As a number: the handle only names the screen, and the thread must be sendable.)
     let screen_id = monitor.0 as usize;
     let thread_quit = quit.clone();
-    // The screen is opened on the thread that uses it (Direct3D objects stay on one thread);
-    // the flags follow once it's open, so a refusal leaves them here.
-    let spawned = std::thread::Builder::new()
+    // The screen is opened on the thread that uses it (Direct3D objects stay on one thread).
+    let thread = std::thread::Builder::new()
         .name("rustcord-screen-duplication".into())
         .spawn(move || {
             let monitor = HMONITOR(screen_id as *mut _);
-            let screen = match Screen::open(monitor) {
-                Ok(screen) => screen,
+            match Screen::open(monitor) {
+                Ok(screen) => {
+                    let _ = opened.send(Ok(()));
+                    run(screen, monitor, &mut flags, &thread_quit);
+                }
                 Err(error) => {
                     let _ = opened.send(Err(error.reason()));
-                    return;
                 }
-            };
-            let _ = opened.send(Ok(()));
-            if let Ok(mut flags) = handed.recv() {
-                run(screen, monitor, &mut flags, &thread_quit);
             }
-        });
-    let Ok(thread) = spawned else {
-        return Err(Box::new(("no thread could be started", flags)));
-    };
-    let refused = match outcome.recv() {
-        Ok(Ok(())) => match hand_over.send(flags) {
-            Ok(()) => {
-                return Ok(Duplication {
-                    quit,
-                    thread: Some(thread),
-                });
-            }
-            Err(returned) => ("the duplication thread ended", returned.0),
-        },
-        Ok(Err(reason)) => (reason, flags),
-        Err(_) => ("the duplication thread ended", flags),
-    };
-    let _ = thread.join();
-    Err(Box::new(refused))
+        })
+        .map_err(|_| "no thread could be started")?;
+    match outcome.recv_timeout(OPEN_WAIT) {
+        Ok(opened) => opened?,
+        Err(RecvTimeoutError::Disconnected) => return Err("the duplication thread ended"),
+        Err(RecvTimeoutError::Timeout) => {
+            // The thread is left behind in Windows' call, and ends once that returns.
+            quit.store(true, Ordering::Release);
+            return Err("Windows isn't responding");
+        }
+    }
+    Ok(Duplication {
+        quit,
+        thread: Some(thread),
+    })
 }
 
 impl Error {
@@ -258,6 +250,15 @@ impl Screen {
             Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
             Err(error) if error.code() == DXGI_ERROR_ACCESS_LOST => return Err(Error::Lost),
             Err(_) => return Err(Error::Failed("Windows stopped duplicating the screen")),
+        }
+        // Nothing was drawn: the pointer moved, or it is what comes first, before the screen's
+        // own first picture, which is black and on some PCs in a format of its own.
+        if info.LastPresentTime == 0 {
+            // SAFETY: acquired above.
+            return match unsafe { self.duplication.ReleaseFrame() } {
+                Ok(()) => Ok(false),
+                Err(_) => Err(Error::Lost),
+            };
         }
         let copied = if flags.due() {
             self.copy(resource).map(Some)
