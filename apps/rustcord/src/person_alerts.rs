@@ -8,6 +8,7 @@ use crate::tray::{Notification, NotificationTarget};
 use discord::model::{channel_kind, Id, Message, User};
 use rencord::plugins::{notify_user_changes as changes, stalker};
 use rencord::SettingValue;
+use serde::Deserialize;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -34,6 +35,8 @@ impl Watch {
 /// Someone picked, as an event about them finds them.
 pub(crate) struct Before {
     user: Id,
+    /// Them as the event has them, for someone RustCord doesn't know yet.
+    person: Option<User>,
     status: Option<String>,
     voice: Option<Id>,
     /// They start typing here.
@@ -63,6 +66,25 @@ fn profile_change(old: &User, new: &Value) -> Option<(User, Vec<&'static str>)> 
         changed.push("picture");
     }
     (!changed.is_empty()).then_some((user, changed))
+}
+
+/// Who the event `name` is about. A server that isn't open tells who joined
+/// and left its voice channels in one event.
+fn about(name: &str, d: &Value) -> Vec<Id> {
+    let one = match name {
+        "PRESENCE_UPDATE" | "GUILD_MEMBER_UPDATE" | "RELATIONSHIP_UPDATE" => &d["user"]["id"],
+        "MESSAGE_CREATE" => &d["author"]["id"],
+        "VOICE_STATE_UPDATE" | "TYPING_START" => &d["user_id"],
+        "PASSIVE_UPDATE_V2" => {
+            let list = |key: &str| d[key].as_array().into_iter().flatten();
+            let mut users: Vec<Id> = list("updated_voice_states").map(|v| &v["user_id"]).chain(list("removed_voice_states")).filter_map(Id::from_value).collect();
+            users.sort();
+            users.dedup();
+            return users;
+        }
+        _ => return Vec::new(),
+    };
+    Id::from_value(one).into_iter().collect()
 }
 
 fn status_name(status: &str) -> &'static str {
@@ -100,15 +122,12 @@ impl RustCord {
         self.rencord.set_setting(i, people, SettingValue::Text(ids.join(", ")));
     }
 
-    /// Before the event `name` is applied: `None` unless it is about someone picked.
-    pub(crate) fn person_before(&self, name: &str, d: &Value) -> Option<Before> {
-        let about = match name {
-            "PRESENCE_UPDATE" | "GUILD_MEMBER_UPDATE" | "RELATIONSHIP_UPDATE" => &d["user"],
-            "MESSAGE_CREATE" => &d["author"],
-            "VOICE_STATE_UPDATE" | "TYPING_START" => &Value::Null,
-            _ => return None,
-        };
-        let user = Id::from_value(if about.is_null() { &d["user_id"] } else { &about["id"] })?;
+    /// Before the event `name` is applied: the people picked it is about.
+    pub(crate) fn people_before(&self, name: &str, d: &Value) -> Vec<Before> {
+        about(name, d).into_iter().filter_map(|user| self.person_before(name, user, d)).collect()
+    }
+
+    fn person_before(&self, name: &str, user: Id, d: &Value) -> Option<Before> {
         let (notify, stalk) = (self.watches(Watch::Changes, user), self.watches(Watch::Stalk, user));
         if !(notify || stalk) || Some(user) == self.store.me_id() {
             return None;
@@ -126,8 +145,9 @@ impl RustCord {
             name == "TYPING_START" && stalk && !already && wants(stalker::ID, "trackStartedTyping")
         });
         let message = elsewhere.filter(|_| name == "MESSAGE_CREATE" && stalk && wants(stalker::ID, "trackSentMessage")).and_then(|_| self.sent_notice(d));
-        let profile = (stalk && wants(stalker::ID, "trackUserProfileChanges")).then(|| profile_change(self.store.users.get(&user)?, about)).flatten();
-        Some(Before { user, status, voice: self.seen_voice(user).filter(|_| notify), typing, message, profile })
+        let profile = (stalk && wants(stalker::ID, "trackUserProfileChanges")).then(|| profile_change(self.store.users.get(&user)?, if name == "MESSAGE_CREATE" { &d["author"] } else { &d["user"] })).flatten();
+        let person = [&d["member"]["user"], &d["author"], &d["user"]].into_iter().filter_map(|u| User::deserialize(u).ok()).find(|u| u.id == user && !u.username.is_empty());
+        Some(Before { user, person, status, voice: self.seen_voice(user).filter(|_| notify), typing, message, profile })
     }
 
     /// The notice for a message, unless it has its own notification.
@@ -155,7 +175,9 @@ impl RustCord {
             self.store.users.insert(user, now);
             notices.push((trf("{name} changed their {what}.", &[("name", &was), ("what", &what.join(", "))]), None));
         }
-        let Some(person) = self.store.users.get(&user).cloned() else { return };
+        // (Told even without a name: they were picked.)
+        let unnamed = || User { id: user, username: tr("Someone").into(), ..Default::default() };
+        let person = self.store.users.get(&user).cloned().or(before.person).unwrap_or_else(unnamed);
         let name = self.store.name_in(None, None, &person);
         let now = self.store.status_of(user);
         if before.status.is_some_and(|was| was != now) {
@@ -228,6 +250,16 @@ mod tests {
         assert_eq!(changed, ["display name", "picture"]);
         assert_eq!((now.global_name, now.avatar.as_deref()), (None, Some("a2")));
         assert_eq!(now.username, "pat");
+    }
+
+    #[test]
+    fn an_event_tells_who_it_is_about() {
+        assert_eq!(about("PRESENCE_UPDATE", &json!({ "user": { "id": "2" } })), [Id(2)]);
+        assert_eq!(about("MESSAGE_CREATE", &json!({ "author": { "id": "3" } })), [Id(3)]);
+        assert_eq!(about("VOICE_STATE_UPDATE", &json!({ "user_id": "4", "channel_id": null })), [Id(4)]);
+        let closed_server = json!({ "guild_id": "1", "updated_voice_states": [{ "user_id": "6", "channel_id": "9" }], "removed_voice_states": ["5"] });
+        assert_eq!(about("PASSIVE_UPDATE_V2", &closed_server), [Id(5), Id(6)]);
+        assert!(about("MESSAGE_DELETE", &json!({ "id": "7" })).is_empty());
     }
 
     #[test]

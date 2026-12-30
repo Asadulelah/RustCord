@@ -124,7 +124,9 @@ impl RustCord {
                     log::warn!("message log: couldn't save a picture: {e}");
                 }
             }
-            tidy(account, &logged);
+            // (Only down to the room there is: a picture another thread has just
+            // saved is of a message this one doesn't know to be in the log.)
+            tidy(account, &list(account).into_keys().collect());
         });
     }
 

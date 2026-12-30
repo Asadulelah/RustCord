@@ -2977,9 +2977,9 @@ impl RustCord {
     }
 
     fn handle_dispatch(&mut self, name: &str, d: Value) {
-        let before = self.person_before(name, &d);
+        let before = self.people_before(name, &d);
         self.apply_dispatch(name, d);
-        if let Some(before) = before {
+        for before in before {
             self.person_after(before);
         }
     }
