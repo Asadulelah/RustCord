@@ -39,7 +39,8 @@
 //! So the build number is looked up from discord.com now and then
 //! ([`fetch_client_build_number`], kept between runs by the app), and on
 //! Windows the Chrome version follows the PC's own WebView2, which updates
-//! along with Chrome. The constants below are only the floor.
+//! along with Chrome. The constants below are only the floor. What else the
+//! web client changes is noticed by `.github/web-client/look.mjs`, once a day.
 //!
 //! Language and time zone are the PC's, as a browser on it reports them
 //! ([`set_languages`], [`set_timezone`]), because Discord's own login page
