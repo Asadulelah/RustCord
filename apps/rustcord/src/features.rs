@@ -784,6 +784,8 @@ pub struct LocalPrefs {
     /// The one-time notice offering the RustCord badge (`share_rustcord`)
     /// was answered: turned on, or dismissed.
     pub badge_offered: bool,
+    /// Settings → RAM Leaderboard: who joined it on this PC, and their average.
+    pub ram_board: crate::ram_board::Saved,
     /// The Christmas 2026 greeting was closed (`ui::christmas`).
     pub christmas_2026_seen: bool,
     /// "Show what's new after an update" (Settings → About), and the version
@@ -1091,6 +1093,7 @@ impl Default for LocalPrefs {
             // Off until switched on: it contacts RustCord's own server.
             share_rustcord: false,
             badge_offered: false,
+            ram_board: Default::default(),
             christmas_2026_seen: false,
             show_whats_new: true,
             whats_new_seen: String::new(),

@@ -219,11 +219,37 @@ const MORE_ROLES: &[(u64, &str, u32)] = &[
 /// left for it in the folder `RUSTCORD_DEV_API` ("GET guilds 10 roles.json"),
 /// or that this takes an account.
 fn answer(method: &reqwest::Method, path: &str) -> Result<Value, String> {
+    // (Joining the RAM leaderboard.)
+    if path.starts_with(&format!("/oauth2/authorize?client_id={}", crate::ram_board::APPLICATION)) {
+        return Ok(json!({ "location": format!("{}?code=demo", crate::ram_board::CALLBACK) }));
+    }
     let name = format!("{method}{}.json", path.split('?').next().unwrap_or_default().replace('/', " "));
     crate::diagnostics::dev_var_os("RUSTCORD_DEV_API")
         .and_then(|folder| std::fs::read(std::path::Path::new(&folder).join(name)).ok())
         .and_then(|json| serde_json::from_slice(&json).ok())
         .ok_or_else(|| "Needs a real account (this is the demo).".into())
+}
+
+/// The RAM leaderboard's pretend answers.
+fn ram_board(ask: crate::ram_board::Ask) -> crate::ram_board::Told {
+    use crate::ram_board::{Ask, Board, List, Person, Told};
+    let list = |names: &[(u64, &str, f32)]| {
+        let top: Vec<Person> = names.iter().map(|(id, name, mb)| Person::new(Id(*id), name, *mb)).collect();
+        List { people: top.len() as u32, marks: Vec::new(), top }
+    };
+    match ask {
+        Ask::Board => {
+            let mut windows = vec![(FERRIS, "Ferris 🦀", 38.4), (CLIPPY, "Clippy", 41.0), (CORRO, "Corro the Unsafe", 44.7), (9 << 22, "borrow checker", 47.1), (10 << 22, "", 48.9), (ME, "You", 52.3)];
+            windows.push((11 << 22, "a name that goes on 🎉 and on 🎉🎉", 55.0));
+            windows.extend((0..40).map(|n| ((12 + n) << 22, ["nina", "Mika", "tokio", "serde", "rayon"][n as usize % 5], 58.0 + 3.7 * n as f32)));
+            let mac = [(CLIPPY, "Clippy", 96.0), (CORRO, "Corro", 121.5), (SUGGESTED, "gopher", 133.0), (BOT, "Crab Bot", 180.0)];
+            Told::Board(Ok(Board { lists: [list(&windows), list(&mac), list(&[(FERRIS, "Ferris 🦀", 61.2)])] }))
+        }
+        Ask::Join { me, .. } => Told::Joined(me, Ok(())),
+        Ask::Measure => Told::Measured(52.3),
+        Ask::Report { me, .. } => Told::Reported(me, Ok(true)),
+        Ask::Leave { me } => Told::Left(me, Ok(())),
+    }
 }
 
 fn roles_json(guild: u64) -> Value {
@@ -2395,6 +2421,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 };
                 em.emit(Event::Registry(crate::registry::Answer { now, every: None, users: users.into_iter().map(|id| (id, row(id))).collect() }));
             }
+            Command::RamBoard(ask) => em.emit(Event::RamBoard(ram_board(ask))),
             Command::SpotifyPlay { .. } => em.emit(Event::Error("Listen Along needs a real account (this is the demo).".into())),
             Command::SendFriendRequest { name, .. } => em.emit(Event::FriendRequest(Ok(name))),
             Command::FetchGuildProfile(guild) => {

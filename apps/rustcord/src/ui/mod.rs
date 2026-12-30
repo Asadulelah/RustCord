@@ -64,6 +64,7 @@ mod gallery;
 mod chat_export;
 mod image_zoom;
 pub mod process_viewer;
+pub mod ram_board;
 mod profile;
 pub use profile::ReplySource;
 pub use profile::ProfileMore;

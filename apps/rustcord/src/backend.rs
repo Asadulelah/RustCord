@@ -319,6 +319,8 @@ pub enum Command {
     Registry { me: Id, share: bool, invisible: bool },
     /// Ask the registry whether these users are on RustCord (profiles being drawn).
     RegistryLookup(Vec<Id>),
+    /// Settings → RAM Leaderboard: the lists, your place on them.
+    RamBoard(crate::ram_board::Ask),
     /// Op 8 by name: members whose username / nickname starts with `query`,
     /// `limit` at most.
     SearchMembers { guild: Id, query: String, limit: u16 },
@@ -511,6 +513,7 @@ pub enum Event {
     Rpc(crate::rpc::RpcEvent),
     /// Whether some users are on RustCord, as of now (the RustCord badge).
     Registry(crate::registry::Answer),
+    RamBoard(crate::ram_board::Told),
     /// Your custom status ran out: it's to be cleared from the account's
     /// settings, as Discord web does then.
     CustomStatusExpired,
@@ -2181,6 +2184,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
             Command::RegistryLookup(users) => {
                 tokio::spawn(crate::registry::ask(em.clone(), users));
+            }
+            Command::RamBoard(ask) => {
+                let em = em.clone();
+                tokio::spawn(async move { em.emit(Event::RamBoard(crate::ram_board::answer(ask).await)) });
             }
             Command::Api { tag, method, path, body } => {
                 let request = ApiRequest { tag, method, path, body, context: None };

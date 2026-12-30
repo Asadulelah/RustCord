@@ -80,6 +80,7 @@ pub enum SettingsTab {
     Connections,
     Developer,
     ProcessViewer,
+    RamBoard,
     /// (Only on the PC that can send them.)
     TeamMessages,
     Experimental,
@@ -940,6 +941,7 @@ pub struct RustCord {
     pub perf: Perf,
     /// Settings → Performance → Process Viewer: what it has sampled.
     pub process_viewer: crate::ui::process_viewer::ProcessViewer,
+    pub ram_board: crate::ui::ram_board::RamBoard,
     /// Says who joins and leaves the call (Rencord's VcNarrator).
     pub narrator: crate::narrator::Narrator,
     /// The game that was in front last, and its program's file name (Game Mode).
@@ -1438,6 +1440,7 @@ impl RustCord {
             hover_prefetch: None,
             perf: Perf { on: std::env::var("RUSTCORD_PERF").is_ok(), ..Default::default() },
             process_viewer: Default::default(),
+            ram_board: Default::default(),
             game_front: None,
             narrator: Default::default(),
             request_log: Default::default(),
@@ -2173,8 +2176,9 @@ impl RustCord {
         self.clear_onboarding();
         self.api_pending.clear();
         self.api_refreshing.clear();
-        // (What it waits for was asked of the session that ended.)
+        // (What they wait for was asked of the session that ended.)
         self.moderation = Default::default();
+        self.ram_board = Default::default();
         self.apps.clear();
         self.apps_requested.clear();
         self.member_windows.clear();
@@ -2930,6 +2934,7 @@ impl RustCord {
                     self.registry.insert(user, (row, answer.now, at));
                 }
             }
+            Event::RamBoard(told) => self.ram_board_told(told),
             Event::CachedReady(v) => {
                 // Only while nothing live has arrived yet: the real READY
                 // replaces all of this (and marks loaded messages stale).
@@ -4077,6 +4082,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
                     "settings-themes" => SettingsTab::Themes,
                     "settings-plugins" => SettingsTab::Plugins,
                     "settings-process" => SettingsTab::ProcessViewer,
+                    "settings-ram" => SettingsTab::RamBoard,
                     "settings-experimental" => SettingsTab::Experimental,
                     "settings-team" => SettingsTab::TeamMessages,
                     "settings-language" => SettingsTab::Language,
@@ -7074,6 +7080,7 @@ impl eframe::App for RustCord {
         self.check_window_frame(ctx);
         self.typing_tick(ctx);
         self.battery_tick();
+        self.ram_board_tick(ctx);
         self.sync_backdrop(ctx);
         // Games the profile cards drew but RustCord doesn't know yet.
         let wanted: Vec<Id> = self.apps_wanted.borrow_mut().drain().filter(|id| self.apps_requested.insert(*id)).collect();
