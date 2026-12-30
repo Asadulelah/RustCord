@@ -54,9 +54,6 @@ enum Error {
     Failed(&'static str),
 }
 
-/// Why a screen couldn't be duplicated, with the flags for Windows Graphics Capture.
-pub(super) type Refused = (&'static str, Flags);
-
 /// A screen being duplicated on a thread of its own; dropping it ends the thread.
 pub(super) struct Duplication {
     quit: Arc<AtomicBool>,
@@ -72,51 +69,34 @@ impl Drop for Duplication {
     }
 }
 
-/// Duplicate `monitor` into `flags`' frames. When it can't be, the flags come back with the
-/// reason, for Windows Graphics Capture to use instead.
-pub(super) fn start(monitor: HMONITOR, flags: Flags) -> Result<Duplication, Box<Refused>> {
+/// Duplicate `monitor` into `flags`' frames, or say why that can't be done.
+pub(super) fn start(monitor: HMONITOR, mut flags: Flags) -> Result<Duplication, &'static str> {
     let quit = Arc::new(AtomicBool::new(false));
     let (opened, outcome) = sync_channel(1);
-    let (hand_over, handed) = sync_channel::<Flags>(1);
     // (As a number: the handle only names the screen, and the thread must be sendable.)
     let screen_id = monitor.0 as usize;
     let thread_quit = quit.clone();
-    // The screen is opened on the thread that uses it (Direct3D objects stay on one thread);
-    // the flags follow once it's open, so a refusal leaves them here.
-    let spawned = std::thread::Builder::new()
+    // The screen is opened on the thread that uses it (Direct3D objects stay on one thread).
+    let thread = std::thread::Builder::new()
         .name("rustcord-screen-duplication".into())
         .spawn(move || {
             let monitor = HMONITOR(screen_id as *mut _);
-            let screen = match Screen::open(monitor) {
-                Ok(screen) => screen,
+            match Screen::open(monitor) {
+                Ok(screen) => {
+                    let _ = opened.send(Ok(()));
+                    run(screen, monitor, &mut flags, &thread_quit);
+                }
                 Err(error) => {
                     let _ = opened.send(Err(error.reason()));
-                    return;
                 }
-            };
-            let _ = opened.send(Ok(()));
-            if let Ok(mut flags) = handed.recv() {
-                run(screen, monitor, &mut flags, &thread_quit);
             }
-        });
-    let Ok(thread) = spawned else {
-        return Err(Box::new(("no thread could be started", flags)));
-    };
-    let refused = match outcome.recv() {
-        Ok(Ok(())) => match hand_over.send(flags) {
-            Ok(()) => {
-                return Ok(Duplication {
-                    quit,
-                    thread: Some(thread),
-                });
-            }
-            Err(returned) => ("the duplication thread ended", returned.0),
-        },
-        Ok(Err(reason)) => (reason, flags),
-        Err(_) => ("the duplication thread ended", flags),
-    };
-    let _ = thread.join();
-    Err(Box::new(refused))
+        })
+        .map_err(|_| "no thread could be started")?;
+    outcome.recv().unwrap_or(Err("the duplication thread ended"))?;
+    Ok(Duplication {
+        quit,
+        thread: Some(thread),
+    })
 }
 
 impl Error {
