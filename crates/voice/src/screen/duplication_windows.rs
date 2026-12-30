@@ -1,10 +1,12 @@
-//! A whole screen through DXGI Desktop Duplication, for Windows 10.
+//! A whole screen through DXGI Desktop Duplication, for Windows 10, and for Windows 11 where
+//! Windows Graphics Capture has stopped answering.
 //!
 //! On Windows 10, Windows Graphics Capture draws a yellow border around a shared screen, and
 //! nothing turns it off: `IsBorderRequired` arrived with Windows 11 (issue #208). Desktop
 //! Duplication, which OBS's display capture also uses, draws no border. Where it can't be used
 //! (a screen turned to portrait, a refusal), Windows Graphics Capture shares the screen as
-//! before. Windows 11 keeps Windows Graphics Capture, which hides its border there.
+//! before. Windows 11 keeps Windows Graphics Capture, which hides its border there, for as long
+//! as it answers.
 #![allow(unsafe_code)]
 
 use super::Flags;
@@ -258,6 +260,15 @@ impl Screen {
             Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
             Err(error) if error.code() == DXGI_ERROR_ACCESS_LOST => return Err(Error::Lost),
             Err(_) => return Err(Error::Failed("Windows stopped duplicating the screen")),
+        }
+        // Nothing was drawn: the pointer moved, or it is what comes first, before the screen's
+        // own first picture, which is black and on some PCs in a format of its own.
+        if info.LastPresentTime == 0 {
+            // SAFETY: acquired above.
+            return match unsafe { self.duplication.ReleaseFrame() } {
+                Ok(()) => Ok(false),
+                Err(_) => Err(Error::Lost),
+            };
         }
         let copied = if flags.due() {
             self.copy(resource).map(Some)
