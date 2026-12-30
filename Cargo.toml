@@ -64,5 +64,7 @@ epaint = { path = "crates/vendor/epaint" }
 # silent, not what was left in the buffer (see process_input in
 # crates/vendor/cpal/src/host/wasapi/stream.rs; RustAudio/cpal#1376), and that
 # still opens the default speaker and microphone after a sound device was
-# unplugged (see DeviceNews there; RustAudio/cpal#1402).
+# unplugged (see DeviceNews there; RustAudio/cpal#1402); and with RustCord's
+# changes to its PulseAudio host (marked "RustCord" in
+# crates/vendor/cpal/src/host/pulseaudio).
 cpal = { path = "crates/vendor/cpal" }
