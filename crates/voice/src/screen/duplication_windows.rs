@@ -13,7 +13,7 @@ use super::Flags;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
-    mpsc::sync_channel,
+    mpsc::{RecvTimeoutError, sync_channel},
 };
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -42,6 +42,8 @@ use windows::core::Interface;
 
 /// How long one wait for a new picture lasts, so that a stop is noticed soon.
 const WAIT_MS: u32 = 100;
+/// How long opening a screen may take; it takes well under a second.
+const OPEN_WAIT: Duration = Duration::from_secs(4);
 /// The pause before opening the screen again after Windows took it away.
 const REOPEN_DELAY: Duration = Duration::from_millis(250);
 
@@ -92,7 +94,15 @@ pub(super) fn start(monitor: HMONITOR, mut flags: Flags) -> Result<Duplication, 
             }
         })
         .map_err(|_| "no thread could be started")?;
-    outcome.recv().unwrap_or(Err("the duplication thread ended"))?;
+    match outcome.recv_timeout(OPEN_WAIT) {
+        Ok(opened) => opened?,
+        Err(RecvTimeoutError::Disconnected) => return Err("the duplication thread ended"),
+        Err(RecvTimeoutError::Timeout) => {
+            // The thread is left behind in Windows' call, and ends once that returns.
+            quit.store(true, Ordering::Release);
+            return Err("Windows isn't responding");
+        }
+    }
     Ok(Duplication {
         quit,
         thread: Some(thread),

@@ -728,6 +728,13 @@ impl Receivers {
             .iter()
             .any(|(_, _, source)| !source.assembler.frame.is_empty() || !source.window.held_back(Instant::now()).is_zero())
     }
+    /// Whether a picture is coming in with nothing missing from it so far.
+    pub fn arriving(&self) -> bool {
+        self.sources.iter().any(|(_, _, source)| {
+            let picture = &source.assembler;
+            !picture.frame.is_empty() && !picture.broken && source.window.held_back(Instant::now()).is_zero()
+        })
+    }
     /// Start over with every source, as closing and opening the stream again would. Nothing
     /// known needs this; it ends a freeze whose cause isn't known.
     pub fn start_over(&mut self) {

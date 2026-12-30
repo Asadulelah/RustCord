@@ -842,6 +842,9 @@ struct Capturing {
     /// Windows: the mouse pointer, which isn't in the pictures yet.
     #[cfg(target_os = "windows")]
     pointer: Option<capture::Pointer>,
+    /// Windows: when Windows Graphics Capture opened it, if that is what brings the pictures.
+    #[cfg(target_os = "windows")]
+    graphics: Option<std::time::Instant>,
     /// macOS: a picture that waits, newer than those in `frames`.
     #[cfg(target_os = "macos")]
     held: capture::Held,
@@ -871,7 +874,7 @@ impl Capturing {
         #[cfg(target_os = "windows")]
         let _ = pick;
         #[cfg(target_os = "windows")]
-        let (mut fullscreen, mut pointer) = (None, None);
+        let (mut fullscreen, mut pointer, mut graphics) = (None, None, None);
         #[cfg(target_os = "macos")]
         let held: capture::Held = Arc::new(std::sync::Mutex::new(capture::Waiting::new(settings.fps)));
         #[cfg(target_os = "macos")]
@@ -921,6 +924,7 @@ impl Capturing {
                 )?;
                 fullscreen = capture.take_watch();
                 pointer = capture.take_pointer();
+                graphics = capture.by_graphics_capture().then(std::time::Instant::now);
                 Box::new(capture)
             }
             #[cfg(target_os = "macos")]
@@ -951,6 +955,8 @@ impl Capturing {
             fullscreen,
             #[cfg(target_os = "windows")]
             pointer,
+            #[cfg(target_os = "windows")]
+            graphics,
             #[cfg(target_os = "macos")]
             held,
             #[cfg(target_os = "macos")]
@@ -1013,6 +1019,22 @@ impl Capturing {
             return stopped || window.closed;
         }
         stopped
+    }
+
+    /// Whether Windows opened a capture of a whole screen that brings nothing. A screen has a
+    /// picture at once, so Windows Graphics Capture isn't working: the next start goes without.
+    #[cfg(target_os = "windows")]
+    fn brings_nothing(&self, source: SourceId) -> bool {
+        let screen = matches!(source, SourceId::Display(_));
+        let nothing = screen && self.graphics.is_some_and(|opened| opened.elapsed() >= capture::ANSWER_WAIT);
+        if nothing {
+            capture::no_answer();
+        }
+        nothing
+    }
+    #[cfg(target_os = "macos")]
+    fn brings_nothing(&self, _: SourceId) -> bool {
+        false
     }
 
     /// Whether there are no pictures to expect now: a game picked from RustCord is minimized
@@ -1278,6 +1300,8 @@ fn encode_loop(
     while !stop.load(Ordering::Acquire) && !send.is_closed() {
         let mut switched = false;
         if let Ok((next, next_pick, reply)) = changes.try_recv() {
+            #[cfg(target_os = "windows")]
+            let answered = capture.graphics.is_some();
             // The old capture ends before the new one starts: Windows 10 duplicates a screen
             // for one capture at a time.
             drop(capture);
@@ -1293,11 +1317,17 @@ fn encode_loop(
                     started
                 }
                 // What was shared before carries on; if even that fails, the share ends.
-                Err(_) => Capturing::start(settings, pick.as_ref(), shared, audio.clone())?,
+                Err(_) => {
+                    #[cfg(target_os = "windows")]
+                    if answered {
+                        capture::ask_again();
+                    }
+                    Capturing::start(settings, pick.as_ref(), shared, audio.clone())?
+                }
             };
             switched = true;
             resume = Resume::new(settings);
-        } else if capture.ended() {
+        } else if capture.ended() || (first_frame_deadline.is_some() && capture.brings_nothing(settings.source)) {
             if matches!(settings.source, SourceId::Camera(_)) {
                 return Err("The camera stopped; it may have been unplugged");
             }

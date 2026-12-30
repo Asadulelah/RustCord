@@ -15,6 +15,9 @@ use std::sync::{
 };
 use tokio::sync::mpsc::Sender;
 
+#[cfg(target_os = "windows")]
+pub(super) use native::process_parents;
+
 /// The sound of one share. A screen's is everything this computer plays except RustCord's
 /// own process tree, so the call is never echoed into the stream. A window's is its own
 /// application's, as in Discord: anything else that plays your microphone back (a virtual
@@ -1175,7 +1178,7 @@ mod native {
 
     /// A snapshot of every process's parent id. A snapshot that cannot be taken or read in full
     /// is an error, because a missing link could let RustCord's own audio through.
-    fn process_parents() -> Result<HashMap<u32, u32>> {
+    pub(in crate::screen::capture) fn process_parents() -> Result<HashMap<u32, u32>> {
         let mut parents = HashMap::new();
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)? };
         // The owned handle closes the snapshot on every path.

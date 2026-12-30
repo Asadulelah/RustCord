@@ -141,9 +141,9 @@ pub(crate) struct VideoSender {
     limits: Limits,
     rtx: u32,
     rtx_sequence: u16,
-    /// The picture being sent, and how much of it is left.
+    /// The picture being sent, and the bits per second it takes to be out within `LONGEST`.
     picture: VecDeque<Packet>,
-    left: usize,
+    hurry: f64,
     keyframe: bool,
     history: History,
     bandwidth: Bandwidth,
@@ -171,7 +171,7 @@ impl VideoSender {
             rtx: 0,
             rtx_sequence: u16::from_be_bytes(random),
             picture: VecDeque::new(),
-            left: 0,
+            hurry: 0.0,
             keyframe: false,
             history: History::default(),
             bandwidth: Bandwidth::new(limits.minimum, (f64::from(limits.start) / PAYLOAD_SHARE) as u32, wire(limits.maximum), now),
@@ -210,7 +210,7 @@ impl VideoSender {
     /// Nothing encrypted before may leave any more.
     pub fn clear(&mut self) {
         self.picture.clear();
-        self.left = 0;
+        self.hurry = 0.0;
         self.keyframe = false;
         self.history.clear();
         self.bandwidth.stop_probe();
@@ -233,7 +233,7 @@ impl VideoSender {
         self.credit = self.credit.min(BURST);
         self.progress = now;
         self.keyframe = keyframe;
-        self.left = picture.iter().map(size).sum();
+        self.hurry = picture.iter().map(size).sum::<usize>() as f64 * 8.0 / LONGEST;
         self.picture = picture.into();
         self.bandwidth.picture(now);
         if self.bandwidth.probing().is_some() {
@@ -244,8 +244,7 @@ impl VideoSender {
     /// Bytes per second that may leave.
     fn pace(&self) -> f64 {
         self.bandwidth.probing().unwrap_or_else(|| {
-            (self.bandwidth.estimate().max(f64::from(self.limits.minimum)) * PACING_FACTOR)
-                .max(self.left as f64 * 8.0 / LONGEST)
+            (self.bandwidth.estimate().max(f64::from(self.limits.minimum)) * PACING_FACTOR).max(self.hurry)
         }) / 8.0
     }
     fn refill(&mut self, now: Instant) {
@@ -289,12 +288,14 @@ impl VideoSender {
             self.repaired += bytes;
             (index, true)
         } else if let Some(packet) = self.picture.pop_front() {
-            self.left -= size(&packet);
             self.progress = now;
-            if self.keyframe && self.picture.is_empty() {
-                // Requests from before it arrived are answered by it.
-                let answered = now + self.bandwidth.round_trip() + Duration::from_millis(100);
-                self.next_keyframe = self.next_keyframe.max(answered);
+            if self.picture.is_empty() {
+                self.hurry = 0.0;
+                if self.keyframe {
+                    // Requests from before it arrived are answered by it.
+                    let answered = now + self.bandwidth.round_trip() + Duration::from_millis(100);
+                    self.next_keyframe = self.next_keyframe.max(answered);
+                }
             }
             self.history.keep(packet, now);
             (self.history.packets.len() - 1, false)
@@ -451,8 +452,9 @@ mod tests {
     struct Share {
         sender: VideoSender,
         link: Link,
-        /// Whether the server reports when each packet arrived.
+        /// Whether the server reports when each packet arrived, and how many got lost.
         reports: bool,
+        losses: bool,
         /// Whether the shared picture changes much; a still one takes hardly any bits.
         motion: bool,
         fps: u32,
@@ -520,6 +522,7 @@ mod tests {
                 sender,
                 link,
                 reports: true,
+                losses: true,
                 motion: true,
                 fps: 60,
                 step: Duration::from_millis(1),
@@ -692,7 +695,8 @@ mod tests {
                 self.next_receiver_report = now + Duration::from_secs(1);
                 let (lost, received) = std::mem::take(&mut self.counted);
                 let loss = (256 * lost).checked_div(lost + received).unwrap_or(0).min(255) as u8;
-                let report = Feedback { loss: Some(loss), bitrate: Some(10_000_000), ..Feedback::default() };
+                let loss = self.losses.then_some(loss);
+                let report = Feedback { loss, bitrate: Some(10_000_000), ..Feedback::default() };
                 self.feedback.push((back, report));
             }
         }
@@ -830,6 +834,44 @@ mod tests {
         share.run(60.0);
         let after = share.run(20.0);
         assert!(after.target() > 5_000_000.0, "{after:?}");
+    }
+
+    #[test]
+    fn the_server_s_limit_alone_is_enough_to_go_by() {
+        let mut share = Share::new(FAST, SHARE);
+        (share.reports, share.losses) = (false, false);
+        share.run(20.0);
+        let after = share.run(10.0);
+        assert!(after.target() > 8_000_000.0, "{after:?}");
+    }
+
+    /// However little the connection seems to carry, and however large the picture is.
+    #[test]
+    fn a_large_picture_is_out_within_two_seconds() {
+        let start = Instant::now();
+        let mut sender = VideoSender::new(Limits { start: 250_000, ..SHARE }, start).unwrap();
+        let packets = (0..1500_u16).map(|number| {
+            let mut header = [0; 12];
+            header[2..4].copy_from_slice(&number.to_be_bytes());
+            Packet { header, payload: vec![0; 1150] }
+        });
+        sender.queue(packets.collect(), true, start);
+        let mut now = start;
+        let mut half = None;
+        for sent in 1..=1500 {
+            while sender.next(now).is_none() {
+                now = sender.due().unwrap().max(now + Duration::from_micros(1));
+            }
+            if sent == 750 {
+                half = Some(now - start);
+            }
+        }
+        assert!(sender.is_empty() && now - start <= Duration::from_millis(2050), "{:?}", now - start);
+        // At one steady pace, not ever slower.
+        let half = half.unwrap().as_secs_f64() / (now - start).as_secs_f64();
+        assert!((0.45..0.55).contains(&half), "{half}");
+        // What follows goes at the connection's own pace again.
+        assert_eq!(sender.pace() * 8.0, sender.bandwidth.estimate() * PACING_FACTOR);
     }
 
     #[test]

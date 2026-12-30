@@ -405,9 +405,13 @@ impl Bandwidth {
         self.limit.map_or(self.maximum, |(limit, _)| limit.clamp(self.minimum, self.maximum))
     }
 
-    /// The media server's own limit.
+    /// The media server's own limit. As long as that is all it says, it is all there is to go by.
     pub fn limited(&mut self, limit: u32, now: Instant) {
         self.limit = Some((f64::from(limit), now));
+        let silent = |last: Option<Instant>| last.is_none_or(|at| now - at >= FRESH);
+        if silent(self.reported) && silent(self.summed_up) {
+            self.grow_blindly(now);
+        }
     }
 
     /// The share of packets lost, from an ordinary reception report: only used while the

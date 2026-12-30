@@ -67,8 +67,9 @@ impl Shrink {
     }
     /// The encoder failed: true if that may be due to the size, which stays full from now on.
     pub fn give_up(&mut self) -> bool {
-        self.fixed = true;
-        std::mem::take(&mut self.size) != 0
+        let scaled = std::mem::take(&mut self.size) != 0;
+        self.fixed |= scaled;
+        scaled
     }
     /// A picture that shows something new took this much.
     pub fn encoded(&mut self, bytes: usize) {
@@ -91,6 +92,10 @@ impl Shrink {
             return false;
         }
         let needed = |size: usize| settings.shrunk(size).needed();
+        // (A video never gets more than its most. Where that is too little to keep the size, it
+        // isn't tried again and again.)
+        let most = f64::from(settings.bit_rate()) * 0.95;
+        let plenty = |size: usize| (needed(size) * 1.2).min(most.max(needed(size) * 0.9));
         let size = if used > 0.8 && target < needed(self.size) * 0.8 {
             self.roomy = 0;
             self.squeezed += 1;
@@ -107,7 +112,7 @@ impl Shrink {
                 self.patience = (self.patience * 2).min(30);
             }
             size
-        } else if self.size > 0 && (used < 0.35 || target > needed(self.size - 1) * 1.2) {
+        } else if self.size > 0 && (used < 0.35 || target > plenty(self.size - 1)) {
             self.squeezed = 0;
             self.roomy += 1;
             if self.roomy < self.patience {
@@ -117,7 +122,7 @@ impl Shrink {
             let still = used < 0.05;
             self.grown = Some(now);
             (0..self.size)
-                .find(|&size| target > needed(size) * if still { 0.15 } else { 1.2 })
+                .find(|&size| target > if still { needed(size) * 0.15 } else { plenty(size) })
                 .unwrap_or(self.size - 1)
         } else {
             (self.squeezed, self.roomy) = (0, 0);
@@ -235,6 +240,19 @@ mod tests {
     }
 
     #[test]
+    fn a_4k_share_gets_its_size_back() {
+        let mut now = Instant::now();
+        let uhd = settings((3840, 2160), 30);
+        let mut shrink = Shrink::new(now);
+        assert_eq!(run(&mut shrink, uhd, 3_000_000, 1.0, &mut now, 10).len(), 1);
+        assert_eq!(run(&mut shrink, uhd, 9_000_000, 1.0, &mut now, 10), [(2, 2160)]);
+        // At 60 fps even the most it can get is too little: one size less, and it stays.
+        let uhd = settings((3840, 2160), 60);
+        let mut shrink = Shrink::new(now);
+        assert_eq!(run(&mut shrink, uhd, 9_000_000, 1.0, &mut now, 120), [(1, 1620)]);
+    }
+
+    #[test]
     fn small_windows_and_encoders_that_cannot_scale_keep_their_size() {
         let mut now = Instant::now();
         let mut shrink = Shrink::new(now);
@@ -242,6 +260,8 @@ mod tests {
         assert!(run(&mut shrink, window, 100_000, 1.0, &mut now, 10) == [(1, 226)]);
         let hd = settings((1920, 1080), 30);
         let mut shrink = Shrink::new(now);
+        // One that fails at the full size says nothing about smaller ones.
+        assert!(!shrink.give_up());
         assert!(!run(&mut shrink, hd, 300_000, 1.0, &mut now, 5).is_empty());
         assert!(shrink.give_up() && !shrink.give_up());
         assert_eq!(shrink.apply(hd).height, 1080);

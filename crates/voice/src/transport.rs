@@ -847,6 +847,8 @@ pub(crate) async fn run(
     let mut video: Option<crate::screen::Video> = None;
     let mut camera_closed = false;
     let (mut video_ssrc, mut rtx_ssrc) = (0u32, 0u32);
+    // How large the others show the camera, in pixels, if the server said.
+    let mut wanted_pixels = None;
     let mut video_announced = false;
     let mut awaiting_keyframe = true;
     // (Replaced by one for the camera's quality once there is a camera.)
@@ -1211,7 +1213,7 @@ pub(crate) async fn run(
                     withdraw = true;
                     video = next;
                     if let Some(source) = &video {
-                        outgoing = crate::video_send::VideoSender::new(source.settings.limits(), now)?;
+                        outgoing = crate::video_send::VideoSender::new(source.settings.limits_for(wanted_pixels), now)?;
                         outgoing.repair_with(rtx_ssrc);
                         source.bitrate.store(outgoing.target(), Atomic::Release);
                     }
@@ -1716,8 +1718,15 @@ pub(crate) async fn run(
                                     }
                                 }
                             }
-                            // Media sink wants, codecs, backend version, client flags/platform and any
-                            // future informational opcode: nothing for an audio-only client to do.
+                            // What the others want of the camera: a small picture needs less.
+                            15 => {
+                                if video_ssrc != 0 && crate::stream::viewers_want(data, video_ssrc, &mut wanted_pixels) && let Some(source) = &video {
+                                    outgoing.set_limits(source.settings.limits_for(wanted_pixels), Instant::now());
+                                    source.bitrate.store(outgoing.target(), Atomic::Release);
+                                }
+                            }
+                            // Codecs, backend version, client flags/platform and any future
+                            // informational opcode: nothing for this client to do.
                             _ => {}
                         }
                     }

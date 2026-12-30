@@ -86,6 +86,8 @@ const VIDEO_QUIET: Duration = Duration::from_secs(3);
 /// Packets without a picture for this long: receiving starts over, as if the stream had been
 /// closed and opened again.
 const VIDEO_STUCK: Duration = Duration::from_secs(4);
+/// Not while one large picture is still coming in, unless it takes this long.
+const VIDEO_LARGE: Duration = Duration::from_secs(10);
 /// Discord stops forwarding video when a viewer's sink wants lapse, so refresh them while
 /// watching, and sooner while video is stalled.
 const SINK_WANTS_INTERVAL: Duration = Duration::from_secs(5);
@@ -277,6 +279,20 @@ fn stream_sink_wants(receivers: &Receivers, pixels: Option<u32>) -> Value {
         }
     }
     json!({"op":15,"d":wants})
+}
+
+/// How large the viewers show the video `ssrc` at most, in pixels, as the media server passes
+/// it on (op 15). Whether that is another size than `known`, which it is kept in.
+pub(crate) fn viewers_want(data: &Value, ssrc: u32, known: &mut Option<f64>) -> bool {
+    let pixels = data["pixelCounts"][ssrc.to_string()].as_f64().filter(|pixels| *pixels >= 1.0);
+    let changed = match (pixels, *known) {
+        (Some(new), Some(old)) => (new / old - 1.0_f64).abs() >= 0.05,
+        (new, old) => new != old,
+    };
+    if changed {
+        *known = pixels;
+    }
+    changed
 }
 
 /// How large a watched stream is shown. The sender hears of it half a second after it last
@@ -473,6 +489,7 @@ impl VideoWatch {
             self.answers += pictures.wrapping_sub(self.pictures);
             if self.answers > 2 {
                 self.fruitless = 0;
+                self.next_ask = now;
             }
             self.pictures = pictures;
             self.last_picture_at = now;
@@ -485,11 +502,14 @@ impl VideoWatch {
         if self.packets >= 5 && now.saturating_duration_since(self.last_packet_at) < VIDEO_STALL {
             // (After a still picture, the packets of the next one are only just coming.)
             let quiet = now.saturating_duration_since(self.first_packet_at);
+            // A sharp picture takes its time over a slow connection. As long as all of it comes,
+            // asking for another or starting over would only throw it away.
+            let coming = quiet < VIDEO_LARGE && receivers.arriving();
             // (One request a second at most, see `take_keyframe_requests`.)
-            if quiet >= VIDEO_STALL {
+            if quiet >= VIDEO_STALL && !coming {
                 receivers.request_refresh_all();
             }
-            if now >= self.next_restart {
+            if now >= self.next_restart && !coming {
                 self.restarts += 1;
                 self.next_restart = now + VIDEO_STUCK;
                 log::warn!("Go Live: {} packets and no picture for {} s, starting over", self.packets, quiet.as_secs());
@@ -1282,17 +1302,9 @@ pub(crate) async fn run_stream(
                             }
                             // What the viewers want of the stream: a small picture needs less.
                             15 => {
-                                if let Some(video) = &video && video_ssrc != 0 {
-                                    let pixels = data["pixelCounts"][video_ssrc.to_string()].as_f64().filter(|pixels| *pixels >= 1.0);
-                                    let changed = match (pixels, wanted_pixels) {
-                                        (Some(new), Some(old)) => (new / old - 1.0_f64).abs() >= 0.05,
-                                        (new, old) => new != old,
-                                    };
-                                    if changed {
-                                        wanted_pixels = pixels;
-                                        outgoing.set_limits(video.settings.limits_for(pixels), Instant::now());
-                                        video.bitrate.store(outgoing.target(), Ordering::Release);
-                                    }
+                                if let Some(video) = &video && video_ssrc != 0 && viewers_want(data, video_ssrc, &mut wanted_pixels) {
+                                    outgoing.set_limits(video.settings.limits_for(wanted_pixels), Instant::now());
+                                    video.bitrate.store(outgoing.target(), Ordering::Release);
                                 }
                             }
                             13 => {

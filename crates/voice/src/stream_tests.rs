@@ -134,6 +134,20 @@ fn stream_wants_follow_primary_sources_only() {
 }
 
 #[test]
+fn a_video_follows_the_size_its_viewers_show_it_at() {
+    let mut known = None;
+    let mut wants = |data: Value| (viewers_want(&data, 51, &mut known), known);
+    // Nothing is said about the size, or about another video's.
+    assert_eq!(wants(json!({"any":100})), (false, None));
+    assert_eq!(wants(json!({"any":100,"51":100,"pixelCounts":{"53":4}})), (false, None));
+    assert_eq!(wants(json!({"any":100,"pixelCounts":{"51":57_600}})), (true, Some(57_600.0)));
+    // (A window that is being resized doesn't change the quality all the time.)
+    assert_eq!(wants(json!({"any":100,"pixelCounts":{"51":58_000}})), (false, Some(57_600.0)));
+    assert_eq!(wants(json!({"any":100,"pixelCounts":{"51":921_600}})), (true, Some(921_600.0)));
+    assert_eq!(wants(json!({"any":100,"pixelCounts":{"51":0}})), (true, None));
+}
+
+#[test]
 fn the_shown_size_is_told_once_it_settled() {
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
@@ -194,6 +208,10 @@ fn a_frozen_stream_comes_back_and_a_still_one_is_left_alone() {
     assert!(!stalled && asked.len() <= 6 && asked[0] >= 2, "{asked:?}");
     // One keyframe answers each request: that is how it is with a still picture.
     assert_eq!(run(&mut receivers, 5, 30, 300), (vec![], false));
+    // It moved again since: when nothing comes now, RustCord asks as soon as the first time.
+    let (asked, stalled) = run(&mut receivers, 5, 0, 0);
+    assert!(!stalled && asked.first().is_some_and(|second| (2..=3).contains(second)), "{asked:?}");
+    assert_eq!(run(&mut receivers, 5, 30, 300), (vec![], false));
     // Packets that make no picture: something is wrong here, so RustCord asks within two
     // seconds and starts over after four, as opening the stream again would.
     let (asked, stalled) = run(&mut receivers, 3, 0, 300);
@@ -204,6 +222,29 @@ fn a_frozen_stream_comes_back_and_a_still_one_is_left_alone() {
     // Its keyframe ends that.
     assert!(receivers.accept(7, true));
     assert_eq!(run(&mut receivers, 10, 30, 300), (vec![], false));
+}
+
+#[test]
+fn a_large_picture_may_take_its_time() {
+    let (decoder, _lost) = spawn_decoder(crate::video_receive::Output::new(|| {})).unwrap();
+    let mut receivers = Receivers::default();
+    receivers.announce(7, 700).unwrap();
+    assert!(receivers.accept(7, true) && !receivers.arriving());
+    let mut now = Instant::now();
+    let mut watch = VideoWatch::new(now);
+    // The first part of a keyframe; the rest comes slowly, but all of it.
+    assert!(receivers.push(700, 1, 90, false, &[0x7c, 0x85, 1]).is_none());
+    assert!(receivers.arriving());
+    let (asked, stalled) = watched(&mut watch, &mut receivers, &decoder, &mut now, 9, 0, 300);
+    assert!(stalled && asked.is_empty() && !receivers.awaiting(), "{asked:?}");
+    // Not forever.
+    let (asked, _) = watched(&mut watch, &mut receivers, &decoder, &mut now, 3, 0, 300);
+    assert!(!asked.is_empty() && receivers.awaiting(), "{asked:?}");
+    // Nor when a part of it is missing.
+    assert!(receivers.push(700, 9, 180, false, &[0x7c, 0x85, 1]).is_none());
+    assert!(receivers.push(700, 11, 180, false, &[0x7c, 0x05, 1]).is_none());
+    std::thread::sleep(Duration::from_millis(2));
+    assert!(!receivers.arriving());
 }
 
 #[tokio::test]

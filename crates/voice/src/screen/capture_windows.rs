@@ -642,6 +642,11 @@ impl Capture {
         })
     }
 
+    /// Whether Windows Graphics Capture brings its pictures (not Desktop Duplication).
+    pub(crate) fn by_graphics_capture(&self) -> bool {
+        matches!(self.started, Some(Started::Graphics(_)))
+    }
+
     /// What unfreezes a game in exclusive fullscreen, for the share to run (once).
     pub(crate) fn take_watch(&mut self) -> Option<Watch> {
         self.watch.take()
@@ -737,7 +742,7 @@ fn duplicate(monitor: Monitor, flags: Flags, patience: Duration, cancel: &Atomic
 /// How long Windows Graphics Capture gets to open a session; a working one takes well under a
 /// second. Its service can get stuck (#750): opening a session then never returns, in any
 /// application, and a share would stay black for whoever watches it, without an error.
-const ANSWER_WAIT: Duration = Duration::from_secs(4);
+pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(4);
 /// For how long it isn't asked again after that: each unanswered try leaves a thread behind in
 /// Windows' call.
 const STUCK_KEPT: Duration = Duration::from_secs(30);
@@ -753,6 +758,17 @@ static NO_ANSWER: Mutex<Option<Instant>> = Mutex::new(None);
 /// Whether it gave none a moment ago.
 fn stuck() -> bool {
     NO_ANSWER.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|at| at.elapsed() < STUCK_KEPT)
+}
+
+/// Windows Graphics Capture doesn't answer, or opened a session that brings nothing.
+pub(crate) fn no_answer() {
+    log::warn!("Go Live: Windows Graphics Capture isn't responding on this PC");
+    *NO_ANSWER.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+}
+
+/// For a source it was capturing until a moment ago, it is worth asking.
+pub(crate) fn ask_again() {
+    *NO_ANSWER.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 
 /// Why a session didn't open.
@@ -823,8 +839,6 @@ fn start_item<T: Item>(
     // Windows 11 keeps a per-application consent; asking shows its prompt once and lists the app
     // in Settings. The answer isn't final (see `request_access`): the item and session below are.
     request_access(cancel)?;
-    // The item conversion can still refuse the source (a protected window, for example).
-    item.probe()?;
     // (See `Started::has_pointer`.)
     let cursor = if GraphicsCaptureApi::is_cursor_settings_supported().unwrap_or(false) {
         CursorCaptureSettings::WithoutCursor
@@ -854,20 +868,24 @@ fn start_item<T: Item>(
         ColorFormat::Bgra8,
         flags,
     );
-    let opened = within(ANSWER_WAIT, cancel, move || Handler::start_free_threaded(native), |late| {
+    let open = move || {
+        // The item conversion can still refuse the source (a protected window, for example).
+        item.probe()?;
+        Handler::start_free_threaded(native).map_err(|error| start_failure(&error))
+    };
+    let opened = within(ANSWER_WAIT, cancel, open, |late| {
         if let Ok(control) = late {
             let _ = control.stop();
         }
     });
     match opened {
-        Some(opened) => opened.map_err(|error| start_failure(&error).into()),
+        Some(opened) => opened.map_err(Refused::Because),
         None => {
             given_up.store(true, Ordering::Release);
             if cancel.load(Ordering::Acquire) {
                 return Err("Screen sharing was cancelled".into());
             }
-            log::warn!("Go Live: Windows Graphics Capture isn't responding on this PC");
-            *NO_ANSWER.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+            no_answer();
             Err(Refused::NoAnswer)
         }
     }
@@ -918,6 +936,8 @@ const ACCESS_DENIED: u32 = 0x8007_0005;
 const DENIED: &str = "Windows blocked screen capture for this app; allow it in Settings, Privacy & security, Screenshots and screen recording";
 /// How often a pending consent wait checks whether the share was cancelled.
 const CONSENT_POLL: Duration = Duration::from_millis(50);
+/// How long someone has to answer Windows' prompt before the capture is tried anyway.
+const CONSENT_WAIT: Duration = Duration::from_secs(30);
 
 /// Asks Windows for the programmatic capture consent, once per process.
 ///
@@ -942,16 +962,18 @@ fn request_access(stop: &AtomicBool) -> Result<(), &'static str> {
             windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
         );
     }
-    // Builds without the consent API report their decision through the capture item instead.
-    if let Ok(operation) =
-        GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Programmatic)
-    {
-        while operation.Status() == Ok(AsyncStatus::Started) {
-            if stop.load(Ordering::Acquire) {
-                return Err("Screen sharing was cancelled");
-            }
+    let ask = || {
+        // Builds without the consent API report their decision through the capture item instead.
+        let kind = GraphicsCaptureAccessKind::Programmatic;
+        let Ok(operation) = GraphicsCaptureAccess::RequestAccessAsync(kind) else { return };
+        let asked = Instant::now();
+        while operation.Status() == Ok(AsyncStatus::Started) && asked.elapsed() < CONSENT_WAIT {
             std::thread::sleep(CONSENT_POLL);
         }
+    };
+    within(CONSENT_WAIT, stop, ask, |()| {});
+    if stop.load(Ordering::Acquire) {
+        return Err("Screen sharing was cancelled");
     }
     let _ = ASKED.set(());
     Ok(())
