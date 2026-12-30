@@ -531,6 +531,14 @@ fn worker(
             active.input_id = None;
             next_input_retry = Instant::now() + Duration::from_secs(2);
         }
+        if active.input_stream.is_some() {
+            let (host, id) = (&active.host, active.input_id.as_deref());
+            if active.watch.check(|| id.and_then(|id| chosen_device(host, id, true))) {
+                log::warn!("voice audio: this microphone's sound gets lost in Windows' sound effects; using it without them");
+                active.input_stream = None;
+                next_input_retry = Instant::now();
+            }
+        }
         if active.input_stream.is_none() && Instant::now() >= next_input_retry {
             next_input_retry = Instant::now() + Duration::from_secs(2);
             if active.try_reopen_input(gate, revision) {
@@ -726,6 +734,8 @@ struct Streams {
     input_callbacks: u64,
     input_activity: Instant,
     input_stream: Option<cpal::Stream>,
+    /// Finds out whether the open microphone's own effects swallow its sound.
+    watch: crate::past_effects::Watch,
     _output_stream: cpal::Stream,
     input: rtrb::Consumer<Frame>,
     output: rtrb::Producer<Stereo>,
@@ -770,15 +780,14 @@ impl Streams {
                 None => (build_output(&default()?, gate, revision, skip)?, output_wanted),
             };
         // A missing or failing microphone keeps the call listen-only and is retried.
-        let (input_stream, input_read, input_id, input_error) =
-            match open_input_stream(&host, &mut input_wanted, gate, revision) {
-                Ok((stream, read, id)) => (Some(stream), read, id, None),
-                Err(error) => {
-                    log::warn!("voice audio: microphone unavailable ({error}); listen-only, retrying every 2 s");
-                    gate.no_microphone(revision, error.problem);
-                    (None, rtrb::RingBuffer::new(QUEUE).1, None, Some(error))
-                }
-            };
+        let (input, input_error) = match open_input_stream(&host, &mut input_wanted, gate, revision) {
+            Ok(input) => (input, None),
+            Err(error) => {
+                log::warn!("voice audio: microphone unavailable ({error}); listen-only, retrying every 2 s");
+                gate.no_microphone(revision, error.problem);
+                (Input::none(), Some(error))
+            }
+        };
         if !gate.ready.load(Ordering::Acquire)
             || gate.stopped.load(Ordering::Acquire)
             || gate.revision.load(Ordering::Acquire) != revision
@@ -795,14 +804,15 @@ impl Streams {
             output_activity: SpeakerActivity::new(gate),
             input_callbacks: gate.input_callbacks.load(Ordering::Acquire),
             input_activity: Instant::now(),
-            input_stream,
+            input_stream: input.stream,
+            watch: crate::past_effects::Watch::new(input.heard),
             _output_stream: speakers.stream,
-            input: input_read,
+            input: input.frames,
             output: speakers.output,
             monitor: speakers.monitor,
             played: speakers.played,
             output_id: speakers.id,
-            input_id,
+            input_id: input.id,
             output_wanted,
             input_wanted,
             input_error,
@@ -814,10 +824,11 @@ impl Streams {
         gate.input_failed_revision.store(0, Ordering::Release);
         gate.input_problem.store(0, Ordering::Release);
         match open_input_stream(&self.host, &mut self.input_wanted, gate, revision) {
-            Ok((stream, input_read, id)) => {
-                self.input_stream = Some(stream);
-                self.input = input_read;
-                self.input_id = id;
+            Ok(input) => {
+                self.input_stream = input.stream;
+                self.watch = crate::past_effects::Watch::new(input.heard);
+                self.input = input.frames;
+                self.input_id = input.id;
                 self.input_callbacks = gate.input_callbacks.load(Ordering::Acquire);
                 self.input_activity = Instant::now();
                 self.input_error = None;
@@ -988,6 +999,18 @@ pub(crate) fn label(device: &cpal::Device) -> String {
         .ok()
         .map_or_else(|| "unnamed device".to_string(), |d| d.name().to_string())
 }
+/// An open microphone.
+struct Input {
+    stream: Option<cpal::Stream>,
+    frames: rtrb::Consumer<Frame>,
+    heard: crate::past_effects::Heard,
+    id: Option<String>,
+}
+impl Input {
+    fn none() -> Self {
+        Self { stream: None, frames: rtrb::RingBuffer::new(QUEUE).1, heard: Default::default(), id: None }
+    }
+}
 /// Open the chosen microphone, falling back to the system default when it is unplugged
 /// or fails; a failing choice is forgotten (`wanted` cleared) so it is not polled for.
 fn open_input_stream(
@@ -995,9 +1018,9 @@ fn open_input_stream(
     wanted: &mut Option<String>,
     gate: &Arc<Gate>,
     revision: u64,
-) -> Result<(cpal::Stream, rtrb::Consumer<Frame>, Option<String>), InputError> {
+) -> Result<Input, InputError> {
     if let Some(device) = wanted.as_deref().and_then(|id| chosen_device(host, id, true)) {
-        match open_input_on(&device, gate, revision) {
+        match open_input_on(device, gate, revision) {
             Ok(opened) => return Ok(opened),
             Err(error) => {
                 log::warn!("voice audio: the chosen microphone didn't open ({error}); trying the default");
@@ -1009,19 +1032,16 @@ fn open_input_stream(
         problem: MicrophoneProblem::Missing,
         detail: "no default microphone is available".into(),
     })?;
-    open_input_on(&input, gate, revision)
+    open_input_on(input, gate, revision)
 }
-fn open_input_on(
-    input: &cpal::Device,
-    gate: &Arc<Gate>,
-    revision: u64,
-) -> Result<(cpal::Stream, rtrb::Consumer<Frame>, Option<String>), InputError> {
-    let input_id = input.id().ok().map(|id| id.to_string());
+fn open_input_on(input: cpal::Device, gate: &Arc<Gate>, revision: u64) -> Result<Input, InputError> {
+    let id = input.id().ok().map(|id| id.to_string());
     if let Some(call) = &gate.microphone {
-        call.uses(input_id.as_deref());
+        call.uses(id.as_deref());
     }
-    let (stream, read) = first_that_opens(input, |config| open_input_as(input, config, gate, revision))?;
-    Ok((stream, read, input_id))
+    let input = crate::past_effects::microphone(input);
+    let opened = first_that_opens(&input, |config| open_input_as(&input, config, gate, revision))?;
+    Ok(Input { id, ..opened })
 }
 /// Open a microphone in the first of its `input_configs` that works. When none does, the
 /// first one's error is what is wrong with it.
@@ -1047,7 +1067,7 @@ fn open_input_as(
     input_config: &cpal::SupportedStreamConfig,
     gate: &Arc<Gate>,
     revision: u64,
-) -> Result<(cpal::Stream, rtrb::Consumer<Frame>), InputError> {
+) -> Result<Input, InputError> {
     let stream_config = input_stream_config(input, input_config);
     let (input_write, input_read) = rtrb::RingBuffer::new(QUEUE);
     let capture = Capture::with_channels(
@@ -1055,18 +1075,20 @@ fn open_input_as(
         usize::from(input_config.channels()),
         input_write,
     );
+    let heard = crate::past_effects::Heard::default();
+    let (gate, listener) = (gate.clone(), heard.clone());
     let stream = match input_config.sample_format() {
         cpal::SampleFormat::F32 => {
-            input_stream::<f32>(input, stream_config, capture, gate.clone(), revision)
+            input_stream::<f32>(input, stream_config, capture, listener, gate, revision)
         }
         cpal::SampleFormat::I16 => {
-            input_stream::<i16>(input, stream_config, capture, gate.clone(), revision)
+            input_stream::<i16>(input, stream_config, capture, listener, gate, revision)
         }
         cpal::SampleFormat::I32 => {
-            input_stream::<i32>(input, stream_config, capture, gate.clone(), revision)
+            input_stream::<i32>(input, stream_config, capture, listener, gate, revision)
         }
         cpal::SampleFormat::U16 => {
-            input_stream::<u16>(input, stream_config, capture, gate.clone(), revision)
+            input_stream::<u16>(input, stream_config, capture, listener, gate, revision)
         }
         _ => return Err("its sample format is not supported".into()),
     }?;
@@ -1077,7 +1099,7 @@ fn open_input_as(
         input_config.sample_rate(),
         input_config.channels()
     );
-    Ok((stream, input_read))
+    Ok(Input { stream: Some(stream), frames: input_read, heard, id: None })
 }
 /// Why there is no sound from a microphone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1143,6 +1165,7 @@ fn input_configs(device: &cpal::Device) -> impl Iterator<Item = Result<cpal::Sup
     std::iter::once(input_config(device)).chain(converted.into_iter().flatten())
 }
 /// The microphone's own format: 48 kHz with the fewest channels, or else what it runs at.
+/// In floating point where it has that, which is what Windows itself works in.
 pub(crate) fn input_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, InputError> {
     if let Some(config) = device
         .supported_input_configs()
@@ -1152,7 +1175,7 @@ pub(crate) fn input_config(device: &cpal::Device) -> Result<cpal::SupportedStrea
         .filter(|c| c.channels() > 0 && c.channels() <= 8)
         .filter(|c| supported_format(c.sample_format()))
         .filter_map(|c| c.try_with_sample_rate(48_000))
-        .min_by_key(|c| c.channels())
+        .min_by_key(|c| (c.channels(), c.sample_format() != cpal::SampleFormat::F32))
     {
         return Ok(config);
     }
@@ -1282,6 +1305,7 @@ fn input_stream<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
     mut capture: Capture,
+    heard: crate::past_effects::Heard,
     gate: Arc<Gate>,
     revision: u64,
 ) -> Result<cpal::Stream, cpal::Error>
@@ -1299,6 +1323,7 @@ where
                 if !data.is_empty() {
                     gate.input_callbacks.fetch_add(1, Ordering::Release);
                 }
+                heard.listen(data);
                 capture.process(data, channels, &gate);
             },
             move |error| {

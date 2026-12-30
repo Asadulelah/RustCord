@@ -44,6 +44,7 @@ mod audio;
 mod call_microphone;
 mod ogg_opus;
 mod ogg_writer;
+mod past_effects;
 mod capture;
 mod congestion;
 mod crypto;

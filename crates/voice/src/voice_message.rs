@@ -392,6 +392,7 @@ impl Microphone {
     }
 
     fn on(device: &cpal::Device) -> Result<Self, &'static str> {
+        let device = &crate::past_effects::microphone(device.clone());
         crate::audio::first_that_opens(device, |config| Self::with(device, config)).map_err(|error| {
             log::warn!("voice message: the microphone didn't open: {error}");
             match error.problem {
