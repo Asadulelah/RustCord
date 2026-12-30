@@ -1574,7 +1574,11 @@ impl RustCord {
             ui.spacing_mut().item_spacing.y = 0.0;
             // Everything between the header and the message box.
             let mut sections = |ui: &mut Ui| {
-            let own = discord::looks::name(user.id).map(String::from);
+            let own = match kind {
+                // (Your nickname for a friend, as the DM list shows it.)
+                CardKind::Panel => self.store.nick_in(None, self.current_channel, user.id),
+                _ => discord::looks::name(user.id).map(String::from),
+            };
             let display = own.or_else(|| member.as_ref().and_then(|m| m.nick.clone())).unwrap_or_else(|| crate::streamer::name(&user).into_owned());
             let name_h = match kind {
                 CardKind::Full => 32.0,
@@ -1590,16 +1594,23 @@ impl RustCord {
             let name_id = egui::Id::new("profile_editor_name");
             let can_name = edit.as_ref().is_some_and(|e| e.can_name);
             let typing = can_name && ui.memory(|m| m.has_focus(name_id));
-            // A long name ends with "…", with room for what sits beside it.
+            // A long name ends with "…", with room for what sits beside it. (The
+            // DM panel has the height for all of it, on more lines.)
             let staff = self.staff_tag(guild, self.current_channel, user.id, member.as_ref().map(|m| m.roles.as_slice()).unwrap_or_default());
             let badge_w = if kind == CardKind::Account { None } else { super::bot_badge_width(ui.painter(), &user) };
             let room = name_rect.width() - badge_w.map_or(0.0, |w| w + 4.0) - if staff.is_some() { 20.0 } else { 0.0 };
             let shown = super::elide_name(ui, &display, &name_font, Some(&user), room);
-            let cut = *shown != *display;
+            let wraps = kind == CardKind::Panel && *shown != *display;
+            let cut = !wraps && *shown != *display;
             let drawn = match edit.as_deref_mut() {
                 Some(e) if typing => {
                     let hint = if guild.is_some() { user.display_name() } else { &user.username };
                     ui.put(name_rect, TextEdit::singleline(&mut e.draft.name).id(name_id).font(name_font).hint_text(hint).char_limit(32).margin(Margin::ZERO)).rect
+                }
+                _ if wraps => {
+                    let drawn = super::paint_styled_name_in(ui.painter(), (name_rect.min, Align2::LEFT_TOP), &display, name_font, &user, t.header_primary, room);
+                    ui.add_space((drawn.height() - name_h).max(0.0));
+                    drawn
                 }
                 _ => super::paint_styled_name(&ui.painter_at(name_rect), name_rect.left_center() - vec2(0.0, lift), Align2::LEFT_CENTER, &shown, name_font, &user, t.header_primary),
             };
