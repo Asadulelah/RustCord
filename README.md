@@ -675,7 +675,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | Plugin | Vencord equivalent | What it does |
 | --- | --- | --- |
 | MessageFilter | (none) | Hides or folds chat messages by phrase, regular expression or user ID, optionally in one server or channel. Local only. |
-| MessageLogger | MessageLogger | Keeps deleted messages (red text or overlay) and shows edit history. Ignore lists for users, channels and servers. A searchable log stays in memory unless you opt into local storage. Can save the pictures of deleted messages and tell you about ghost pings. |
+| MessageLogger | MessageLogger | Keeps deleted messages (red text or overlay) and shows edit history. Ignore lists for users, channels and servers. A searchable log stays in memory unless you opt into local storage. Can tell you about ghost pings. |
 | ClearURLs | ClearURLs | Strips tracking parameters (`utm_*`, `fbclid`, `si`, Amazon `/ref=`, …) from links before they're sent. Custom rules supported. |
 | MessageSelect | (none) | Hold Ctrl + Shift and click messages to check them off, then Ctrl + C copies them all; Esc clears. |
 | SilentTyping | SilentTyping | Others don't see "is typing…" from you. |

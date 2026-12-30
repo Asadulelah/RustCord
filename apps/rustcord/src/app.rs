@@ -3544,20 +3544,14 @@ impl RustCord {
             // (Of a channel that isn't open only the pings are held.)
             if let Some(mut m) = ping {
                 if self.rencord.message_delete(&mut m) == DeleteAction::Keep {
-                    self.save_pictures(&m);
                     self.tell_ghost_ping(&m);
                 }
             }
             return;
         };
         let action = self.rencord.message_delete(msg);
-        if action == DeleteAction::Keep {
-            if let Some(m) = self.store.message(channel, id) {
-                self.save_pictures(m);
-            }
-            if let Some(m) = ping {
-                self.tell_ghost_ping(&m);
-            }
+        if let Some(m) = ping.filter(|_| action == DeleteAction::Keep) {
+            self.tell_ghost_ping(&m);
         }
         if action == DeleteAction::Remove {
             // In the open chat it fades out where it was (Phoenix).

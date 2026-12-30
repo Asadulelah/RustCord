@@ -117,7 +117,6 @@ impl Plugin for MessageLogger {
             SettingDef::bool("logDeletes", "Log deleted messages", "Keep messages after they're deleted.", true),
             SettingDef::bool("logEdits", "Log edits", "Remember the previous versions of edited messages.", true),
             SettingDef::bool("inlineEdits", "Show edits inline", "Show old versions above the message. When off, hover \"(edited)\" to see them.", true),
-            SettingDef::bool("saveImages", "Save pictures of deleted messages", "Fetches a deleted message's pictures once more, while Discord still has them, and keeps them on this PC until their entry leaves the log. The log window opens them.", false),
             SettingDef::bool("ghostPings", "Tell me about ghost pings", "A notice when a message that mentioned you is deleted before you read it.", false),
             SettingDef::bool("ignoreBots", "Ignore bots", "Don't log messages from bots.", false),
             SettingDef::bool("ignoreSelf", "Ignore yourself", "Don't log your own messages.", true),

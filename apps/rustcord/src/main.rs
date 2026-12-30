@@ -30,7 +30,6 @@ mod social_watch;
 mod ghost_pings;
 mod permission_grants;
 mod person_alerts;
-mod saved_pictures;
 mod tray;
 mod typing_signal;
 mod voice_call;

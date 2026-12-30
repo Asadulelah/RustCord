@@ -9,9 +9,6 @@ use crate::style::bold;
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Context, Key, LayerId, Margin, Order, RichText, Stroke};
 use rencord::plugins::MessageLogger;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::Arc;
 
 #[derive(Clone, Default)]
 struct Search {
@@ -19,8 +16,6 @@ struct Search {
     deleted: Option<bool>,
     /// Just opened: typing goes to its search box.
     fresh: bool,
-    /// The pictures saved with it, looked up as it opens.
-    pictures: Option<Arc<BTreeMap<Id, Vec<PathBuf>>>>,
 }
 
 const ID: &str = "message_log";
@@ -59,7 +54,6 @@ impl RustCord {
         if let Some(log) = self.rencord.plugin_mut::<MessageLogger>(PLUGIN) {
             log.clear_channel(me, channel);
             self.rencord.save();
-            self.tidy_pictures();
         }
     }
 
@@ -70,11 +64,6 @@ impl RustCord {
         let plugin: &dyn std::any::Any = &*entry.plugin;
         let Some(log) = plugin.downcast_ref::<MessageLogger>() else { return };
         let t = &self.theme;
-        let pictures = search.pictures.get_or_insert_with(|| {
-            self.tidy_pictures();
-            Arc::new(crate::saved_pictures::list(me))
-        });
-        let pictures = pictures.clone();
         // (With the Enter that opened it still coming in, the box would let go again.)
         if search.fresh && !ctx.input(|i| i.key_pressed(Key::Enter)) {
             search.fresh = false;
@@ -125,16 +114,6 @@ impl RustCord {
                             });
                             ui.add_space(4.0);
                             ui.add(egui::Label::new(RichText::new(&*r.text).size(14.0).color(t.text_normal)).wrap());
-                            if let Some(files) = pictures.get(&r.message).filter(|_| r.deleted) {
-                                ui.add_space(8.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    for file in files {
-                                        if super::button::Button::secondary("Open Saved Picture").show(ui, t).clicked() {
-                                            super::settings::open_folder(file);
-                                        }
-                                    }
-                                });
-                            }
                         });
                         if channel.is_some() && super::search::jump_pill(ui, t, card.response.rect, id().with((r.message, r.time))) {
                             jump = Some((r.channel, r.message));
