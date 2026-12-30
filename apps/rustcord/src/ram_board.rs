@@ -30,10 +30,12 @@ pub const ENOUGH: u32 = 30;
 const SPAN: u32 = 8 * 60;
 /// Seconds between two reports.
 const EVERY: u64 = 6 * 3600;
+/// Averages from here on count in the usual list, in MB (`LEAST` on the site).
+const LEAST: f32 = 10.0;
 /// The most people a list shows, and the longest answer that is read (a full
-/// one is about 40 KB).
+/// one is about 80 KB).
 const TOP: usize = 100;
-const MAX_ANSWER: usize = 128 * 1024;
+const MAX_ANSWER: usize = 256 * 1024;
 
 /// A system people run RustCord on. They count memory differently, so each
 /// has its own list.
@@ -81,14 +83,31 @@ pub struct Own {
     pub mb: f32,
     #[serde(default)]
     pub minutes: u32,
-    /// When it last went out (Unix seconds).
+    /// When it last went out (Unix seconds), and what it was then: that is
+    /// the one on the list.
     #[serde(default)]
     pub sent: u64,
+    #[serde(default)]
+    listed: f32,
 }
 
 impl Own {
     pub fn new(id: Id) -> Own {
-        Own { id, mb: 0.0, minutes: 0, sent: 0 }
+        Own { id, mb: 0.0, minutes: 0, sent: 0, listed: 0.0 }
+    }
+
+    /// The site took `mb` just now.
+    pub fn reported(&mut self, mb: f32, now: u64) {
+        (self.listed, self.sent) = (mb, now);
+    }
+
+    /// The average as the list has it. (Settings from 0.4.64 don't say.)
+    pub fn listed(&self) -> f32 {
+        if self.listed > 0.0 {
+            self.listed
+        } else {
+            self.mb
+        }
     }
 
     /// Another minute's figure. Old ones fade once there are enough.
@@ -114,6 +133,8 @@ pub struct Person {
     pub name: String,
     picture: Option<String>,
     pub mb: f32,
+    /// When that average came (Unix seconds; 0: not known).
+    pub at: i64,
 }
 
 impl Person {
@@ -126,8 +147,8 @@ impl Person {
     }
 
     /// Without a picture of their own.
-    pub fn new(id: Id, name: &str, mb: f32) -> Person {
-        Person { id, name: plain(name), picture: None, mb }
+    pub fn new(id: Id, name: &str, mb: f32, at: i64) -> Person {
+        Person { id, name: plain(name), picture: None, mb, at }
     }
 }
 
@@ -148,7 +169,26 @@ pub enum Place {
     About(u32),
 }
 
+/// An average that only counts under "Any number". (Rounded, as the site
+/// keeps them and as they are shown.)
+pub fn is_low(mb: f32) -> bool {
+    (mb * 10.0).round() < LEAST * 10.0
+}
+
 impl List {
+    /// This list with those below 10 MB in front. (Unless some of those aren't listed: they
+    /// would be missing in between.)
+    fn with(&self, low: List) -> List {
+        let mut top = low.top;
+        if low.people as usize <= top.len() {
+            top.extend(self.top.iter().cloned());
+            top.truncate(TOP);
+        }
+        let mut marks = low.marks;
+        marks.extend(&self.marks);
+        List { people: low.people.saturating_add(self.people), top, marks }
+    }
+
     pub fn place(&self, who: Id, mb: f32) -> Option<Place> {
         if let Some(i) = self.top.iter().position(|p| p.id == who) {
             return Some(Place::At(i as u32 + 1));
@@ -163,15 +203,30 @@ impl List {
     }
 }
 
-/// The three lists, in [`System::ALL`]'s order.
+/// The lists, in [`System::ALL`]'s order: those from 10 MB on, and everybody.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Board {
-    pub lists: [List; 3],
+    lists: [[List; 2]; 3],
 }
 
 impl Board {
-    pub fn of(&self, system: System) -> &List {
-        &self.lists[system as usize]
+    /// `lists`: each system's from 10 MB on, and those below.
+    pub fn new(lists: [(List, List); 3]) -> Board {
+        Board { lists: lists.map(|(usual, low)| [usual.with(low), usual]).map(|[any, usual]| [usual, any]) }
+    }
+
+    /// The list from 10 MB on, or (`any`) the one everybody is on.
+    pub fn of(&self, system: System, any: bool) -> &List {
+        &self.lists[system as usize][usize::from(any)]
+    }
+
+    /// `who` has left one of a system's lists.
+    pub fn forget(&mut self, system: System, who: Id) {
+        for list in &mut self.lists[system as usize] {
+            let before = list.top.len();
+            list.top.retain(|p| p.id != who);
+            list.people = list.people.saturating_sub((before - list.top.len()) as u32);
+        }
     }
 
     /// Reads the site's answer; None if it isn't one.
@@ -182,28 +237,36 @@ impl Board {
             name: String,
             picture: Option<String>,
             mb: f32,
+            #[serde(default)]
+            at: i64,
         }
-        #[derive(Deserialize)]
+        #[derive(Default, Deserialize)]
         struct Rows {
             people: u32,
             top: Vec<Row>,
             marks: Vec<(u32, u32)>,
+            /// Those below 10 MB.
+            low: Option<Box<Rows>>,
         }
-        let mut all: std::collections::HashMap<String, Value> = serde_json::from_slice(answer).ok()?;
-        let mut board = Board::default();
-        for system in System::ALL {
-            let rows: Rows = serde_json::from_value(all.remove(system.key())?).ok()?;
-            let person = |row: Row| {
-                let number = (15..=20).contains(&row.id.len()) && row.id.bytes().all(|b| b.is_ascii_digit());
-                let id = Id(row.id.parse().ok().filter(|_| number)?);
-                let picture = row.picture.filter(|hash| is_hash(hash));
-                (row.mb.is_finite() && row.mb > 0.0).then(|| Person { id, name: plain(&row.name), picture, mb: row.mb })
-            };
+        let person = |row: Row| {
+            let number = (15..=20).contains(&row.id.len()) && row.id.bytes().all(|b| b.is_ascii_digit());
+            let id = Id(row.id.parse().ok().filter(|_| number)?);
+            let picture = row.picture.filter(|hash| is_hash(hash));
+            (row.mb.is_finite() && row.mb > 0.0).then(|| Person { id, name: plain(&row.name), picture, mb: row.mb, at: row.at })
+        };
+        let list = |rows: Rows| {
             let mut top: Vec<Person> = rows.top.into_iter().filter_map(person).take(TOP).collect();
             top.sort_by(|a, b| a.mb.total_cmp(&b.mb));
-            board.lists[system as usize] = List { people: rows.people.max(top.len() as u32), top, marks: rows.marks };
+            List { people: rows.people.max(top.len() as u32), top, marks: rows.marks }
+        };
+        let mut all: std::collections::HashMap<String, Value> = serde_json::from_slice(answer).ok()?;
+        let mut lists: [(List, List); 3] = Default::default();
+        for system in System::ALL {
+            let mut rows: Rows = serde_json::from_value(all.remove(system.key())?).ok()?;
+            let low = rows.low.take().map(|low| *low).unwrap_or_default();
+            lists[system as usize] = (list(rows), list(low));
         }
-        Some(board)
+        Some(Board::new(lists))
     }
 }
 
@@ -241,8 +304,8 @@ pub enum Told {
     Board(Result<Board, String>),
     Joined(Id, Result<(), String>),
     Measured(Id, f32),
-    /// Whether the site still knew you.
-    Reported(Id, Result<bool, String>),
+    /// The average the site took. (None: it doesn't know you any more.)
+    Reported(Id, Result<Option<f32>, String>),
     Left(Id, Result<bool, String>),
 }
 
@@ -254,7 +317,7 @@ pub async fn answer(ask: Ask) -> Told {
             let known = tell("/join", me, json!({ "code": code, "system": System::HERE.key() })).await;
             Told::Joined(me, known.and_then(|known| known.then_some(()).ok_or_else(|| "rustcord.app didn't accept Discord's answer".into())))
         }
-        Ask::Report { me, mb } => Told::Reported(me, tell("", me, json!({ "mb": mb })).await),
+        Ask::Report { me, mb } => Told::Reported(me, tell("", me, json!({ "mb": mb })).await.map(|known| known.then_some(mb))),
         Ask::Leave { me } => Told::Left(me, tell("/leave", me, json!({})).await),
     }
 }
@@ -323,8 +386,11 @@ mod tests {
         assert!(!saved.due(1_000_000));
         saved.add(59.0);
         assert!(saved.due(1_000_000) && saved.mb > 57.0, "{saved:?}");
-        saved.sent = 1_000_000;
+        saved.reported(57.5, 1_000_000);
         assert!(!saved.due(1_000_000 + EVERY - 1) && saved.due(1_000_000 + EVERY));
+        // The list goes on having that one, whatever is measured now.
+        saved.add(90.0);
+        assert!(saved.mb > 57.5 && saved.listed() == 57.5);
         assert!(saved.due(999_000), "the clock was put back");
         // Nothing that isn't a figure.
         let before = saved.clone();
@@ -356,7 +422,7 @@ mod tests {
             row("99999999999999999999", "a", json!(null), 10.0),
             row("100000000000000005", "a", json!(null), -1.0),
         ]);
-        let list = Board::parse(&answer(json!({ "people": 4, "top": rows, "marks": [[41, 1], [48, 1]] }))).unwrap().lists[0].clone();
+        let list = Board::parse(&answer(json!({ "people": 4, "top": rows, "marks": [[41, 1], [48, 1]] }))).unwrap().of(System::Windows, false).clone();
         assert_eq!(list.top.iter().map(|p| (p.id.0 % 10, p.name.clone())).collect::<Vec<_>>(), [(1, "Ferris 🦀".into()), (2, "Later".into()), (3, "evilgnp.exe".into()), (4, "x".repeat(32))]);
         assert_eq!(list.top[0].picture(64), format!("https://cdn.discordapp.com/avatars/100000000000000001/{hash}.png?size=64"));
         assert_eq!(list.top[1].picture(64), format!("https://cdn.discordapp.com/avatars/100000000000000002/a_{hash}.png?size=64"));
@@ -368,12 +434,31 @@ mod tests {
             assert_eq!(Board::parse(odd.as_bytes()), None, "{odd}");
         }
         let many: Vec<Value> = (0..5000).map(|n| row(&(100000000000000000u64 + n).to_string(), "a", json!(null), 50.0)).collect();
-        assert_eq!(Board::parse(&answer(json!({ "people": 5000, "top": many, "marks": [] }))).unwrap().lists[0].top.len(), TOP);
+        assert_eq!(Board::parse(&answer(json!({ "people": 5000, "top": many, "marks": [] }))).unwrap().of(System::Windows, false).top.len(), TOP);
+    }
+
+    #[test]
+    fn those_below_10_mb_are_only_under_any_number() {
+        let row = |id: u64, mb: f64, at: i64| json!({ "id": (100000000000000000u64 + id).to_string(), "name": "a", "picture": null, "mb": mb, "at": at });
+        let low = json!({ "people": 2, "top": [row(3, 4.2, 30), row(4, 9.9, 40)], "marks": [[4, 1], [9, 1]] });
+        let board = Board::parse(&answer(json!({ "people": 2, "top": [row(1, 10.0, 10), row(2, 48.0, 20)], "marks": [[10, 1], [48, 1]], "low": low }))).unwrap();
+        let ids = |any: bool| board.of(System::Windows, any).top.iter().map(|p| (p.id.0 % 10, p.at)).collect::<Vec<_>>();
+        assert_eq!(ids(false), [(1, 10), (2, 20)]);
+        assert_eq!(ids(true), [(3, 30), (4, 40), (1, 10), (2, 20)]);
+        let any = board.of(System::Windows, true);
+        assert_eq!((any.people, any.marks.clone()), (4, vec![(4, 1), (9, 1), (10, 1), (48, 1)]));
+        // The site as it was before: the same people under both.
+        let before = Board::parse(&answer(json!({ "people": 1, "top": [{ "id": "100000000000000001", "name": "a", "picture": null, "mb": 48.0 }], "marks": [[48, 1]] }))).unwrap();
+        assert_eq!((before.of(System::Windows, true), before.of(System::Windows, true).top[0].at), (before.of(System::Windows, false), 0));
+        assert!(is_low(9.94) && !is_low(9.96) && !is_low(10.0));
+        let mut left = board.clone();
+        left.forget(System::Windows, Id(100000000000000003));
+        assert_eq!((left.of(System::Windows, true).people, left.of(System::Windows, false).people), (3, 2));
     }
 
     #[test]
     fn everybody_has_a_place() {
-        let top: Vec<Person> = (0..100).map(|n| Person::new(Id(100000000000000000 + n), "a", 40.0)).collect();
+        let top: Vec<Person> = (0..100).map(|n| Person::new(Id(100000000000000000 + n), "a", 40.0, 0)).collect();
         let list = List { people: 340, top, marks: vec![(40, 120), (55, 100), (90, 120)] };
         assert_eq!(list.place(Id(100000000000000004), 40.0), Some(Place::At(5)));
         assert_eq!(list.place(Id(7), 60.0), Some(Place::About(221)));
@@ -383,7 +468,7 @@ mod tests {
         assert_eq!(list.place(Id(7), 12.0), Some(Place::About(101)));
         assert_eq!(list.place(Id(7), 900.0), Some(Place::About(340)));
         // Not on it yet.
-        assert_eq!(List { people: 2, top: vec![Person::new(Id(100000000000000001), "a", 40.0)], marks: vec![] }.place(Id(7), 50.0), Some(Place::About(2)));
+        assert_eq!(List { people: 2, top: vec![Person::new(Id(100000000000000001), "a", 40.0, 0)], marks: vec![] }.place(Id(7), 50.0), Some(Place::About(2)));
         assert_eq!(List::default().place(Id(7), 50.0), None);
     }
 
