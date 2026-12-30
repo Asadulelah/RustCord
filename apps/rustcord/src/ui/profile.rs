@@ -674,6 +674,27 @@ fn with_popout_shadow(card: egui::Shape, rect: Rect) -> egui::Shape {
     egui::Shape::Vec(vec![egui::Shape::Rect(high.as_shape(rect, Rounding::same(8.0))), card])
 }
 
+/// What "Copy Username" copies: the username, or name#0000 for an account that still has a
+/// tag. (Whole even in Streamer Mode, as Discord copies it.)
+fn whole_username(user: &User) -> String {
+    crate::streamer::tag(user, crate::streamer::Identifiable::Always)
+}
+
+/// A click on `resp` copies the username: "Copy Username" while the pointer is on it, then
+/// "Copied!".
+fn copies_username(ui: &Ui, user: &User, resp: egui::Response) {
+    let copied = resp.id.with("copied");
+    if resp.clicked() {
+        ui.ctx().copy_text(whole_username(user));
+        ui.ctx().data_mut(|d| d.insert_temp(copied, true));
+    }
+    let done = resp.hovered() && ui.ctx().data(|d| d.get_temp::<bool>(copied)).unwrap_or(false);
+    if !resp.hovered() {
+        ui.ctx().data_mut(|d| d.remove::<bool>(copied));
+    }
+    resp.on_hover_text(crate::i18n::tr(if done { "Copied!" } else { "Copy Username" }));
+}
+
 /// One of the round buttons in a card's banner (32 px, black 56% with a
 /// white-8% edge, like Discord's).
 fn banner_button(ui: &mut Ui, rect: Rect, id: egui::Id, glyph: &str, tip: &str) -> egui::Response {
@@ -1700,21 +1721,10 @@ impl RustCord {
             // name#0000 for an account that still has a tag).
             if kind == CardKind::Account && on_card && beside + 20.0 <= name_rect.right() {
                 let r = Rect::from_min_size(pos2(beside, name_rect.center().y - 10.0), vec2(20.0, 20.0));
-                let id = egui::Id::new(("account_copy_username", user.id.0));
-                let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                if resp.clicked() {
-                    // (The whole tag even in Streamer Mode, as Discord copies it.)
-                    let name = crate::streamer::tag(&user, crate::streamer::Identifiable::Always);
-                    ui.ctx().copy_text(name);
-                    ui.ctx().data_mut(|d| d.insert_temp(id, true));
-                }
-                let copied = resp.hovered() && ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-                if !resp.hovered() {
-                    ui.ctx().data_mut(|d| d.remove::<bool>(id));
-                }
+                let resp = ui.interact(r, egui::Id::new(("account_copy_username", user.id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let tint = if resp.hovered() { t.header_primary } else { t.interactive_normal };
                 super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(12.0, 12.0)), icon::COPY, tint);
-                resp.on_hover_text(crate::i18n::tr(if copied { "Copied!" } else { "Copy Username" }));
+                copies_username(ui, &user, resp);
             }
             // Server tag chip + badges chip.
             // Like Discord: six badges, then "+N" (hover lists the rest).
@@ -1793,6 +1803,10 @@ impl RustCord {
                     }
                     if small {
                         out.expand |= ui.interact(username.rect, egui::Id::new(("profile_username", user.id.0, kind as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    } else if kind == CardKind::Full && edit.is_none() && !concealed {
+                        // (RustCord's own: a click copies it. Discord's can be selected there.)
+                        let resp = ui.interact(username.rect, egui::Id::new(("copy_username", user.id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        copies_username(ui, &user, resp);
                     }
                     if let Some(e) = edit.as_deref_mut() {
                         // Click the pronouns to type them.
@@ -2947,6 +2961,7 @@ impl RustCord {
                                     pick = Some(Pick::Copy(text));
                                 }
                             };
+                            copy(ui, "Copy Username", whole_username(&user));
                             copy(ui, "Copy User ID", user.id.to_string());
                             copy(ui, "Copy Profile Link", format!("https://discord.com/users/{}", user.id));
                             if user.avatar.is_some() {

@@ -1333,6 +1333,13 @@ impl RustCord {
         self.api("call-stop-ringing", reqwest::Method::POST, format!("/channels/{channel}/call/stop-ringing"), Some(serde_json::json!({})));
     }
 
+    /// Ignore: RustCord stops ringing, and neither Discord nor the caller hears of it. (Your
+    /// other devices ring on.)
+    pub fn ignore_call(&mut self, channel: Id) {
+        log::info!("call: ignoring the call in {channel}");
+        self.dismissed_calls.insert(channel);
+    }
+
     /// A DM shows its call area: a call is running there, or you're in voice there.
     pub fn dm_call_visible(&self, channel: Id) -> bool {
         self.calls.contains_key(&channel) || self.voice.as_ref().is_some_and(|v| v.channel == channel) || self.store.voice.get(&channel).is_some_and(|l| !l.is_empty())

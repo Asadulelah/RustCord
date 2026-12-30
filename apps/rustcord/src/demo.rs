@@ -1386,12 +1386,14 @@ fn group_recipients() -> Value {
 }
 
 /// With RUSTCORD_DEV_CALL: a call running in the group DM, Ferris and Corro
-/// (deafened) in it, ringing the bot; Clippy joins and leaves it every 10 s.
+/// (deafened) in it, ringing the bot (RUSTCORD_DEV_CALL=incoming: ringing you); Clippy joins
+/// and leaves it every 10 s.
 async fn group_call(em: Emitter) {
+    let rung = if crate::diagnostics::dev_var("RUSTCORD_DEV_CALL").as_deref() == Ok("incoming") { ME } else { BOT };
     let state = |id: u64, deaf: bool| json!({ "user_id": id.to_string(), "channel_id": DM_GROUP.to_string(), "guild_id": null, "self_mute": deaf, "self_deaf": deaf });
     dispatch(&em, "CALL_CREATE", json!({
         "channel_id": DM_GROUP.to_string(), "message_id": "1", "region": "rotterdam",
-        "ringing": [BOT.to_string()], "voice_states": [state(FERRIS, false), state(CORRO, true)],
+        "ringing": [rung.to_string()], "voice_states": [state(FERRIS, false), state(CORRO, true)],
     }));
     let mut here = false;
     loop {

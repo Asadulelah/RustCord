@@ -773,6 +773,9 @@ pub fn install(ctx: &egui::Context) {
                     decode_apng(&bytes, decode_limits_within(&key, EFFECT_MAX))
                 } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
                     decode_webp(&bytes, decode_limits_within(&key, EFFECT_MAX))
+                } else if bytes.starts_with(b"\xff\xd8\xff") {
+                    // (A JPEG: a USRBG banner that doesn't move.)
+                    Err("a still picture".into())
                 } else {
                     decode_mp4(&bytes, decode_limits(&key))
                 }
