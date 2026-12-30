@@ -1398,6 +1398,9 @@ impl RustCord {
                 _ => self.golive_ui.pending_watch = None,
             }
         }
+        if self.go_live.as_ref().and_then(|g| g.handle.as_ref()).is_some_and(|h| h.lost_sound()) {
+            self.toast(crate::i18n::tr("Your stream has no sound: RustCord couldn't record what this PC plays. Restarting the PC may help."), true);
+        }
         if self.go_live.is_some() || !self.watching.is_empty() {
             self.ctx.request_repaint_after(Duration::from_millis(500));
             // Every 10 s: what's flowing (for diagnosing quality reports).

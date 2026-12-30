@@ -554,7 +554,10 @@ impl Session<'_> {
             shared.audio_epoch.clone(),
         ) {
             Ok(worker) => self.audio = Some(worker),
-            Err(error) => log::warn!("go live: sharing without audio: {error}"),
+            Err(error) => {
+                log::warn!("go live: sharing without audio: {error}");
+                shared.preview.stats.no_sound.store(true, Ordering::Relaxed);
+            }
         }
     }
 }

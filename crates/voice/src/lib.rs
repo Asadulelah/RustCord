@@ -1182,6 +1182,11 @@ impl StreamHandle {
     pub fn stats(&self) -> StreamStats {
         self.inner.preview.stats.snapshot()
     }
+    /// True once for each time it turned out that what this computer plays can't be recorded,
+    /// so the stream has no sound though it was asked for.
+    pub fn lost_sound(&self) -> bool {
+        self.inner.preview.stats.no_sound.swap(false, Ordering::Relaxed)
+    }
 }
 impl Drop for StreamHandle {
     fn drop(&mut self) {
