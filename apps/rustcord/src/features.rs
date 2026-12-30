@@ -1751,16 +1751,16 @@ impl RustCord {
                 .map(|e| crate::emoji::in_chosen_tone(&e).into_owned())
         };
         let mut out = String::with_capacity(text.len());
-        let mut in_code = false;
         let mut rest = text;
         while let Some(i) = rest.find([':', '`', '<']) {
             out.push_str(&rest[..i]);
             let c = rest.as_bytes()[i];
             rest = &rest[i..];
             if c == b'`' {
-                in_code = !in_code;
-                out.push('`');
-                rest = &rest[1..];
+                // (Backticks that open no code are text like any other.)
+                let len = crate::markdown::code_len(rest).unwrap_or_else(|| rest.len() - rest.trim_start_matches('`').len());
+                out.push_str(&rest[..len]);
+                rest = &rest[len..];
                 continue;
             }
             if c == b'<' {
@@ -1781,7 +1781,7 @@ impl RustCord {
             let after = &rest[1..];
             let len = after.find(':').filter(|&l| (2..=32).contains(&l));
             match len {
-                Some(l) if !in_code && after[..l].chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-') => {
+                Some(l) if after[..l].chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-') => {
                     match lookup(&after[..l]) {
                         Some(rep) => {
                             out.push_str(&rep);
