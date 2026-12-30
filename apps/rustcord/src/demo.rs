@@ -145,8 +145,8 @@ fn profile(user_id: u64, guild: Option<u64>) -> Value {
     let (bio, pronouns, accent) = match user_id {
         ME => ("Trying out **RustCord** 🦀", "they/them", 0x5865F2),
         FERRIS => ("Rust's unofficial mascot. I like `cargo`, crabs and *memory safety*.", "it/its", 0xE8590C),
-        CLIPPY => ("It looks like you're reading my bio. Would you like help with that? 📎", "he/him", 0xFEE75C),
-        CORRO => ("unsafe { be_spiky() }", "they/them", 0xEB459E),
+        CLIPPY => ("## Hello there! 📎\nIt looks like you're reading **my bio**. Would you like `help` with that?\n> Yes, please.\n[Office hours](https://www.rust-lang.org)", "he/him", 0xFEE75C),
+        CORRO => ("## Spiky\nunsafe { `be_spiky()` }", "they/them", 0xEB459E),
         BOT => ("I answer `ping`.", "", 0x57F287),
         _ => ("", "", 0x5865F2),
     };
@@ -155,8 +155,12 @@ fn profile(user_id: u64, guild: Option<u64>) -> Value {
         "user": user(user_id),
         "user_profile": {
             "bio": bio, "pronouns": pronouns, "accent_color": accent,
-            // Clippy's profile theme is a light one: its text is dark.
-            "theme_colors": (user_id == CLIPPY).then_some([0xFFF4B8, 0xFFE08A]),
+            // Clippy's profile theme is a light one: its text is dark. Corro's is black.
+            "theme_colors": match user_id {
+                CLIPPY => Some([0xFFF4B8, 0xFFE08A]),
+                CORRO => Some([0x000000, 0x0A0A0A]),
+                _ => None,
+            },
             // You wear an effect and a frame from Discord's shop.
             "profile_effect": (user_id == ME).then(|| json!({ "id": EFFECT, "sku_id": EFFECT })),
             "collectibles": (user_id == ME).then(|| json!([{ "sku_id": EFFECT, "type": 1 }, { "sku_id": FRAME, "type": 3 }])),
