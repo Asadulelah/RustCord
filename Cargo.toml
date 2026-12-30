@@ -13,10 +13,17 @@ license = "PolyForm-Noncommercial-1.0.0"
 # The oldest Rust that builds RustCord (wreq, the API connection in crates/discord).
 rust-version = "1.98"
 
+# Debug builds keep file names and line numbers for panics and logs, but not what a
+# debugger needs to show variables: that is most of what gets written and linked.
+# `CARGO_PROFILE_DEV_DEBUG=full cargo build` has it back.
+[profile.dev]
+debug = "line-tables-only"
+
 # Dependencies (egui, image and audio decoding, crypto) are optimised even in
 # debug builds, otherwise drawing, decoding and voice crawl.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
 lto = "thin"
