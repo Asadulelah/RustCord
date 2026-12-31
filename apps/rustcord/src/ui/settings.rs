@@ -4146,6 +4146,29 @@ impl RustCord {
         ui.add_space(8.0);
     }
 
+    /// Push to Talk's release delay, as Discord's slider under the shortcut.
+    fn ptt_release_row(&mut self, ui: &mut Ui, t: &Theme) {
+        use crate::hotkey::{RELEASE_MAX_MS, RELEASE_MIN_MS};
+        const MIN: f32 = RELEASE_MIN_MS as f32;
+        const SPAN: f32 = (RELEASE_MAX_MS - RELEASE_MIN_MS) as f32;
+        // (Whole tens of ms: a pixel of the slider is about five.)
+        let ms = |v: f32| ((v + MIN) / 10.0).round() * 10.0;
+        field_label(ui, t, "Push-to-Talk Release Delay");
+        let (track, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 24.0), Sense::hover());
+        let mut v = (self.voice_ui.prefs.ptt_release_ms as f32 - MIN).clamp(0.0, SPAN);
+        let (changed, done) = super::voice_menu::paint_slider_fmt(ui, t, egui::Id::new("settings_ptt_release"), track, &mut v, SPAN, |v| format!("{:.0} ms", ms(v)));
+        if changed || done {
+            self.voice_ui.prefs.ptt_release_ms = ms(v) as u32;
+            if done {
+                self.voice_ui.changed();
+            } else {
+                self.voice_ui.apply();
+            }
+        }
+        ui.add_space(6.0);
+        note(ui, t, "How long your microphone stays on after you let go of the shortcut, so the end of a sentence isn't cut off.");
+    }
+
     /// A toggle keybind is being recorded in Settings: its shortcut, pressed
     /// now, must not toggle.
     pub(crate) fn recording_toggle_key(&self) -> bool {
@@ -4705,6 +4728,7 @@ impl RustCord {
         if ptt {
             ui.add_space(8.0);
             self.ptt_shortcut_row(ui, t);
+            self.ptt_release_row(ui, t);
         }
         ui.add_space(12.0);
         self.speaking_ring_ui(ui, t);

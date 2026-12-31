@@ -176,8 +176,14 @@ fn held_modifiers() -> u32 {
     0
 }
 
-/// How long you keep sending after letting go (Discord's default release delay).
-const RELEASE_MS: u64 = 20;
+/// Push to Talk's release delay, in ms: Discord's range, and the default.
+/// (Discord's is 20, but RustCord always sent for about 200 ms more, so word
+/// endings came through.)
+pub const RELEASE_MIN_MS: u32 = 20;
+pub const RELEASE_MAX_MS: u32 = 2000;
+pub const RELEASE_DEFAULT_MS: u32 = 200;
+/// How long you keep sending after letting go.
+static RELEASE_MS: AtomicU32 = AtomicU32::new(RELEASE_DEFAULT_MS);
 /// How often the keys are looked at: with Push to Talk on, and with only a
 /// toggle keybind set (a key press lasts far longer).
 const PTT_POLL: Duration = Duration::from_millis(8);
@@ -502,6 +508,11 @@ pub fn set_push_to_talk(key: Option<u32>) {
     }
 }
 
+/// Push to Talk's release delay (Voice & Video → Input Mode), in ms.
+pub fn set_release_delay(ms: u32) {
+    RELEASE_MS.store(ms.clamp(RELEASE_MIN_MS, RELEASE_MAX_MS), Ordering::Release);
+}
+
 /// Starts the key thread the first time; wakes it if it is parked.
 fn wake_watcher() {
     let watcher = WATCHER.get_or_init(|| match std::thread::Builder::new().name("rustcord-keys".into()).spawn(watch) {
@@ -564,7 +575,7 @@ fn watch() {
                 true
             } else {
                 let since = *released_at.get_or_insert_with(Instant::now);
-                sending && since.elapsed() < Duration::from_millis(RELEASE_MS)
+                sending && since.elapsed() < Duration::from_millis(RELEASE_MS.load(Ordering::Acquire).into())
             };
             if want != sending {
                 // (Checked again under the lock: the mode may have changed

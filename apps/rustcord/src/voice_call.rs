@@ -575,6 +575,8 @@ pub struct VoicePrefs {
     /// voice activity. The key is a Windows virtual-key code (0: not set yet).
     pub push_to_talk: bool,
     pub ptt_key: u32,
+    /// Push to Talk's release delay (ms): how long you keep sending after letting go.
+    pub ptt_release_ms: u32,
     /// System > Custom Keybinds: Push to Mute, Toggle Mute, Toggle Deafen,
     /// Toggle Screen Share and Toggle Streamer Mode (Windows), a virtual key (a
     /// mouse button too) with `overlay::MOD_*` modifier bits, as recorded by
@@ -694,6 +696,7 @@ impl Default for VoicePrefs {
             sound_uses: Default::default(),
             push_to_talk: false,
             ptt_key: 0,
+            ptt_release_ms: crate::hotkey::RELEASE_DEFAULT_MS,
             push_to_mute_key: 0,
             push_to_mute_mods: 0,
             toggle_screen_share_key: 0,
@@ -990,6 +993,7 @@ impl VoiceUi {
         voice::set_fullscreen_fix(self.prefs.fullscreen_fix);
         // (Push to Talk without a key yet would mute you for good: voice activity until one is set.)
         crate::hotkey::set_push_to_talk((self.prefs.push_to_talk && self.prefs.ptt_key != 0).then_some(self.prefs.ptt_key));
+        crate::hotkey::set_release_delay(self.prefs.ptt_release_ms);
         let toggle = |which| self.prefs.toggle_key(which).filter(|_| !self.prefs.toggle_is_push_to_talk(which));
         crate::hotkey::set_toggle_keys(crate::hotkey::Toggle::ALL.map(toggle));
     }
