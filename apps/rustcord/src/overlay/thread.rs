@@ -313,10 +313,11 @@ impl<P: Platform> Core<P> {
     }
 
     /// The lock shortcut: taken from the game while one is in front, else
-    /// read by the key thread without taking it (Windows; `hotkey.rs`).
+    /// read by the key thread without taking it (Windows; `hotkey.rs`), also
+    /// if it is of keys a game needs itself.
     fn update_shortcut(&mut self) {
         let combo = self.config.map(|c| (c.key, c.mods));
-        let wanted = combo.filter(|_| self.target != 0);
+        let wanted = combo.filter(|combo| self.target != 0 && crate::hotkey::taken_from_game(*combo));
         if wanted != self.hotkey {
             if self.hotkey.take().is_some() {
                 self.platform.grab_shortcut(None);

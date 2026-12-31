@@ -153,23 +153,11 @@ impl Overlay {
     }
 }
 
-/// The lock shortcut being pressed right now (for recording it): a key held
-/// with Shift, Ctrl or Alt, or an F key on its own, as (key, modifiers).
-/// A key that types on its own would fire with every word typed in a game.
-pub fn combo_pressed() -> Option<(u32, u32)> {
-    use crate::hotkey::pressed;
-    let mods = [(0x12, MOD_ALT), (0x11, MOD_CONTROL), (0x10, MOD_SHIFT)].into_iter().filter(|(vk, _)| pressed(*vk)).fold(0, |m, (_, bit)| m | bit);
-    combo(key_down(pressed)?, mods)
-}
-
-/// A keyboard key that is `down` (no mouse button), the modifiers and
-/// Windows keys aside.
-pub fn key_down(down: impl Fn(u32) -> bool) -> Option<u32> {
-    (0x08..=0xfe_u32).filter(|vk| !matches!(vk, 0x10..=0x12 | 0x5b | 0x5c | 0xa0..=0xa5)).find(|vk| down(*vk))
-}
-
-/// The same from the keys RustCord's window was given (Linux and macOS,
-/// where the keyboard isn't read from the system).
+/// The lock shortcut being pressed right now (for recording it), from the
+/// keys RustCord's window was given: on Linux and macOS, where the keyboard
+/// isn't read from the system (`hotkey::Recording` does on Windows). A key held
+/// with Shift, Ctrl or Alt, or an F key on its own, as (key, modifiers): one
+/// that types would be taken from the game each time it's pressed.
 pub fn combo_typed(input: &egui::InputState) -> Option<(u32, u32)> {
     input.events.iter().find_map(|e| match e {
         egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers } => {
@@ -225,7 +213,7 @@ pub(crate) fn virtual_key(key: egui::Key) -> Option<u32> {
     })
 }
 
-/// `key` with `mods`, if that makes a shortcut (see [`combo_pressed`]).
+/// `key` with `mods`, if that makes a shortcut (see [`combo_typed`]).
 fn combo(key: u32, mods: u32) -> Option<(u32, u32)> {
     let f_key = (0x70..=0x87).contains(&key);
     (mods != 0 || f_key).then_some((key, mods))
@@ -235,9 +223,9 @@ fn combo(key: u32, mods: u32) -> Option<(u32, u32)> {
 pub fn shortcut_keys(key: u32, mods: u32) -> Vec<String> {
     let mut keys: Vec<String> = [(MOD_CONTROL, "CTRL"), (MOD_ALT, "ALT"), (MOD_SHIFT, "SHIFT")].into_iter().filter(|(bit, _)| mods & bit != 0).map(|(_, name)| name.to_string()).collect();
     // Mouse buttons held with a toggle shortcut's mouse button.
-    use crate::hotkey::{MIDDLE_BUTTON, MOD_MIDDLE, MOD_MOUSE4, MOD_MOUSE5};
+    use crate::hotkey::{second_key, MIDDLE_BUTTON, MOD_MIDDLE, MOD_MOUSE4, MOD_MOUSE5};
     keys.extend([(MOD_MIDDLE, MIDDLE_BUTTON), (MOD_MOUSE4, 5), (MOD_MOUSE5, 6)].into_iter().filter(|(bit, _)| mods & bit != 0).map(|(_, vk)| crate::hotkey::name(vk).to_uppercase()));
-    keys.push(crate::hotkey::name(key).to_uppercase());
+    keys.extend([second_key(mods), key].into_iter().filter(|vk| *vk != 0).map(|vk| crate::hotkey::name(vk).to_uppercase()));
     keys
 }
 

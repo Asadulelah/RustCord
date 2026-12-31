@@ -592,6 +592,16 @@ pub(super) fn choice_row(ui: &mut Ui, t: &Theme, id: &str, title: &str, desc: &s
     pick
 }
 
+/// One look at the shortcut being recorded under `id` (egui memory), wherever
+/// the keys are pressed (Windows): the whole of it, once it is let go.
+fn record_shortcut(ui: &Ui, id: egui::Id) -> Option<(u32, u32)> {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+    let mut recording = ui.data(|d| d.get_temp::<crate::hotkey::Recording>(id)).unwrap_or_default();
+    let done = recording.look();
+    ui.data_mut(|d| d.insert_temp(id, recording));
+    done
+}
+
 /// A keyboard key, as Discord's shortcut list draws it.
 fn keycap(ui: &mut Ui, t: &Theme, key: &str) {
     let g = ui.painter().layout_no_wrap(key.to_string(), bold_font(12.0), t.header_primary);
@@ -646,17 +656,19 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
     Page { tab, label, icon, subs }
 }
 
-/// The sidebar, as Discord's (2026): group, pages, each page's sections.
-/// System's sections. Discord's General (what the title bar's X does) is
-/// left out on macOS, which has no tray icon (see `RustCord::tray_available`).
 /// egui memory: the toggle keybind (`hotkey::Toggle`) being recorded.
 const TOGGLE_RECORDING: &str = "settings_toggle_recording";
+/// What a shortcut read from the whole system can be.
+const ANY_SHORTCUT: &str = "Press a key, or two together, with or without Shift, Ctrl or Alt, or a side mouse button.";
 
+/// System's sections. Discord's General (what the title bar's X does) is
+/// left out on macOS, which has no tray icon (see `RustCord::tray_available`).
 const SYSTEM_SECTIONS: &[&str] = &["General", "Window Layouts", "Backup", "Game Mode", "Custom Keybinds", "Default Keybinds"];
 
 /// Voice & Video's sections.
 const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Audio Mixer", "Soundboard", "Advanced"];
 
+/// The sidebar, as Discord's (2026): group, pages, each page's sections.
 const NAV: &[(&str, &[Page])] = &[
     (
         "General",
@@ -4198,6 +4210,8 @@ impl RustCord {
             Toggle::StreamerMode => "Toggle Streamer Mode",
         };
         let title = titled(which);
+        // What is pressed for it so far shows in its place.
+        let so_far = ui.data(|d| d.get_temp::<crate::hotkey::Recording>(rec_id)).filter(|_| recording).and_then(|r| r.so_far());
         // The shortcut in the way of the keys just pressed.
         let taken_id = rec_id.with("taken");
         let mut set: Option<Option<(u32, u32)>> = None;
@@ -4209,10 +4223,8 @@ impl RustCord {
                 let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, if combo.is_none() { "Record Keybind" } else { "Edit Keybind" }) };
                 if b.clicked() {
                     ui.data_mut(|d| {
-                        d.remove::<(u32, u32)>(rec_id.with("buttons"));
-                        d.remove::<u32>(rec_id.with("alone"));
                         d.remove::<Toggle>(taken_id);
-                        d.remove::<crate::hotkey::Before>(rec_id);
+                        d.remove::<crate::hotkey::Recording>(rec_id);
                         if recording {
                             d.remove::<Toggle>(rec_id);
                         } else {
@@ -4228,7 +4240,7 @@ impl RustCord {
                 }
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
-                match combo {
+                match so_far.or(combo) {
                     Some((key, mods)) => {
                         for k in crate::overlay::shortcut_keys(key, mods).iter().rev() {
                             keycap(ui, t, k);
@@ -4248,49 +4260,18 @@ impl RustCord {
             Toggle::Mute | Toggle::Deafen => {}
         }
         if recording {
-            note(ui, t, "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.");
+            note(ui, t, ANY_SHORTCUT);
             let taken = ui.data(|d| d.get_temp::<Toggle>(taken_id));
             if let Some((of, (key, mods))) = taken.and_then(|of| Some((of, self.voice_ui.prefs.toggle_key(of)?))) {
                 let keys = crate::overlay::shortcut_keys(key, mods).join(" + ");
                 ui.label(RichText::new(format!("{}: {keys}", crate::i18n::tr(titled(of)))).size(14.0).color(t.danger));
                 ui.add_space(12.0);
             }
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
-            // Mouse buttons are kept until all are let go: a second can join the first.
-            let buttons_id = rec_id.with("buttons");
-            let mut buttons = ui.data(|d| d.get_temp::<(u32, u32)>(buttons_id));
-            let mut before = ui.data(|d| d.get_temp::<crate::hotkey::Before>(rec_id)).unwrap_or_default();
-            let now = crate::hotkey::toggle_combo_pressed(&mut before).filter(|(key, _)| *key != 0x1b);
-            ui.data_mut(|d| d.insert_temp(rec_id, before));
-            let done = crate::hotkey::record_step(&mut buttons, now);
-            ui.data_mut(|d| match buttons {
-                Some(b) => d.insert_temp(buttons_id, b),
-                None => d.remove::<(u32, u32)>(buttons_id),
-            });
-            // Shift, Ctrl or Alt on its own: the one held so far (0 once two
-            // were), recorded when it's let go with no key pressed with it.
-            let alone_id = rec_id.with("alone");
-            let alone = ui.data(|d| d.get_temp::<u32>(alone_id));
-            let pressed = if ui.input(|i| i.key_pressed(Key::Escape)) {
-                ui.data_mut(|d| {
-                    d.remove::<Toggle>(rec_id);
-                    d.remove::<u32>(alone_id);
-                    d.remove::<(u32, u32)>(buttons_id);
-                });
-                None
-            } else if now.is_some() || done.is_some() {
-                ui.data_mut(|d| d.remove::<u32>(alone_id));
-                done
-            } else {
-                match (crate::hotkey::modifier_key_down(&before), alone) {
-                    (Some(vk), None) => ui.data_mut(|d| d.insert_temp(alone_id, vk)),
-                    (Some(vk), Some(held)) if vk != held => ui.data_mut(|d| d.insert_temp(alone_id, 0u32)),
-                    (None, Some(_)) => ui.data_mut(|d| d.remove::<u32>(alone_id)),
-                    _ => {}
-                }
-                alone.filter(|vk| *vk != 0 && crate::hotkey::modifier_key_down(&before).is_none()).map(|vk| (vk, 0))
-            };
-            if let Some(c) = pressed {
+            let escape = ui.input(|i| i.key_pressed(Key::Escape));
+            if escape {
+                ui.data_mut(|d| d.remove::<Toggle>(rec_id));
+            }
+            if let Some(c) = record_shortcut(ui, rec_id).filter(|_| !escape) {
                 // (Another one's shortcut can't be this one's too, nor one
                 // that a press of it would also set off.)
                 let in_the_way = |of: &Toggle| *of != which && self.voice_ui.prefs.toggle_key(*of).is_some_and(|other| crate::hotkey::combos_overlap((*of, other), (which, c)));
@@ -4463,14 +4444,20 @@ impl RustCord {
     fn overlay_shortcut_row(&mut self, ui: &mut Ui, t: &Theme) {
         let rec_id = egui::Id::new("settings_overlay_lock_recording");
         let recording = ui.data(|d| d.get_temp::<bool>(rec_id).unwrap_or(false));
-        let keys = crate::overlay::shortcut_keys(self.voice_ui.prefs.overlay_lock_key, self.voice_ui.prefs.overlay_lock_mods);
+        let set = (self.voice_ui.prefs.overlay_lock_key, self.voice_ui.prefs.overlay_lock_mods);
+        let so_far = ui.data(|d| d.get_temp::<crate::hotkey::Recording>(rec_id)).filter(|_| recording).and_then(|r| r.so_far());
+        let (key, mods) = so_far.unwrap_or(set);
+        let keys = crate::overlay::shortcut_keys(key, mods);
         ui.horizontal(|ui| {
             ui.set_height(40.0);
             ui.label(RichText::new(crate::i18n::tr("Toggle Overlay Lock")).font(crate::style::medium(16.0)).color(t.header_primary));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, "Edit Keybind") };
                 if b.clicked() {
-                    ui.data_mut(|d| d.insert_temp(rec_id, !recording));
+                    ui.data_mut(|d| {
+                        d.insert_temp(rec_id, !recording);
+                        d.remove::<crate::hotkey::Recording>(rec_id);
+                    });
                 }
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -4480,11 +4467,13 @@ impl RustCord {
             });
         });
         if recording {
-            note(ui, t, "Hold Shift, Ctrl or Alt and press a key, or press an F key.");
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+            note(ui, t, if cfg!(windows) { ANY_SHORTCUT } else { "Hold Shift, Ctrl or Alt and press a key, or press an F key." });
+            let pressed = if cfg!(windows) { record_shortcut(ui, rec_id) } else { ui.input(crate::overlay::combo_typed) };
+            // (Not Escape, nor Shift alone, as in Discord: games are played with it.)
+            let fits = |(key, mods): &(u32, u32)| *key != 0x1b && !(matches!(key, 0xa0 | 0xa1) && *mods == 0);
             if ui.input(|i| i.key_pressed(Key::Escape)) {
                 ui.data_mut(|d| d.insert_temp(rec_id, false));
-            } else if let Some((key, mods)) = crate::overlay::combo_pressed().or_else(|| ui.input(crate::overlay::combo_typed)).filter(|(key, _)| *key != 0x1b) {
+            } else if let Some((key, mods)) = pressed.filter(fits) {
                 self.voice_ui.prefs.overlay_lock_key = key;
                 self.voice_ui.prefs.overlay_lock_mods = mods;
                 self.voice_ui.changed();
@@ -4492,6 +4481,9 @@ impl RustCord {
             }
         } else {
             note(ui, t, "Toggle overlay interactivity lock.");
+            if set.1 == 0 && crate::hotkey::types_text(set.0) {
+                note(ui, t, "This key types too: the shortcut also answers while you write.");
+            }
         }
     }
 

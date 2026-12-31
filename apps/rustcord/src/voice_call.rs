@@ -583,8 +583,8 @@ pub struct VoicePrefs {
     pub ptt_release_ms: u32,
     /// System > Custom Keybinds: Push to Mute, Toggle Mute, Toggle Deafen,
     /// Toggle Screen Share and Toggle Streamer Mode (Windows), a virtual key (a
-    /// mouse button too) with `overlay::MOD_*` modifier bits, as recorded by
-    /// `hotkey::toggle_combo_pressed`; key 0: not set.
+    /// mouse button too) with `overlay::MOD_*` modifier bits (and a second
+    /// key), as `hotkey::Recording` records them; key 0: not set.
     pub push_to_mute_key: u32,
     pub push_to_mute_mods: u32,
     pub toggle_mute_key: u32,
