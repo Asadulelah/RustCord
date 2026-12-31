@@ -1246,6 +1246,11 @@ impl Store {
         self.muted_guilds.clear();
         self.muted_channels.clear();
         self.channel_mute_until.clear();
+        self.hide_muted.clear();
+        self.notify_level.clear();
+        self.guild_notify.clear();
+        self.channel_notify.clear();
+        self.channel_flags.clear();
         self.pinned_dms.clear();
         self.dm_flags.clear();
         for s in entries(&d["user_guild_settings"]) {
@@ -3107,7 +3112,24 @@ impl Store {
     }
 
     pub fn apply_guild_settings(&mut self, s: &Value) {
-        let Some(gid) = Id::from_value(&s["guild_id"]) else {
+        let guild = Id::from_value(&s["guild_id"]);
+        // The list is whole: a channel no longer in it (unmuted on another
+        // device) is back to its defaults.
+        if s["channel_overrides"].is_array() {
+            let had: Vec<Id> = match guild {
+                Some(g) => self.guilds.get(&g).map(|g| g.channels.clone()).unwrap_or_default(),
+                None => self.dm_flags.keys().copied().collect(),
+            };
+            for ch in had {
+                self.muted_channels.remove(&ch);
+                self.channel_mute_until.remove(&ch);
+                self.channel_notify.remove(&ch);
+                self.channel_flags.remove(&ch);
+                self.dm_flags.remove(&ch);
+                self.pinned_dms.remove(&ch);
+            }
+        }
+        let Some(gid) = guild else {
             // The private settings (no server): which DMs are pinned or muted.
             for o in s["channel_overrides"].as_array().into_iter().flatten() {
                 if let Some(ch) = Id::from_value(&o["channel_id"]) {
@@ -5286,6 +5308,30 @@ mod tests {
         store.apply_guild_settings(&json!({ "guild_id": null, "channel_overrides": [{ "channel_id": "40", "muted": true }] }));
         assert!(!store.should_alert(&msg("40", false, false)));
         assert!(!store.pings_me(&msg("40", false, false)) && store.pings_me(&msg("40", false, true)));
+    }
+
+    /// Unmuted on another device, a channel is only missing from the settings
+    /// Discord sends, for a server and for DMs.
+    #[test]
+    fn a_channel_unmuted_on_another_device_is_unmuted_here() {
+        let mut store = Store::default();
+        store.upsert_guild(&json!({ "id": "500", "name": "S", "channels": [
+            { "id": "10", "type": 0, "name": "a" },
+            { "id": "11", "type": 0, "name": "b" },
+        ] }));
+        let muted = |id: &str| json!({ "channel_id": id, "muted": true, "message_notifications": 2 });
+        store.apply_guild_settings(&json!({ "guild_id": "500", "channel_overrides": [muted("10"), muted("11")] }));
+        store.apply_guild_settings(&json!({ "guild_id": null, "channel_overrides": [muted("40")] }));
+        store.apply_guild_settings(&json!({ "guild_id": "500", "channel_overrides": [muted("11")] }));
+        assert!(!store.channel_muted(Id(10)) && !store.channel_notify.contains_key(&Id(10)));
+        assert!(store.channel_muted(Id(11)), "still in the list");
+        assert!(store.muted_channels.contains(&Id(40)), "a server's settings leave DMs alone");
+        store.apply_guild_settings(&json!({ "guild_id": null, "channel_overrides": [] }));
+        assert!(!store.muted_channels.contains(&Id(40)));
+        assert!(store.channel_muted(Id(11)), "and the other way round");
+        // Settings without the list say nothing about channels.
+        store.apply_guild_settings(&json!({ "guild_id": "500", "muted": false }));
+        assert!(store.channel_muted(Id(11)));
     }
 
     /// Voice channel statuses and calls, as Discord's stores keep them.
