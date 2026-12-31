@@ -319,13 +319,14 @@ fn nth_line_end<'a>(shapes: impl Iterator<Item = &'a egui::Shape>, n: usize) -> 
 /// Pointed at, it lists the badges it stands for. Clicked, the list stays,
 /// each badge with what it says; on your own profile the click is for the
 /// "Your badges" window instead, and the answer is true.
-fn more_badges(ui: &mut Ui, t: &crate::style::Theme, app: &crate::style::Theme, user: Id, is_me: bool, hidden: &[MoreBadge]) -> bool {
+fn more_badges(ui: &mut Ui, t: &crate::style::Theme, app: &crate::style::Theme, (user, kind): (Id, CardKind), is_me: bool, hidden: &[MoreBadge]) -> bool {
     let galley = ui.painter().layout_no_wrap(format!("+{}", hidden.len()), FontId::proportional(14.0), t.header_primary);
     let (r, resp) = ui.allocate_exact_size(vec2((galley.size().x + 4.0).max(20.0), 20.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr("Badges"));
     ui.painter().galley(r.center() - galley.size() / 2.0, galley, t.header_primary);
-    let popup = egui::Id::new(("more_badges", user.0));
+    // (Per card: the full profile and the DM panel can show the same person at once.)
+    let popup = egui::Id::new(("more_badges", user.0, kind as u8));
     let clicked = resp.clicked();
     if clicked && !is_me {
         ui.memory_mut(|m| m.toggle_popup(popup));
@@ -1909,7 +1910,7 @@ impl RustCord {
                                             .iter()
                                             .map(|b| MoreBadge { icon: b.small_icon(), name: b.title(), about: if b.info_label.is_empty() { b.description.clone() } else { b.info_label.clone() } })
                                             .collect();
-                                        if more_badges(ui, t, app, user.id, is_me, &hidden) {
+                                        if more_badges(ui, t, app, (user.id, kind), is_me, &hidden) {
                                             out.badges = Some((badges.clone(), 0));
                                         }
                                     }
@@ -1931,7 +1932,7 @@ impl RustCord {
                                 if badges.len() > SHOWN {
                                     // Discord: "+N" lists the rest, each with its icon; yours opens the badge window.
                                     let hidden: Vec<MoreBadge> = badges[SHOWN..].iter().map(|b| MoreBadge { icon: Some(b.icon_url()), name: badge_text(b).to_owned(), about: String::new() }).collect();
-                                    if more_badges(ui, t, app, user.id, is_me, &hidden) {
+                                    if more_badges(ui, t, app, (user.id, kind), is_me, &hidden) {
                                         out.badges = Some((badges.clone(), SHOWN));
                                     }
                                 }
@@ -4834,6 +4835,42 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_badge_list_opens_on_the_card_it_was_clicked_on() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let plain = fonts.families[&egui::FontFamily::Proportional].clone();
+        fonts.families.insert(crate::style::medium(14.0).family, plain);
+        ctx.set_fonts(fonts);
+        let hidden = [MoreBadge { icon: None, name: "Quest".into(), about: "Completed a Quest".into() }];
+        // The same person on the full profile and, below it, in the DM panel.
+        let frame = |pressed: Option<bool>| {
+            let mut full = Rect::NOTHING;
+            let pos = pos2(16.0, 16.0);
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            events.extend(pressed.map(|pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }));
+            let output = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    for kind in [CardKind::Full, CardKind::Panel] {
+                        let shown = ui.scope(|ui| more_badges(ui, plain_theme(true), plain_theme(true), (Id(42), kind), false, &hidden));
+                        if kind == CardKind::Full {
+                            full = shown.response.rect;
+                        }
+                        ui.add_space(200.0);
+                    }
+                });
+            });
+            assert!(full.contains(pos));
+            output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(text) if text.galley.text() == "Completed a Quest")).count()
+        };
+        frame(None);
+        frame(Some(true));
+        frame(Some(false));
+        // (A popup's first frame only measures it.)
+        frame(None);
+        assert_eq!(frame(None), 1);
+    }
 
     #[test]
     fn custom_status_clear_after_like_discord() {
