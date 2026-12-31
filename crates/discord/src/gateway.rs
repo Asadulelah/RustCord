@@ -34,7 +34,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
@@ -786,7 +786,8 @@ where
     // with the same user agent and origin as every REST request, and with
     // the headers in the browser's order, not a bare handshake that no
     // browser makes.
-    let builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation());
+    // (A WebSocket is always over HTTP/1.1.)
+    let builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation(crate::http::Wire::Http1));
     // Local test gateways must never send their fake login to a configured proxy.
     #[cfg(test)]
     let builder = builder.no_proxy();
@@ -799,10 +800,27 @@ where
     for (name, value) in crate::fingerprint::websocket_headers() {
         request = request.header(name, value);
     }
+    // A browser offers to have every message compressed. Discord's gateway has
+    // always turned that down (it compresses in its own way), and RustCord
+    // couldn't read such messages: should it say yes one day, RustCord
+    // connects again without the offer.
+    static OFFER: AtomicBool = AtomicBool::new(true);
+    if OFFER.load(Ordering::Relaxed) {
+        let (name, value) = crate::fingerprint::WEBSOCKET_COMPRESSION;
+        request = request.header(name, value);
+    }
     let request = request.orig_headers(crate::fingerprint::header_order(&crate::fingerprint::WEBSOCKET_HEADER_ORDER));
-    let connect = async { request.send().await?.into_websocket().await };
+    let connect = async {
+        let answer = request.send().await?;
+        let taken = answer.headers().contains_key(crate::fingerprint::WEBSOCKET_COMPRESSION.0);
+        anyhow::Ok((answer.into_websocket().await?, taken))
+    };
     let ws = match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
-        Ok(Ok(ws)) => ws,
+        Ok(Ok((_, true))) => {
+            OFFER.store(false, Ordering::Relaxed);
+            return SessionEnd::Reconnect("the gateway wants to compress messages".into());
+        }
+        Ok(Ok((ws, false))) => ws,
         Ok(Err(e)) => return st.unreachable(format!("couldn't connect: {e}")),
         Err(_) => return st.unreachable("couldn't connect: timed out".into()),
     };
@@ -1307,6 +1325,48 @@ mod tests {
     }
 
     const RESUMED: &str = r#"{"op":0,"t":"RESUMED","s":8,"d":{}}"#;
+
+    /// The socket is asked for as Chromium 159 asks for one (recorded on
+    /// 2026-12-31), and a gateway that takes the compression a browser offers
+    /// is asked again without it.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn the_socket_is_asked_for_as_a_browser_asks() {
+        use crate::fingerprint::WEBSOCKET_HEADER_ORDER;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/?encoding=json&v=9", listener.local_addr().unwrap());
+        let ask = || async {
+            let (_keep, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+            session(&url, &mut resumable(), &mut cmds, &|_| {}).await
+        };
+        let answer = |more: &'static str| {
+            let listener = &listener;
+            async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    assert_ne!(socket.read_buf(&mut head).await.unwrap(), 0);
+                }
+                let head = String::from_utf8(head).unwrap();
+                let lines: Vec<_> = head.lines().skip(1).filter_map(|line| line.split_once(": ")).map(|(name, value)| (name.to_string(), value.to_string())).collect();
+                let key = lines.iter().find(|(name, _)| name == "Sec-WebSocket-Key").map(|(_, key)| key.as_bytes()).unwrap();
+                let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key);
+                let answer = format!("HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n{more}\r\n");
+                socket.write_all(answer.as_bytes()).await.unwrap();
+                lines
+            }
+        };
+        let names = |lines: &[(String, String)]| lines.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+        let (end, lines) = tokio::join!(ask(), answer("Sec-WebSocket-Extensions: permessage-deflate\r\n"));
+        assert!(matches!(end, SessionEnd::Reconnect(why) if why.contains("compress")));
+        assert_eq!(names(&lines), WEBSOCKET_HEADER_ORDER);
+        for (name, value) in [("Connection", "Upgrade"), ("Upgrade", "websocket"), ("Sec-WebSocket-Version", "13"), ("Sec-WebSocket-Extensions", "permessage-deflate; client_max_window_bits")] {
+            assert!(lines.contains(&(name.into(), value.into())), "{name}: {lines:?}");
+        }
+        let (_, lines) = tokio::join!(ask(), answer(""));
+        assert_eq!(names(&lines), WEBSOCKET_HEADER_ORDER[..11]);
+    }
 
     #[tokio::test]
     async fn a_session_that_ends_later_gets_a_connection_of_its_own() {

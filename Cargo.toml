@@ -68,3 +68,13 @@ epaint = { path = "crates/vendor/epaint" }
 # changes to its PulseAudio host (marked "RustCord" in
 # crates/vendor/cpal/src/host/pulseaudio).
 cpal = { path = "crates/vendor/cpal" }
+# wreq 0.16.5 that can put a random value in front of the signature algorithms,
+# as Chrome does since 152 (grease_sigalgs_enabled in crates/vendor/wreq/src/tls.rs),
+# and the BoringSSL behind it from its own repository: Chrome's handshake has
+# post-quantum signatures (ML-DSA) since 150, which the BoringSSL of the last
+# btls-sys on crates.io (0.5.6) doesn't know. Once a newer btls-sys and wreq
+# are there, all four lines can go.
+wreq = { path = "crates/vendor/wreq" }
+btls = { git = "https://github.com/0x676e67/btls", rev = "129887582a538b8f4dcf371d15c953335312ca37" }
+btls-sys = { git = "https://github.com/0x676e67/btls", rev = "129887582a538b8f4dcf371d15c953335312ca37" }
+tokio-btls = { git = "https://github.com/0x676e67/btls", rev = "129887582a538b8f4dcf371d15c953335312ca37" }
