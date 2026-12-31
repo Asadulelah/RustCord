@@ -336,6 +336,8 @@ fn worker(
     let mut stalls = 0u32;
     let mut next_default_check = Instant::now();
     let mut next_input_retry = Instant::now() + Duration::from_secs(2);
+    let mut opener: Option<Opener> = None;
+    let mut reopened: Option<Opened> = None;
     // Logged once per distinct failure, not once per retry.
     let mut open_error: Option<&'static str> = None;
     let mut mute_turns = 0u64;
@@ -353,6 +355,9 @@ fn worker(
             } else if read_at.elapsed() >= Duration::from_secs(2) {
                 break;
             }
+        }
+        if let Some(opened) = opener.as_mut().and_then(Opener::arrived) {
+            reopened = Some(opened);
         }
         let revision = gate.revision.load(Ordering::Acquire);
         // Devices chosen in settings: a new speaker reopens everything, a new microphone
@@ -539,11 +544,25 @@ fn worker(
                 next_input_retry = Instant::now();
             }
         }
-        if active.input_stream.is_none() && Instant::now() >= next_input_retry {
+        // (Meant for other streams or another choice than now: closed again.)
+        if let Some(opened) = reopened.take()
+            && opened.revision == revision
+            && opened.asked == active.input_wanted
+            && active.input_stream.is_none()
+        {
             next_input_retry = Instant::now() + Duration::from_secs(2);
-            if active.try_reopen_input(gate, revision) {
+            if active.take_input(opened, gate) {
                 processing.reset_echo();
             }
+        }
+        if active.input_stream.is_none()
+            && Instant::now() >= next_input_retry
+            && !opener.as_ref().is_some_and(|opener| opener.busy)
+        {
+            next_input_retry = Instant::now() + Duration::from_secs(2);
+            // Clear the previous failure before callbacks from the replacement can run.
+            gate.input_failed_revision.store(0, Ordering::Release);
+            opener.get_or_insert_with(|| Opener::start(gate)).ask(revision, active.input_wanted.clone());
         }
         if gate.flush.swap(false, Ordering::AcqRel) {
             active.send_gate = crate::activity::InputGate::default();
@@ -818,13 +837,12 @@ impl Streams {
             input_error,
         })
     }
-    /// True once a microphone is open again.
-    fn try_reopen_input(&mut self, gate: &Arc<Gate>, revision: u64) -> bool {
-        // Clear the previous failure before callbacks from the replacement can run.
-        gate.input_failed_revision.store(0, Ordering::Release);
-        gate.input_problem.store(0, Ordering::Release);
-        match open_input_stream(&self.host, &mut self.input_wanted, gate, revision) {
+    /// What came of opening the microphone again. True if one is open now.
+    fn take_input(&mut self, opened: Opened, gate: &Gate) -> bool {
+        self.input_wanted = opened.wanted;
+        match opened.input {
             Ok(input) => {
+                gate.input_problem.store(0, Ordering::Release);
                 self.input_stream = input.stream;
                 self.watch = crate::past_effects::Watch::new(input.heard);
                 self.input = input.frames;
@@ -836,7 +854,7 @@ impl Streams {
                 true
             }
             Err(error) => {
-                gate.no_microphone(revision, error.problem);
+                gate.no_microphone(opened.revision, error.problem);
                 if self.input_error.as_ref() != Some(&error) {
                     log::warn!("voice audio: microphone still unavailable: {error}");
                     self.input_error = Some(error);
@@ -1009,6 +1027,56 @@ struct Input {
 impl Input {
     fn none() -> Self {
         Self { stream: None, frames: rtrb::RingBuffer::new(QUEUE).1, heard: Default::default(), id: None }
+    }
+}
+/// Opens the microphone again for the worker, on a thread of its own: a device that refuses,
+/// or a headset that has to change over first, can take half a second at every try, and all
+/// that time the worker has the call to play. (The thread stays as long as the worker: on
+/// Windows what it opened belongs to it.)
+struct Opener {
+    ask: mpsc::Sender<(u64, Option<String>)>,
+    opened: mpsc::Receiver<Opened>,
+    busy: bool,
+}
+/// What came of it.
+struct Opened {
+    /// The streams it was for, and the microphone chosen then.
+    revision: u64,
+    asked: Option<String>,
+    /// The choice as it is now (see [`open_input_stream`]).
+    wanted: Option<String>,
+    input: Result<Input, InputError>,
+}
+impl Opener {
+    fn start(gate: &Arc<Gate>) -> Self {
+        let gate = gate.clone();
+        Self::with(move |wanted, revision| open_input_stream(&cpal::default_host(), wanted, &gate, revision))
+    }
+    fn with(mut open: impl FnMut(&mut Option<String>, u64) -> Result<Input, InputError> + Send + 'static) -> Self {
+        let (ask, asked) = mpsc::channel::<(u64, Option<String>)>();
+        let (send, opened) = mpsc::channel();
+        let thread = std::thread::Builder::new().name("rustcord-microphone".into()).spawn(move || {
+            while let Ok((revision, asked)) = asked.recv() {
+                let mut wanted = asked.clone();
+                let input = open(&mut wanted, revision);
+                if send.send(Opened { revision, asked, wanted, input }).is_err() {
+                    break;
+                }
+            }
+        });
+        if let Err(error) = thread {
+            log::warn!("voice audio: no thread to open the microphone on: {error}");
+        }
+        Self { ask, opened, busy: false }
+    }
+    fn ask(&mut self, revision: u64, wanted: Option<String>) {
+        self.busy = self.ask.send((revision, wanted)).is_ok();
+    }
+    /// What came of the last one asked for, once.
+    fn arrived(&mut self) -> Option<Opened> {
+        let opened = self.opened.try_recv().ok()?;
+        self.busy = false;
+        Some(opened)
     }
 }
 /// Open the chosen microphone, falling back to the system default when it is unplugged
@@ -1864,6 +1932,30 @@ mod tests {
         assert!(!chosen_device_changed(Some("default"), Some("mic"), || Some("default".into()), |_| false));
         assert!(chosen_device_changed(Some("a"), Some("mic"), || Some("b".into()), |_| false));
         assert!(!chosen_device_changed(None, Some("mic"), || None, |_| true));
+    }
+
+    /// A microphone that takes its time to refuse must not hold up the call (every few
+    /// seconds everybody was silent for half a second).
+    #[test]
+    fn opening_the_microphone_again_keeps_nobody_waiting() {
+        let mut opener = Opener::with(|wanted, _| {
+            std::thread::sleep(Duration::from_millis(150));
+            *wanted = None;
+            Err("it doesn't open".into())
+        });
+        let asked = Instant::now();
+        opener.ask(7, Some("headset".into()));
+        assert!(opener.busy && opener.arrived().is_none());
+        assert!(asked.elapsed() < Duration::from_millis(100));
+        let opened = loop {
+            if let Some(opened) = opener.arrived() {
+                break opened;
+            }
+            assert!(asked.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!opener.busy && opened.input.is_err());
+        assert_eq!((opened.revision, opened.asked.as_deref(), opened.wanted), (7, Some("headset"), None));
     }
 
     #[test]

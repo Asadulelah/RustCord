@@ -10,7 +10,7 @@
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 /// How long a microphone may be silent before it is looked into.
@@ -92,8 +92,10 @@ pub(crate) struct Watch {
     done: bool,
 }
 
+/// It is open on a thread of its own, which waits until this is dropped: opening it can take
+/// a while, and the call goes on.
 struct Second {
-    _stream: Option<cpal::Stream>,
+    _open: mpsc::Sender<()>,
     /// It got loud [`ENOUGH`].
     loud: Arc<AtomicBool>,
 }
@@ -116,7 +118,7 @@ impl Watch {
         let Some(second) = &self.second else {
             if self.opened.elapsed() >= SILENT {
                 // (One that is used without them already is just quiet.)
-                self.second = find().filter(|device| !known(device)).and_then(|device| listen_without_effects(&device));
+                self.second = find().filter(|device| !known(device)).and_then(listen_without_effects);
                 self.done = self.second.is_none();
             }
             return false;
@@ -132,16 +134,27 @@ impl Watch {
 }
 
 /// Listens to `device` without its effects, only for how loud it is.
-fn listen_without_effects(device: &cpal::Device) -> Option<Second> {
-    let bare = without_effects(device)?;
+fn listen_without_effects(device: cpal::Device) -> Option<Second> {
+    let bare = without_effects(&device)?;
     let loud = Arc::new(AtomicBool::new(false));
-    let opened = crate::audio::first_that_opens(&bare, |config| {
+    let (open, over) = mpsc::channel::<()>();
+    let heard = loud.clone();
+    let listen = move || {
+        let _stream = open_bare(&bare, &heard);
+        let _ = over.recv();
+    };
+    std::thread::Builder::new().name("rustcord-microphone-2".into()).spawn(listen).ok()?;
+    Some(Second { _open: open, loud })
+}
+
+fn open_bare(bare: &cpal::Device, loud: &Arc<AtomicBool>) -> Option<cpal::Stream> {
+    let opened = crate::audio::first_that_opens(bare, |config| {
         let meter = Meter::new(config.sample_rate() as usize / 100 * usize::from(config.channels()), loud.clone());
-        let stream_config = crate::audio::input_stream_config(&bare, config);
+        let stream_config = crate::audio::input_stream_config(bare, config);
         let stream = match config.sample_format() {
-            cpal::SampleFormat::F32 => meter.stream::<f32>(&bare, stream_config),
-            cpal::SampleFormat::I16 => meter.stream::<i16>(&bare, stream_config),
-            cpal::SampleFormat::I32 => meter.stream::<i32>(&bare, stream_config),
+            cpal::SampleFormat::F32 => meter.stream::<f32>(bare, stream_config),
+            cpal::SampleFormat::I16 => meter.stream::<i16>(bare, stream_config),
+            cpal::SampleFormat::I32 => meter.stream::<i32>(bare, stream_config),
             _ => return Err("its sample format is not supported".into()),
         }?;
         stream.play()?;
@@ -150,7 +163,7 @@ fn listen_without_effects(device: &cpal::Device) -> Option<Second> {
     match opened {
         Ok(stream) => {
             log::info!("voice audio: the microphone is silent; listening to it without Windows' sound effects too");
-            Some(Second { _stream: Some(stream), loud })
+            Some(stream)
         }
         Err(error) => {
             log::info!("voice audio: the microphone is silent, and there is none without sound effects ({error})");
@@ -363,7 +376,7 @@ mod tests {
         let host = cpal::default_host();
         for device in host.input_devices().expect("microphones") {
             let name = crate::audio::label(&device);
-            let Some(second) = listen_without_effects(&device) else {
+            let Some(second) = listen_without_effects(device.clone()) else {
                 println!("{name}: not without effects");
                 continue;
             };
