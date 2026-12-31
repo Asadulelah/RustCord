@@ -5,6 +5,7 @@ use super::{format_timestamp, format_unix, human_size, paint_avatar, short_time}
 use super::chat_placeholder::Placeholder;
 use super::emoji_frecency::{QuickPlace, QuickReaction};
 use super::system_lines;
+use eframe::egui::epaint::text::BidiMode;
 use crate::app::{ContextMenu, EditState, RustCord};
 use crate::dates::{Format, Relative, Shown};
 use crate::emoji::twemoji_url;
@@ -567,14 +568,15 @@ fn paint_rtl_selection(ui: &Ui, slot: egui::layers::ShapeIdx, out: &egui::text_e
             let a = first.saturating_sub(row_start);
             let b = (last - row_start).min(row.glyphs.len());
             if a < b && row.x_offset(a) >= row.x_offset(b) {
-                let (x0, x1) = row.glyphs[a..b].iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(x0, x1), g| (x0.min(g.pos.x), x1.max(g.pos.x + g.advance_width)));
-                let rect = Rect::from_min_max(
-                    pos2(out.galley_pos.x + x0, out.galley_pos.y + row.rect.min.y),
-                    pos2(out.galley_pos.x + x1, out.galley_pos.y + row.rect.max.y),
-                )
-                .intersect(clip);
-                if rect.is_positive() {
-                    shapes.push(Shape::rect_filled(rect, 0.0, fill));
+                for (x0, x1) in super::selection::row_spans(row, a..b) {
+                    let rect = Rect::from_min_max(
+                        pos2(out.galley_pos.x + x0, out.galley_pos.y + row.rect.min.y),
+                        pos2(out.galley_pos.x + x1, out.galley_pos.y + row.rect.max.y),
+                    )
+                    .intersect(clip);
+                    if rect.is_positive() {
+                        shapes.push(Shape::rect_filled(rect, 0.0, fill));
+                    }
                 }
             }
         }
@@ -872,6 +874,7 @@ fn subtext_only_at_line_starts_outside_code() {
 fn composer_layout(ui: &Ui, t: &crate::style::Theme, text: &str, picked: &[crate::features::PickedMention], font: FontId, color: Color32, wrap: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap;
+    job.bidi = BidiMode::Start;
     let normal = egui::TextFormat::simple(font.clone(), color);
     let row_h = ui.fonts(|f| f.row_height(&font));
     let picture = egui::TextFormat { line_height: Some(row_h), picture: COMPOSER_EMOJI, ..egui::TextFormat::simple(font.clone(), Color32::TRANSPARENT) };
@@ -899,7 +902,7 @@ fn composer_layout(ui: &Ui, t: &crate::style::Theme, text: &str, picked: &[crate
         if emoji.iter().any(|&(s, _, _)| s == i) {
             job.append(&run, pad(i), picture.clone());
         } else if let Some(&(_, _, c)) = pills.iter().find(|&&(s, n, _)| s <= i && i < s + n) {
-            let format = egui::TextFormat { font_id: crate::style::medium(font.size), color: pill_colors(t, c).0, line_height: Some(row_h), ..Default::default() };
+            let format = egui::TextFormat { isolate: true, font_id: crate::style::medium(font.size), color: pill_colors(t, c).0, line_height: Some(row_h), ..Default::default() };
             job.append(&run, pad(i), format);
         } else {
             while small.peek().is_some_and(|r| r.end <= i) {
@@ -1459,7 +1462,9 @@ fn message_hovered(ui: &Ui, id: Id) -> bool {
 fn role_chip(ui: &mut Ui, t: &crate::style::Theme, glyph: Option<&str>, text: String, size: f32, role: Option<Color32>, gradient: Option<super::role_style::RoleGradient>, interactive: bool) -> Response {
     let fg = role.unwrap_or_else(|| t.brand_shade(if t.gradient.is_some() { Color32::from_rgb(187, 200, 255) } else { Color32::from_rgb(169, 187, 255) }));
     let font = crate::style::medium(size);
-    let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), fg);
+    let mut job = egui::text::LayoutJob::simple(text.clone(), font.clone(), fg, f32::INFINITY);
+    job.bidi = BidiMode::Plaintext;
+    let galley = ui.painter().layout_job(job);
     // A channel's name is drawn as the channel list draws it: its emoji as
     // pictures and its "┃" / "」" separators the way Discord shows them.
     // (Measured with a painter that draws nothing.)
@@ -1480,7 +1485,7 @@ fn role_chip(ui: &mut Ui, t: &crate::style::Theme, glyph: Option<&str>, text: St
     ui.painter().rect_filled(rect, 3.0, bg);
     if let Some(g) = glyph {
         ui.painter().text(pos2(rect.left() + 2.0 + size / 2.0, rect.center().y), Align2::CENTER_CENTER, g, icon_font(size * 0.9), fg);
-        super::paint_text_emoji(ui, ui.painter(), pos2(rect.left() + 2.0 + icon_w, rect.center().y), &text, font, fg);
+        super::paint_emoji_line(ui, ui.painter(), pos2(rect.left() + 2.0 + icon_w, rect.center().y), &text, font, fg, false, Some(rect.right() - 2.0));
     } else if let Some(g) = gradient {
         let over = resp.hovered();
         super::role_style::paint(ui.painter(), pos2(rect.left() + 2.0 + icon_w, rect.center().y - galley.size().y / 2.0), &galley, g, over, over);
@@ -4304,8 +4309,9 @@ impl RustCord {
     /// Mode), Copy Link, Mark Unread, Bookmark, Pin and Create Thread come in
     /// front, the frequent reactions go, and where you may delete the message
     /// a red Delete takes the place of "More". Shift + click on Delete or Pin
-    /// skips the question, and on Reply leaves the ping off.
-    fn hover_toolbar_ui(&self, ui: &mut Ui, m: &Message, rect: Rect, me: Option<Id>, actions: &mut Vec<UiAction>) {
+    /// skips the question, and on Reply leaves the ping off. True when one of
+    /// its buttons took this frame's right-click from the message.
+    fn hover_toolbar_ui(&self, ui: &mut Ui, m: &Message, rect: Rect, me: Option<Id>, actions: &mut Vec<UiAction>) -> bool {
         enum Tool<'a> {
             Plugin(usize, &'a rencord::MessageAction),
             CopyId,
@@ -4327,8 +4333,9 @@ impl RustCord {
         const HAS_THREAD: u64 = 1 << 5;
         // (Discord has none on what only you can see.)
         if m.is_ephemeral() && !m.meta.failed {
-            return;
+            return false;
         }
+        let mut took_right_click = false;
         let t = &self.theme;
         let (ch, id) = (m.channel_id, m.id);
         let live = m.is_live();
@@ -4556,11 +4563,13 @@ impl RustCord {
             });
             if raw && r.secondary_clicked() {
                 ui.ctx().copy_text(m.text_to_copy().unwrap_or_default());
+                took_right_click = true;
             }
             if r.clicked() {
                 actions.push(action);
             }
         }
+        took_right_click
     }
 
     /// The Translate plugin under a message. In the text's place (`below`
@@ -5741,11 +5750,9 @@ impl RustCord {
             // Painted + interacted by hand: `ui.put` would move the layout
             // cursor back up and make the following messages overlap.
             // (Not while picking messages: it would sit on the circle.)
-            if !self.picking && !picked {
-                self.hover_toolbar_ui(ui, m, rect, me, actions);
-            }
+            let taken = !self.picking && !picked && self.hover_toolbar_ui(ui, m, rect, me, actions);
             // (Not when the author's name / avatar took it for the member menu.)
-            if hovered && ui.input(|i| i.pointer.secondary_clicked()) && !actions.iter().any(|a| matches!(a, UiAction::MemberMenu { .. } | UiAction::ThreadMenu(..))) {
+            if hovered && !taken && ui.input(|i| i.pointer.secondary_clicked()) && !actions.iter().any(|a| matches!(a, UiAction::MemberMenu { .. } | UiAction::ThreadMenu(..))) {
                 let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(rect.center());
                 actions.push(UiAction::OpenContext { channel: m.channel_id, msg: m.id, pos });
             }
@@ -6141,6 +6148,7 @@ impl RustCord {
                         ui.fonts(|f| f.layout_job(job))
                     };
                     let pills = ui.painter().add(Shape::Noop);
+                    let rtl_selection = ui.painter().add(Shape::Noop);
                     let mut out = TextEdit::multiline(&mut es.text)
                         .id(id)
                         .frame(false)
@@ -6150,6 +6158,7 @@ impl RustCord {
                         .layouter(&mut layouter)
                         .show(ui);
                     paint_composer_pills(ui, t, pills, &out, &es.text, picked);
+                    paint_rtl_selection(ui, rtl_selection, &out);
                     keep_caret_off_atoms(ui, id, &mut out, &es.text, picked, caret_before.map(|r| r.primary.index));
                     paint_composer_emoji(ui, &out, &es.text, &|_| egui::Vec2::ZERO);
                     super::format_bar::floating(ui, &out, id, &mut es.text, usize::MAX);
@@ -6668,11 +6677,21 @@ impl RustCord {
 
     /// Markdown at a different base size (profile bios use 14px).
     pub(crate) fn render_markdown_sized(&self, ui: &mut Ui, m: &Message, text: &str, base: f32, color: Color32, actions: &mut Vec<UiAction>) {
-        self.render_markdown_with(ui, m, text, base, color, false, actions);
+        self.markdown_layout(ui, m, text, base, color, false, BidiMode::LeftToRight, actions);
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_markdown_with(&self, ui: &mut Ui, m: &Message, text: &str, base: f32, color: Color32, forced: bool, actions: &mut Vec<UiAction>) {
+        self.markdown_layout(ui, m, text, base, color, forced, BidiMode::Plaintext, actions);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_embed_markdown(&self, ui: &mut Ui, m: &Message, text: &str, base: f32, color: Color32, forced: bool, actions: &mut Vec<UiAction>) {
+        self.markdown_layout(ui, m, text, base, color, forced, BidiMode::Start, actions);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn markdown_layout(&self, ui: &mut Ui, m: &Message, text: &str, base: f32, color: Color32, forced: bool, bidi: BidiMode, actions: &mut Vec<UiAction>) {
         // Discord's 14 px text (embeds, bios) sits on exact 18 px lines with
         // 18 px emoji: the rows get that height themselves, with no gaps
         // between them.
@@ -6680,10 +6699,10 @@ impl RustCord {
             let lh = (base * 9.0 / 7.0).round();
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                self.render_blocks(&self.theme, ui, m, text, base, Some(lh), None, color, forced, actions);
+                self.render_blocks(&self.theme, ui, m, text, base, Some(lh), None, color, forced, bidi, actions);
             });
         } else {
-            self.render_blocks(&self.theme, ui, m, text, base, None, None, color, forced, actions);
+            self.render_blocks(&self.theme, ui, m, text, base, None, None, color, forced, bidi, actions);
         }
     }
 
@@ -6693,14 +6712,14 @@ impl RustCord {
     pub(crate) fn render_bio(&self, t: &crate::style::Theme, ui: &mut Ui, m: &Message, text: &str, actions: &mut Vec<UiAction>) {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            self.render_blocks(t, ui, m, text, 14.0, Some(18.0), Some(19.25), t.text_normal, false, actions);
+            self.render_blocks(t, ui, m, text, 14.0, Some(18.0), Some(19.25), t.text_normal, false, BidiMode::LeftToRight, actions);
         });
     }
 
     /// [`Self::render_markdown_with`]'s blocks; `lh` is the fixed line height
     /// of small text.
     #[allow(clippy::too_many_arguments)]
-    fn render_blocks(&self, t: &crate::style::Theme, ui: &mut Ui, m: &Message, text: &str, base: f32, lh: Option<f32>, emoji: Option<f32>, color: Color32, forced: bool, actions: &mut Vec<UiAction>) {
+    fn render_blocks(&self, t: &crate::style::Theme, ui: &mut Ui, m: &Message, text: &str, base: f32, lh: Option<f32>, emoji: Option<f32>, color: Color32, forced: bool, bidi: BidiMode, actions: &mut Vec<UiAction>) {
         let cached = self.parsed(m, text);
         // FakeNitro: its links drawn as the emoji (kept until the end, for
         // their tooltips). Its view is laid over a copy of the cached blocks,
@@ -6738,7 +6757,7 @@ impl RustCord {
                 self.edited_suffix.set(true);
             }
             if !is_quote(Some(block)) {
-                self.render_block(t, ui, m, block, block_index, render_key, first_block, base, emoji_size, lh, color, forced, actions);
+                self.render_block(t, ui, m, block, block_index, render_key, first_block, base, emoji_size, lh, color, forced, bidi, actions);
                 continue;
             }
             // Discord's quote: one 4 px bar (rgb 108,108,118, round ends) down
@@ -6757,7 +6776,7 @@ impl RustCord {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let (bar, _) = ui.allocate_exact_size(vec2(4.0, line), Sense::hover());
                 ui.add_space(12.0);
-                let mut draw = |ui: &mut Ui| self.render_block(t, ui, m, block, block_index, render_key, quote_first, base, emoji_size, lh, quote_color, forced, actions);
+                let mut draw = |ui: &mut Ui| self.render_block(t, ui, m, block, block_index, render_key, quote_first, base, emoji_size, lh, quote_color, forced, bidi, actions);
                 if text && !blank {
                     draw(ui);
                 } else if !blank {
@@ -6783,7 +6802,7 @@ impl RustCord {
     /// One line or code block of a message (what's round a quote's is drawn
     /// by [`Self::render_blocks`]); `first`: the first of the message or quote.
     #[allow(clippy::too_many_arguments)]
-    fn render_block(&self, t: &crate::style::Theme, ui: &mut Ui, m: &Message, block: &Block, block_index: usize, render_key: u64, first_block: bool, base: f32, emoji_size: f32, lh: Option<f32>, color: Color32, forced: bool, actions: &mut Vec<UiAction>) {
+    fn render_block(&self, t: &crate::style::Theme, ui: &mut Ui, m: &Message, block: &Block, block_index: usize, render_key: u64, first_block: bool, base: f32, emoji_size: f32, lh: Option<f32>, color: Color32, forced: bool, bidi: BidiMode, actions: &mut Vec<UiAction>) {
         match block {
             Block::Code { code, lang, spoiler, .. } => {
                 // In a spoiler you haven't opened: covered, as large as it is.
@@ -6893,12 +6912,12 @@ impl RustCord {
                                     ui.painter().rect_filled(Rect::from_center_size(mc, vec2(4.6, 4.6)), 0.0, color);
                                 }
                             }
-                            self.inline_row(t, ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions);
+                            self.inline_row(t, ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, bidi, actions);
                         });
                         // Discord: 22 px lines, 26 px apart.
                         ui.add_space(if lh.is_some() { 4.0 } else { 1.0 });
                     }
-                    _ => self.inline_row(t, ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions),
+                    _ => self.inline_row(t, ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, bidi, actions),
                 }
                 if heading {
                     ui.add_space(6.0);
@@ -7026,6 +7045,7 @@ impl RustCord {
         color: Color32,
         forced: bool,
         heading: bool,
+        bidi: BidiMode,
         actions: &mut Vec<UiAction>,
     ) {
         let row = ui.horizontal_wrapped(|ui| {
@@ -7039,9 +7059,101 @@ impl RustCord {
                 Some(height) => height,
                 None => ui.fonts(|f| f.row_height(&FontId::proportional(size))),
             };
+            let text_style = |text: &String, st: &Style| {
+                let strong = st.bold || heading;
+                let c = if strong && !forced { t.header_primary } else { color };
+                // Discord: bold and headings in gg sans 700, italics in the italic face.
+                let family = if strong && !st.italic && self.markup_semibold.get() {
+                    egui::FontFamily::Name(crate::style::BOLD.into())
+                } else {
+                    crate::style::markup_family(strong, st.italic)
+                };
+                // (A text-style selector left on its own has no glyph.)
+                let shown: std::borrow::Cow<str> = if text.contains(['\u{FE0E}', '\u{FE0F}']) { text.replace(['\u{FE0E}', '\u{FE0F}'], "").into() } else { text.as_str().into() };
+                let mut rt = RichText::new(shown).family(family).size(size).color(c).line_height(lh);
+                if st.underline {
+                    rt = rt.underline();
+                }
+                if st.strike {
+                    rt = rt.strikethrough();
+                }
+                rt
+            };
+            let link_style = |text: &String, style: &Style| {
+                let mut rt = RichText::new(text).family(crate::style::markup_family(style.bold, style.italic)).size(size).color(t.text_link).line_height(lh);
+                if style.underline || super::UNDERLINE_LINKS.load(std::sync::atomic::Ordering::Relaxed) {
+                    rt = rt.underline();
+                }
+                rt
+            };
+            // A browser wraps the paragraph before putting each row in visual
+            // order. Let epaint do both, with one neutral gap per widget. Keep
+            // registering the pieces in reading order for selection and copy.
+            let mixed = bidi != BidiMode::LeftToRight && inlines.iter().any(|inline| match inline {
+                Inline::Text(s, _) | Inline::Link { text: s, .. } => egui::epaint::text::has_right_to_left(s),
+                _ => false,
+            });
+            let mut pieces = Vec::new();
+            if mixed {
+                let mut job = egui::text::LayoutJob::default();
+                job.wrap.max_width = ui.available_width();
+                job.bidi = bidi;
+                let gap = |width: f32| egui::TextFormat {
+                    picture: width, line_height: Some(row_height(ui)), ..egui::TextFormat::simple(FontId::proportional(size), Color32::TRANSPARENT)
+                };
+                for inline in inlines {
+                    let rt = match inline {
+                        Inline::Text(s, st) if st.code && st.spoiler.is_none() => {
+                            RichText::new(s).font(FontId::monospace((size * 0.85).round())).line_height(Some(row_height(ui))).color(color)
+                        }
+                        Inline::Text(s, st) => text_style(s, st),
+                        Inline::Link { text, style, .. } => link_style(text, style),
+                        _ => {
+                            job.append("\u{FFFC}", 0.0, gap(self.inline_width(ui, m, inline, size, emoji_size, heading)));
+                            continue;
+                        }
+                    };
+                    rt.append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
+                }
+                if self.edited_suffix.take() {
+                    let w = ui.painter().layout_no_wrap("(edited)".into(), FontId::proportional(10.5), t.text_muted).size().x;
+                    job.append("\u{FFFC}", 0.0, gap(w + 4.0));
+                }
+                let galley = ui.painter().layout_job(job);
+                let spacing = ui.spacing().item_spacing.y;
+                let height = galley.size().y + spacing * galley.rows.len().saturating_sub(1) as f32;
+                let (area, _) = ui.allocate_exact_size(vec2(galley.size().x, height), Sense::hover());
+                for (n, row) in galley.rows.iter().enumerate() {
+                    let y = area.top() + row.min_y() + n as f32 * spacing;
+                    for run in row.glyphs.chunk_by(|a, b| a.section_index == b.section_index && a.bidi_level == b.bidi_level) {
+                        let g = &run[0];
+                        let index = g.section_index as usize;
+                        let (x, width, piece) = if galley.job.sections[index].format.picture > 0.0 {
+                            (g.pos.x, g.advance_width, None)
+                        } else {
+                            let (x, part) = galley.inline_piece(run);
+                            (x, part.size().x, Some(part))
+                        };
+                        let rect = Rect::from_min_size(pos2(area.left() + x, y), vec2(width, row.height()));
+                        pieces.push((index, rect, piece));
+                    }
+                }
+            }
             let mut covers = Covers::default();
-            for (inline_index, inline) in inlines.iter().enumerate() {
+            for inline_index in 0..if mixed { pieces.len() } else { inlines.len() } {
                 let id = egui::Id::new(("message_inline", render_key, block_index, inline_index));
+                let mut child;
+                let (ui, inline, piece) = if let Some((index, rect, piece)) = pieces.get(inline_index) {
+                    child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(*rect).layout(Layout::left_to_right(Align::Center)));
+                    let Some(inline) = inlines.get(*index) else {
+                        child.add_space(2.0);
+                        self.edited_label(&mut child, m);
+                        continue;
+                    };
+                    (&mut child, inline, piece.clone())
+                } else {
+                    (&mut *ui, &inlines[inline_index], None)
+                };
                 // A mention, an emoji or a time in a spoiler: covered like its
                 // text, or on the same faint tint once that is open.
                 let mut open = None;
@@ -7068,24 +7180,15 @@ impl RustCord {
                 match inline {
                     Inline::Covered(..) => {}
                     Inline::Text(text, st) => {
-                        let strong = st.bold || heading;
-                        let c = if strong && !forced { t.header_primary } else { color };
-                        // Discord: bold and headings in gg sans 700, italics in the italic face.
-                        let family = if strong && !st.italic && self.markup_semibold.get() {
-                            egui::FontFamily::Name(crate::style::BOLD.into())
-                        } else {
-                            crate::style::markup_family(strong, st.italic)
-                        };
-                        // (A text-style selector left on its own has no glyph.)
-                        let shown: std::borrow::Cow<str> = if text.contains(['\u{FE0E}', '\u{FE0F}']) { text.replace(['\u{FE0E}', '\u{FE0F}'], "").into() } else { text.as_str().into() };
-                        let mut rt = RichText::new(shown).family(family).size(size).color(c).line_height(lh);
-                        if st.underline {
-                            rt = rt.underline();
-                        }
-                        if st.strike {
-                            rt = rt.strikethrough();
-                        }
+                        let c = if (st.bold || heading) && !forced { t.header_primary } else { color };
                         if st.code && st.spoiler.is_none() {
+                            if let Some(galley) = piece {
+                                let (r, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                                ui.painter().rect(r.expand(1.0), 4.0, code_fill(), Stroke::new(1.0_f32, crate::style::overlay(0.2)));
+                                super::selection::drawn_text(ui, r.min, &galley, false, id, m.id.0, line);
+                                ui.painter().galley(r.min, galley, c);
+                                continue;
+                            }
                             // Discord's inline code: a rounded chip, 85% size,
                             // broken at spaces onto the next line like Discord's
                             // (each piece one measured widget, so rows wrap).
@@ -7128,6 +7231,7 @@ impl RustCord {
                             }
                             continue;
                         }
+                        let rt = piece.map(egui::WidgetText::Galley).unwrap_or_else(|| text_style(text, st).into());
                         if let Some(k) = st.spoiler {
                             // Discord's spoiler: a 4 px rounded box per line
                             // (solid while hidden, a faint tint once revealed).
@@ -7148,16 +7252,13 @@ impl RustCord {
                     // A link inside a hidden spoiler is hidden with it.
                     Inline::Link { text, style: Style { spoiler: Some(k), .. }, .. } if !self.spoiler_shown((m.id, *k)) => {
                         covers.before(ui);
-                        let rt = RichText::new(text).size(size).line_height(lh);
+                        let rt = piece.map(egui::WidgetText::Galley).unwrap_or_else(|| RichText::new(text).size(size).line_height(lh).into());
                         let (pos, galley, r) = Label::new(rt).selectable(false).sense(Sense::click()).layout_in_ui(ui);
                         covers.add_rows(*k, pos, &galley, true);
                         covers.cover(r, m.id, *k, actions);
                     }
                     Inline::Link { text, url, style } => {
-                        let mut rt = RichText::new(text).family(crate::style::markup_family(style.bold, style.italic)).size(size).color(t.text_link).line_height(lh);
-                        if style.underline || super::UNDERLINE_LINKS.load(std::sync::atomic::Ordering::Relaxed) {
-                            rt = rt.underline();
-                        }
+                        let rt = piece.map(egui::WidgetText::Galley).unwrap_or_else(|| link_style(text, style).into());
                         if style.spoiler.is_some() {
                             covers.before(ui);
                         }

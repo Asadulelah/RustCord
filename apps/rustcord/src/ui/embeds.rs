@@ -765,12 +765,13 @@ impl RustCord {
         let text = ui.painter_at(Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - 56.0, rect.bottom())));
         let mid = if compact { rect.center().y } else { art_rect.top() + 36.0 };
         let provider = e.provider.as_ref().map(|p| p.name.as_str()).unwrap_or("");
-        text.text(pos2(x, mid - 22.0), Align2::LEFT_CENTER, provider, FontId::proportional(11.0), crate::style::rgba(255, 255, 255, 150));
+        let right = Some(rect.right() - 56.0);
+        super::paint_emoji_line(ui, &text, pos2(x, mid - 22.0), provider, FontId::proportional(11.0), crate::style::rgba(255, 255, 255, 150), false, right);
         if let Some(title) = &e.title {
-            super::paint_text_emoji(ui, &text, pos2(x, mid - 4.0), title, bold_font(14.0), Color32::WHITE);
+            super::paint_emoji_line(ui, &text, pos2(x, mid - 4.0), title, bold_font(14.0), Color32::WHITE, false, right);
         }
         if let Some(d) = e.description.as_deref().and_then(|d| d.lines().next()) {
-            super::paint_text_emoji(ui, &text, pos2(x, mid + 15.0), d, FontId::proportional(12.0), crate::style::rgba(255, 255, 255, 170));
+            super::paint_emoji_line(ui, &text, pos2(x, mid + 15.0), d, FontId::proportional(12.0), crate::style::rgba(255, 255, 255, 170), false, right);
         }
         if !compact {
             ui.painter().text(pos2(rect.left() + pad, art_rect.bottom() + 24.0), Align2::LEFT_CENTER, crate::i18n::trf("Press play to load the {provider} player", &[("provider", &provider)]), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 120));
@@ -1148,6 +1149,7 @@ impl RustCord {
                 }
 
                 if !footer_text.is_empty() {
+                    let right = ui.min_rect().right();
                     ui.add_space(8.0);
                     let (text, font) = (footer_text, footer_font);
                     ui.horizontal(|ui| {
@@ -1159,9 +1161,13 @@ impl RustCord {
                         if text_w <= ui.available_width() {
                             // (16 px lines; 20 next to the icon.)
                             let (row, _) = ui.allocate_exact_size(vec2(text_w.ceil(), if ui.min_rect().width() > 1.0 { 20.0 } else { 16.0 }), Sense::hover());
-                            super::paint_text_emoji(ui, ui.painter(), pos2(row.left(), row.center().y), &text, font, t.text_normal);
+                            super::paint_emoji_line(ui, ui.painter(), pos2(row.left(), row.center().y), &text, font, t.text_normal, false, Some(right.max(row.right())));
                         } else {
-                            ui.add(egui::Label::new(RichText::new(text).font(font).line_height(Some(16.0)).color(t.text_normal)).wrap());
+                            let mut job = egui::text::LayoutJob::single_section(text, egui::TextFormat {
+                                line_height: Some(16.0), ..egui::TextFormat::simple(font, t.text_normal)
+                            });
+                            job.bidi = egui::epaint::text::BidiMode::Start;
+                            ui.add(egui::Label::new(job).wrap());
                         }
                     });
                 }
@@ -1196,7 +1202,10 @@ impl RustCord {
             if hovered {
                 text = text.underline();
             }
-            let r = ui.add(egui::Label::new(text).sense(Sense::hover()));
+            let mut job = egui::text::LayoutJob::default();
+            job.bidi = egui::epaint::text::BidiMode::Start;
+            text.append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
+            let r = ui.add(egui::Label::new(job).sense(Sense::hover()));
             if let Some(url) = p.url.as_deref() {
                 if super::leaving::link_clicked(&ui.interact(r.rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand), url) {
                     actions.push(UiAction::OpenUrl(url.to_string()));
@@ -1207,6 +1216,7 @@ impl RustCord {
             ui.add_space(8.0);
             let icon_url = a.proxy_icon_url.clone().or_else(|| a.icon_url.clone()).filter(|u| !u.is_empty());
             let name_w = super::text_emoji_width(ui, &a.name, &bold_font(14.0)).ceil() + if icon_url.is_some() { 32.0 } else { 0.0 };
+            let name_w = if super::emoji_line_bidi(&a.name, &a.name.chars().collect::<Vec<_>>(), false, true).is_some_and(|(rtl, _)| rtl) { w } else { name_w };
             let (row, resp) = ui.allocate_exact_size(vec2(name_w.min(w), if icon_url.is_some() { 24.0 } else { 22.0 }), Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             let mut x = row.left();
@@ -1216,9 +1226,9 @@ impl RustCord {
             }
             let p = ui.painter_at(row);
             let color = t.header_primary;
-            let r = super::paint_text_emoji(ui, &p, pos2(x, row.center().y), &a.name, bold_font(14.0), color);
+            let r = super::paint_emoji_line(ui, &p, pos2(x, row.center().y), &a.name, bold_font(14.0), color, false, Some(row.right()));
             if let Some(url) = a.url.as_deref() {
-                let over = resp.hover_pos().is_some_and(|pos| pos.x >= x && pos.x <= r.right());
+                let over = resp.hover_pos().is_some_and(|pos| pos.x >= x.max(r.left()) && pos.x <= r.right());
                 if over {
                     ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0_f32, color));
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1234,7 +1244,7 @@ impl RustCord {
             let color = if linked { t.text_link } else { t.header_primary };
             // (Discord's embed titles and field names are semibold, not bold.)
             self.markup_semibold.set(true);
-            let r = ui.scope(|ui| self.render_markdown_with(ui, m, &format!("**{}**", title.replace("**", "")), 16.0, color, linked, actions)).response;
+            let r = ui.scope(|ui| self.render_embed_markdown(ui, m, &format!("**{}**", title.replace("**", "")), 16.0, color, linked, actions)).response;
             self.markup_semibold.set(false);
             if let Some(url) = e.url.as_deref() {
                 let click = ui.interact(r.rect, ui.id().with(("embed_title", m.id.0, title.len())), Sense::click());
@@ -1250,7 +1260,7 @@ impl RustCord {
         // Image, video and GIF embeds have no description.
         if let Some(d) = e.description.as_ref().filter(|s| !s.is_empty() && !matches!(parts.kind, "image" | "video" | "gifv")) {
             ui.add_space(8.0);
-            self.render_markdown_with(ui, m, d, 14.0, t.text_normal, false, actions);
+            self.render_embed_markdown(ui, m, d, 14.0, t.text_normal, false, actions);
         }
         // Fields: up to three inline ones share a row, on a 12-column grid
         // with 8 px gaps (so two are halves, three are thirds).
@@ -1306,12 +1316,12 @@ impl RustCord {
         let t = &self.theme;
         if !f.name.trim().is_empty() {
             self.markup_semibold.set(true);
-            self.render_markdown_with(ui, m, &format!("**{}**", f.name.replace("**", "")), 14.0, t.header_primary, false, actions);
+            self.render_embed_markdown(ui, m, &format!("**{}**", f.name.replace("**", "")), 14.0, t.header_primary, false, actions);
             self.markup_semibold.set(false);
             ui.add_space(2.0);
         }
         if !f.value.trim().is_empty() {
-            self.render_markdown_with(ui, m, &f.value, 14.0, t.text_normal, false, actions);
+            self.render_embed_markdown(ui, m, &f.value, 14.0, t.text_normal, false, actions);
         }
     }
 

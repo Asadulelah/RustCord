@@ -157,6 +157,7 @@ pub mod group_dm;
 pub mod autoscroll;
 pub mod scroll;
 pub mod selection;
+mod slider_keys;
 pub mod add_server;
 pub mod request_log;
 mod experimental;
@@ -1570,7 +1571,7 @@ pub fn animated_or_still(ui: &Ui, rect: Rect, animated: Option<&str>, still: &st
 /// Discord's channel names), left edge at `pos.x`, centred on `pos.y`.
 /// Returns the drawn rect.
 pub fn paint_text_emoji(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text: &str, font: FontId, color: Color32) -> Rect {
-    paint_emoji_line(ui, painter, pos, text, font, color, false)
+    paint_emoji_line(ui, painter, pos, text, font, color, false, None)
 }
 
 /// A channel topic on one line, as Discord's header shows it: its emoji
@@ -1580,7 +1581,7 @@ pub fn paint_topic(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, topic: &st
     let one_line = topic.split_whitespace().collect::<Vec<_>>().join(" ");
     let shown = elide_emoji_line(ui, &one_line, &font, max_w, true);
     let cut = shown != one_line;
-    (paint_emoji_line(ui, painter, pos, &shown, font, color, true), cut)
+    (paint_emoji_line(ui, painter, pos, &shown, font, color, true, None), cut)
 }
 
 /// Lays out `add` without letting it widen `ui`: what is too wide (a long name
@@ -1618,14 +1619,23 @@ enum LinePiece {
     Bar { stroke: f32 },
 }
 
-fn paint_emoji_line(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text: &str, font: FontId, color: Color32, custom: bool) -> Rect {
+fn paint_emoji_line(ui: &Ui, painter: &egui::Painter, mut pos: egui::Pos2, text: &str, font: FontId, color: Color32, custom: bool, right: Option<f32>) -> Rect {
     let chars: Vec<char> = text.chars().collect();
     let size = font.size * 1.15;
     // With right-to-left text, each character's bidi level: the pieces are
     // drawn in the order a browser lays the line out (an emoji between two
     // Arabic words goes between them, right to left). None for other text,
     // which is drawn in its own order.
-    let levels = emoji_line_levels(text, &chars, custom);
+    let levels = if let Some(right) = right {
+        emoji_line_bidi(text, &chars, custom, true).map(|(rtl, levels)| {
+            if rtl {
+                pos.x = right - text_emoji_width(ui, text, &font);
+            }
+            levels
+        })
+    } else {
+        emoji_line_levels(text, &chars, custom)
+    };
     let level = |i: usize| levels.as_ref().map_or(0, |l| l[i]);
     // Each piece with its bidi level; text is cut where its direction changes.
     let mut pieces: Vec<(LinePiece, u8)> = Vec::new();
@@ -1757,6 +1767,10 @@ fn paint_emoji_line(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text: &st
 /// custom emoji's `<:name:id>`, or a flag's letters, would run left to right
 /// and split the right-to-left text around it.
 fn emoji_line_levels(text: &str, chars: &[char], custom: bool) -> Option<Vec<u8>> {
+    emoji_line_bidi(text, chars, custom, false).map(|(_, levels)| levels)
+}
+
+fn emoji_line_bidi(text: &str, chars: &[char], custom: bool, plaintext: bool) -> Option<(bool, Vec<u8>)> {
     if !egui::epaint::text::has_right_to_left(text) {
         return None;
     }
@@ -1778,8 +1792,12 @@ fn emoji_line_levels(text: &str, chars: &[char], custom: bool) -> Option<Vec<u8>
         }
         n += 1;
     }
-    let levels = egui::epaint::text::bidi_levels(&line)?;
-    Some(at.into_iter().map(|k| levels[k]).collect())
+    let (rtl, levels) = if plaintext {
+        egui::epaint::text::plaintext_levels(&line)?
+    } else {
+        (false, egui::epaint::text::bidi_levels(&line)?)
+    };
+    Some((rtl, at.into_iter().map(|k| levels[k]).collect()))
 }
 
 /// A joiner (ZWJ, ZWNJ) before a letter that joins (Arabic): it chooses that
