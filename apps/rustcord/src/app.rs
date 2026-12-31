@@ -6251,7 +6251,8 @@ impl RustCord {
             let started = Instant::now();
             match crate::login_view::LoginView::open(frame, &self.ctx, rect, ppp, self.theme.bg_tertiary, proxy) {
                 Ok(v) => {
-                    log::info!("login: login page opened ({} ms)", started.elapsed().as_millis());
+                    let engine = crate::login_view::engine_version().map_or(String::new(), |v| format!(", web engine {v}"));
+                    log::info!("login: login page opened ({} ms{engine})", started.elapsed().as_millis());
                     self.login_view = Some(v);
                     self.login_opened_at = Some(Instant::now());
                     self.warn_before_login();

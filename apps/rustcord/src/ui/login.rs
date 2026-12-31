@@ -20,6 +20,13 @@ impl RustCord {
             let slow = self.login.slow_notice && self.login.notice.is_none() && !choosing;
             let adding = back && self.login.notice.is_none() && !slow;
             let notice = self.login.notice.clone().or_else(|| {
+                let dated = if slow { crate::login_view::dated_engine() } else { None };
+                if let Some(engine) = dated {
+                    return Some(crate::i18n::trf(
+                        "Discord's login page is still empty. The version of {engine} on this computer may be too old for it: update it, then start RustCord again.",
+                        &[("engine", &engine)],
+                    ));
+                }
                 let text = if slow {
                     "Discord's login page is taking a long time to load. If it stays empty, check that discord.com opens in your browser."
                 } else if adding {
