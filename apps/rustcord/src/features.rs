@@ -223,6 +223,9 @@ pub struct ComposeTools {
     /// You clicked away from this channel's message box: it stays without the
     /// cursor until you click it again, type, or change channel.
     pub blurred: Option<Id>,
+    /// Nothing had the keyboard as the last frame ended (egui lets go of a
+    /// text box on Escape before anything can ask whose key it was).
+    pub keys_free: bool,
     /// Discord's "Your message is too long." alert: (the message's length,
     /// the limit, and the channel whose message "Upload as File" turns into
     /// message.txt, offered without Nitro where files may be attached).

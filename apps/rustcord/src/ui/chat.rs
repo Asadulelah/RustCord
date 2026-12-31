@@ -2704,7 +2704,7 @@ impl RustCord {
         let (copy, clear) = self.ctx.input_mut(|i| {
             let before = i.events.len();
             i.events.retain(|e| !matches!(e, egui::Event::Copy));
-            (i.events.len() != before, i.key_pressed(Key::Escape))
+            (i.events.len() != before, i.consume_key(Modifiers::NONE, Key::Escape))
         });
         if copy {
             let picked: Vec<(String, String)> = self
@@ -6164,6 +6164,7 @@ impl RustCord {
                     super::format_bar::floating(ui, &out, id, &mut es.text, usize::MAX);
                     if es.focus {
                         out.response.request_focus();
+                    super::slash::keep_keys(ui, id);
                         es.focus = false;
                     }
                 });
@@ -7435,6 +7436,28 @@ impl RustCord {
         // bars sit on top of the box): "… is typing…" goes above all of it.
         let stack_top = ui.cursor().top();
 
+    /// Escape with nothing to end in the message box. As in Discord, what you
+    /// look at is read (bar and NEW line go) and the chat goes down to its
+    /// newest message; or, with nothing unread, the thread beside it closes.
+    fn escape_chat(&mut self, ch: Id) {
+        let mut news = false;
+        for open in [self.viewport_channel(), self.split_thread()].into_iter().flatten() {
+            if self.new_since.is_some_and(|n| n.channel == open) || self.unread_marker.contains_key(&open) {
+                self.mark_channel_read(open);
+                news = true;
+            }
+            news |= self.store.messages.get(&open).is_some_and(|cm| cm.newer);
+        }
+        if self.over_chat() {
+            return;
+        }
+        if !news && self.split_thread().is_some() {
+            self.thread_panel = None;
+        } else {
+            self.scroll_to_present(ch);
+        }
+    }
+
         // Discord's reply bar (measured in its web app, 2026-11-17): 32 px on
         // top of the box, "Replying to" in 14 px with the name in semibold and
         // its role colour, 16 px in; on the right "@ ON" / "@ OFF" (not for
@@ -7562,16 +7585,16 @@ impl RustCord {
             });
         // Appearance → Chat Box → "Show send message button".
         let mut send_clicked = false;
-        // (With the right-click menu open, Escape just closes the menu.)
-        if focused && self.compose.text_menu.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
+        // (With a menu, popout or dialog up, Escape just closes that.)
+        let escape = ui.input(|i| i.key_pressed(Key::Escape)) && (focused || self.compose.keys_free && self.back_in_composer(ui, ch));
+        if escape && !super::shortcuts::popout_up(ui.ctx()) {
             if self.msg_focus.keyboard {
                 // Discord: in keyboard mode, Escape just ends it.
                 self.msg_focus.keyboard = false;
             } else if self.reply.is_some() {
                 cancel_reply = true;
-            } else if self.new_since.is_some_and(|n| n.channel == ch) || self.unread_marker.contains_key(&ch) {
-                // Discord: Escape marks the channel read (bar and NEW line go).
-                self.mark_channel_read(ch);
+            } else {
+                self.escape_chat(ch);
             }
         }
         if cancel_reply {
@@ -7772,6 +7795,7 @@ impl RustCord {
                     if let Some(range) = kept_selection.filter(|_| out.response.hovered()) {
                         out.state.cursor.set_char_range(Some(range));
                         out.state.clone().store(ui.ctx(), id);
+                    super::slash::keep_keys(ui, id);
                     }
                     paint_composer_pills(ui, &t, pill_backgrounds, &out, &draft, &self.compose.picked);
                     paint_rtl_selection(ui, rtl_selection, &out);
@@ -8124,7 +8148,11 @@ impl RustCord {
             self.compose.blurred = None;
         }
         // Otherwise keep the composer focused, like Discord, unless something else wants focus.
-        let nothing_focused = ui.memory(|m| m.focused().is_none()) && self.compose.blurred != Some(ch);
+        let free = ui.memory(|m| m.focused().is_none());
+        if !ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.compose.keys_free = free;
+        }
+        let nothing_focused = free && self.compose.blurred != Some(ch);
         let overlay = self.settings_open
             || self.shortcuts_open
             || self.server_settings_is_open()

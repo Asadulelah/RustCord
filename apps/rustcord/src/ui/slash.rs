@@ -463,9 +463,9 @@ fn tail_id(ch: Id) -> egui::Id {
     egui::Id::new(("cmd_tail", ch.0))
 }
 
-/// Keeps the keys a pill handles itself (Tab, arrows, Escape) from moving
-/// egui's focus to another widget.
-fn keep_keys(ui: &Ui, id: egui::Id) {
+/// Keeps the keys a text box handles itself (Tab, arrows, Escape) from moving
+/// egui's focus off it.
+pub(super) fn keep_keys(ui: &Ui, id: egui::Id) {
     ui.memory_mut(|m| m.set_focus_lock_filter(id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
 }
 

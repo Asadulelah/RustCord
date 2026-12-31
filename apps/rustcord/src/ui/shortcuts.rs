@@ -605,6 +605,13 @@ impl RustCord {
     /// unread or open, and no threads a channel has folded away. The open
     /// channel counts whatever its kind.
     pub(crate) fn nav_channels(&self, place: Option<Id>) -> Vec<Id> {
+/// Whether a menu, popout or dialog is up (as of the last frame, so also one
+/// that Escape has just closed).
+pub(super) fn popout_up(ctx: &egui::Context) -> bool {
+    let menu = |m: &egui::Memory| m.any_popup_open() || m.layer_ids().any(|l| l.order == Order::Foreground && m.areas().visible_last_frame(&l));
+    ctx.memory(menu) || other_dialog_up(ctx)
+}
+
         use crate::store::ChannelRow;
         let open = |id: Id| Some(id) == self.current_channel;
         let text = |id: Id| open(id) || self.store.channels.get(&id).is_some_and(|c| channel_kind::is_text(c.kind));

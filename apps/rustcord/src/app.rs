@@ -4632,6 +4632,15 @@ impl RustCord {
         }
         let Some(due) = due else { return };
         let textures = crate::net_images::drop_used_between(ctx, &due.stretches);
+    /// Whether something other than the chat is what one looks at: a page,
+    /// a panel, a window over it.
+    pub(crate) fn over_chat(&self) -> bool {
+        use crate::decompress::Surface as S;
+        let around = [S::Video, S::EmbedPlayer, S::Watching, S::GoLive, S::Call];
+        let around = around.iter().fold(0, |bits, s| bits | s.bit());
+        self.open_surfaces() & !around != 0
+    }
+
         // Threads whose memory the dropped pictures were (the decoders) let
         // it go the next time they look, not up to 15 s later.
         crate::diagnostics::release_everywhere();
