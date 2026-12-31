@@ -1026,9 +1026,9 @@ pub struct RustCord {
     /// A profile's open "More" menu.
     pub profile_more: Option<crate::ui::ProfileMore>,
     /// Discord's report window, and what it was asked for while Discord
-    /// hasn't sent the form yet.
+    /// hasn't sent the form yet (the request, and what is reported).
     pub report: Option<crate::ui::report::Report>,
-    pub report_asked: Option<crate::ui::report::About>,
+    pub report_asked: Option<(String, crate::ui::report::About)>,
     /// "Remove Friend" picked on a profile, waiting for its confirmation:
     /// (who, their username).
     pub remove_friend: Option<(Id, String)>,

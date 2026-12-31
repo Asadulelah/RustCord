@@ -26,6 +26,7 @@ use eframe::egui::{
 use rencord::plugins::quest_helper;
 use reqwest::Method;
 use serde_json::Value;
+use std::collections::hash_map::{Entry, HashMap};
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,6 +54,9 @@ pub struct QuestPage {
     claim: Option<ClaimWindow>,
     /// What Discord was asked about which quest, and hasn't answered yet.
     waiting: Vec<(&'static str, Id)>,
+    /// Quests whose watch time is on its way to Discord, and the second it is
+    /// told next. One after the other: its answers come in that order then.
+    telling: HashMap<Id, Option<f64>>,
     /// Rewards the QuestHelper plugin asked for: each one once.
     asked: HashSet<Id>,
     /// "Watch All" (QuestHelper): the videos to play after this one.
@@ -181,6 +185,10 @@ impl RustCord {
     pub fn quest_status(&mut self, status: QuestUserStatus) {
         let Some(Ok(list)) = &mut self.quests else { return };
         let Some(q) = list.quests.iter_mut().find(|q| q.id == status.quest_id) else { return };
+        // (Written before what is known by now: nothing done is taken back.)
+        if (q.completed() && status.completed_at.is_none()) || (q.claimed() && status.claimed_at.is_none()) {
+            return;
+        }
         let finished = !q.completed() && status.completed_at.is_some();
         let name = q.config.messages.quest_name.clone();
         q.user_status = Some(status);
@@ -264,14 +272,18 @@ impl RustCord {
                 }
             }
         }
-        match self.api_take(PROGRESS) {
-            Some(Ok(status)) => {
-                if let Ok(status) = serde_json::from_value(status) {
-                    self.quest_status(status);
-                }
+        let telling: Vec<Id> = self.quest_page.telling.keys().copied().collect();
+        for id in telling {
+            let Some(answer) = self.api_take(&format!("{PROGRESS}:{id}")) else { continue };
+            let next = self.quest_page.telling.remove(&id).flatten();
+            match answer.map(serde_json::from_value) {
+                Ok(Ok(status)) => self.quest_status(status),
+                Ok(Err(_)) => {}
+                Err(e) => self.toast(trf("Discord didn't count that watch time: {e}", &[("e", &e)]), true),
             }
-            Some(Err(e)) => self.toast(trf("Discord didn't count that watch time: {e}", &[("e", &e)]), true),
-            None => {}
+            if let Some(second) = next.filter(|_| self.quest(id).is_some_and(|q| !q.completed())) {
+                self.tell_watched(id, second);
+            }
         }
         if let Some(Ok(v)) = self.api_take(ORBS) {
             self.orbs = v["balance"].as_u64().or(self.orbs);
@@ -362,7 +374,17 @@ impl RustCord {
     }
 
     fn tell_watched(&mut self, quest: Id, second: f64) {
-        self.api(PROGRESS, Method::POST, format!("/quests/{quest}/video-progress"), Some(serde_json::json!({ "timestamp": second })));
+        match self.quest_page.telling.entry(quest) {
+            // (The furthest: a video that starts again by then has still ended.)
+            Entry::Occupied(mut next) => {
+                let furthest = next.get().map_or(second, |next| next.max(second));
+                next.insert(Some(furthest));
+            }
+            Entry::Vacant(first) => {
+                first.insert(None);
+                self.api(&format!("{PROGRESS}:{quest}"), Method::POST, format!("/quests/{quest}/video-progress"), Some(serde_json::json!({ "timestamp": second })));
+            }
+        }
     }
 
     /// Whether the open quest's video may go anywhere: it was watched through.

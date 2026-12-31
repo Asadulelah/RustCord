@@ -24,11 +24,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const WIDTH: f32 = 440.0;
 const PAD: f32 = 24.0;
-/// The two requests' names in RustCord's list of answers. (Each sending has a
-/// number after it: the answer to one from a window closed since, or from a
+/// What the requests' names in RustCord's list of answers start with. (Each has
+/// a number after it: the answer to one from a window closed since, or from a
 /// page gone back from, says nothing about the next.)
-const FORM: &str = "report:form";
-const SEND: &str = "report:send";
+const REPORT: &str = "report:";
 
 /// What is reported.
 pub enum About {
@@ -372,27 +371,32 @@ enum Act {
     DeleteMessage,
 }
 
+/// A request's name.
+fn numbered() -> String {
+    static REQUESTS: AtomicU64 = AtomicU64::new(1);
+    format!("{REPORT}{}", REQUESTS.fetch_add(1, Ordering::Relaxed))
+}
+
 impl RustCord {
     /// "Report Message" and "Report User Profile": asks Discord for the form.
     pub(super) fn open_report(&mut self, about: About) {
-        self.api(FORM, Method::GET, format!("/reporting/menu/{}", about.kind()), None);
-        self.report_asked = Some(about);
+        self.api_results.retain(|tag, _| !tag.starts_with(REPORT));
+        let form = numbered();
+        self.api(&form, Method::GET, format!("/reporting/menu/{}", about.kind()), None);
+        self.report_asked = Some((form, about));
         self.report = None;
     }
 
     /// Discord's answers: the form, and what became of the report.
     fn report_answers(&mut self) {
-        if let Some(answer) = self.api_take(FORM) {
-            if let Some(about) = self.report_asked.take() {
-                match answer {
-                    // (The answer to the question before this one.)
-                    Ok(v) if v["name"].as_str().is_some_and(|name| name != about.kind()) => self.report_asked = Some(about),
-                    Ok(v) => match Form::read(&v) {
-                        Some(form) => self.report = Some(Report { about, form, sending: false, sent: String::new(), failed: false, muted: false, deleted: false }),
-                        None => self.toast(tr("Something went wrong. Try again."), true),
-                    },
-                    Err(e) => self.toast(trf("Couldn't load this: {e}", &[("e", &e)]), true),
-                }
+        let answer = self.report_asked.as_ref().map(|(form, _)| form.clone()).and_then(|form| self.api_take(&form));
+        if let (Some(answer), Some((_, about))) = (&answer, self.report_asked.take_if(|_| answer.is_some())) {
+            match answer {
+                Ok(v) => match Form::read(v) {
+                    Some(form) => self.report = Some(Report { about, form, sending: false, sent: String::new(), failed: false, muted: false, deleted: false }),
+                    None => self.toast(tr("Something went wrong. Try again."), true),
+                },
+                Err(e) => self.toast(trf("Couldn't load this: {e}", &[("e", e)]), true),
             }
         }
         let Some(sent) = self.report.as_ref().map(|r| r.sent.clone()).filter(|sent| !sent.is_empty()) else { return };
@@ -412,9 +416,8 @@ impl RustCord {
     }
 
     fn send_report(&mut self) {
-        static SENDINGS: AtomicU64 = AtomicU64::new(1);
         let Some(r) = &mut self.report else { return };
-        let sent = format!("{SEND}:{}", SENDINGS.fetch_add(1, Ordering::Relaxed));
+        let sent = numbered();
         r.sent.clone_from(&sent);
         let (path, body) = (format!("/reporting/{}", r.about.kind()), r.form.body(&r.about));
         self.api(&sent, Method::POST, path, Some(body));
