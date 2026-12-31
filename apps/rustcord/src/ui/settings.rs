@@ -105,7 +105,9 @@ pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingD
                 SettingValue::Number(n) => n,
                 _ => *min,
             };
-            if ui.add(Slider::new(&mut n, *min..=*max).text(label(ui.visuals().text_color()))).changed() {
+            let r = ui.add(Slider::new(&mut n, *min..=*max).text(label(ui.visuals().text_color())));
+            super::slider_keys::focus(&r);
+            if r.changed() {
                 out = Some(SettingValue::Number(n));
             }
         }
@@ -517,6 +519,9 @@ fn marks_slider(ui: &mut Ui, t: &Theme, title: &str, desc: &str, marks: &[&str],
             picked = Some(i);
         }
     }
+    if let Some(to) = super::slider_keys::moved(ui, &resp, at as f32, n as f32) {
+        picked = Some(to.round() as usize);
+    }
     let at = picked.unwrap_or(at);
     ui.painter().rect_filled(track, 4.0, overlay(0.24));
     for (i, m) in marks.iter().enumerate() {
@@ -547,7 +552,8 @@ fn users_slider(ui: &mut Ui, t: &Theme, at: u32) -> Option<u32> {
         .interact_pointer_pos()
         .filter(|_| resp.dragged() || resp.clicked())
         .map(|p| (((p.x - track.left()) / track.width()).clamp(0.0, 1.0) * MAX as f32).round() as u32)
-        .filter(|n| *n != at);
+        .filter(|n| *n != at)
+        .or_else(|| super::slider_keys::moved(ui, &resp, at as f32, MAX as f32).map(|to| to.round() as u32));
     let at = picked.unwrap_or(at).min(MAX);
     ui.painter().rect_filled(track, 4.0, overlay(0.24));
     for n in (0..=MAX).step_by(5) {
@@ -2156,7 +2162,7 @@ impl RustCord {
         field_label(ui, t, "Notification Volume");
         let w = ui.available_width().min(420.0);
         let r = volume_slider(ui, t, &mut self.prefs.notification_volume, 100.0, w);
-        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+        if super::slider_keys::let_go(&r) {
             self.save_prefs();
             if self.prefs.sounds_allowed() {
                 self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message));
@@ -2807,6 +2813,7 @@ impl RustCord {
         note(ui, t, "Make everything in RustCord bigger or smaller.");
         let mut zoom = ui.ctx().zoom_factor() * 100.0;
         let r = ui.add(Slider::new(&mut zoom, 50.0..=200.0).clamping(egui::SliderClamping::Edits).step_by(10.0).suffix("%"));
+        super::slider_keys::focus(&r);
         if r.drag_stopped() || (r.changed() && !r.dragged()) {
             self.prefs.zoom = (zoom / 100.0).clamp(0.5, 2.0);
             crate::features::apply_zoom(ui.ctx(), self.prefs.zoom);
@@ -4401,7 +4408,7 @@ impl RustCord {
             field_label(ui, t, "Background");
             let width = ui.available_width().min(400.0);
             let r = volume_slider(ui, t, &mut prefs.overlay_chat_solid, 100.0, width);
-            changed |= r.drag_stopped() || (r.changed() && !r.dragged());
+            changed |= super::slider_keys::let_go(&r);
             note(ui, t, "How solid the chat is behind its messages: at 0% only the text is over your game.");
             ui.add_space(16.0);
         }
@@ -4501,7 +4508,7 @@ impl RustCord {
             field_label(ui, t, title);
             let r = volume_slider(ui, t, value, 100.0, w);
             apply |= r.changed();
-            save |= r.drag_stopped() || (r.changed() && !r.dragged());
+            save |= super::slider_keys::let_go(&r);
             ui.add_space(12.0);
         }
         if save {
@@ -4511,19 +4518,19 @@ impl RustCord {
         }
         field_label(ui, t, "Notification Volume");
         let r = volume_slider(ui, t, &mut self.prefs.notification_volume, 100.0, w);
-        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+        if super::slider_keys::let_go(&r) {
             self.save_prefs();
         }
         ui.add_space(12.0);
         field_label(ui, t, "Videos, music and voice messages");
         let mut media = if self.prefs.media_muted { 0.0 } else { self.prefs.media_volume * 100.0 };
         let r = volume_slider(ui, t, &mut media, 100.0, w);
-        if r.changed() || r.drag_stopped() {
+        if r.changed() || super::slider_keys::let_go(&r) {
             self.audio.mix_media(media / 100.0);
             if let Some(video) = &mut self.video_player {
                 video.set_volume(media / 100.0);
             }
-            self.remember_media_volume(!r.dragged());
+            self.remember_media_volume(super::slider_keys::let_go(&r));
         }
     }
 
@@ -4569,7 +4576,7 @@ impl RustCord {
                     if r.changed() {
                         self.voice_ui.apply();
                     }
-                    save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                    save |= super::slider_keys::let_go(&r);
                     if input {
                         ui.add_space(12.0);
                         field_label(ui, t, "Microphone Boost");
@@ -4579,7 +4586,7 @@ impl RustCord {
                         if r.changed() {
                             self.voice_ui.apply();
                         }
-                        save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                        save |= super::slider_keys::let_go(&r);
                     }
                 });
             }
@@ -4602,7 +4609,7 @@ impl RustCord {
         if r.changed() {
             self.send_default_volume();
         }
-        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+        if super::slider_keys::let_go(&r) {
             self.voice_ui.changed();
         }
         note(ui, t, "How loud people in calls are until you change their own User Volume.");
@@ -4781,7 +4788,7 @@ impl RustCord {
                     _ => &mut prefs.join_sounds_volume,
                 };
                 let r = volume_slider(ui, t, value, 100.0, w);
-                if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                if super::slider_keys::let_go(&r) {
                     self.voice_ui.changed();
                     // (A ring loops until it's answered: no preview.)
                     if cue != Cue::Ringing {
@@ -4904,6 +4911,11 @@ pub(super) fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, wi
             resp.mark_changed();
         }
     }
+    if let Some(v) = super::slider_keys::moved(ui, &resp, *value, max) {
+        *value = v;
+        resp.mark_changed();
+    }
+    let moving = resp.dragged() || super::slider_keys::held(&resp);
     let frac = (*value / max).clamp(0.0, 1.0);
     let x = track.left() + frac * track.width();
     let p = ui.painter();
@@ -4915,7 +4927,7 @@ pub(super) fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, wi
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if resp.dragged() {
+    if moving {
         let text = label(*value);
         let g = p.layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE);
         let bubble = Rect::from_center_size(pos2(x, rect.top() - 14.0), g.size() + vec2(12.0, 6.0));
@@ -4923,7 +4935,7 @@ pub(super) fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, wi
         layer.rect_filled(bubble, 4.0, Color32::from_rgb(0x11, 0x12, 0x14));
         layer.galley(bubble.center() - g.size() / 2.0, g, Color32::WHITE);
     }
-    if resp.dragged() {
+    if moving {
         resp
     } else {
         resp.on_hover_text(label(*value))

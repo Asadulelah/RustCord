@@ -690,7 +690,7 @@ impl Default for VoicePrefs {
             skip_hide_own_video_alert: false,
             hide_stream_info: false,
             stream_statistics: false,
-            click_for_grid: false,
+            click_for_grid: true,
             double_click_full_screen: true,
             soundboard_volume: 100.0,
             sound_uses: Default::default(),

@@ -230,7 +230,7 @@ impl RustCord {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("Volume")).size(13.0).color(t.text_muted));
                 let r = volume_slider(ui, t, &mut self.prefs.message_sounds[i].volume, 100.0, 200.0);
-                if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                if super::slider_keys::let_go(&r) {
                     self.save_prefs();
                     play = true;
                 }

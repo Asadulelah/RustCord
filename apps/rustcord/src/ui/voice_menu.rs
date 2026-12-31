@@ -369,6 +369,10 @@ fn paint_slider_bar(ui: &mut Ui, id: egui::Id, track: Rect, value: &mut f32, max
             }
         }
     }
+    if let Some(v) = super::slider_keys::moved(ui, &resp, *value, max) {
+        *value = v;
+        changed = true;
+    }
     let frac = (*value / max).clamp(0.0, 1.0);
     let bar = Rect::from_center_size(track.center(), vec2(track.width(), 4.0));
     let x = travel.left() + frac * travel.width();
@@ -377,7 +381,7 @@ fn paint_slider_bar(ui: &mut Ui, id: egui::Id, track: Rect, value: &mut f32, max
     let knob = pos2(x, track.center().y);
     p.circle_filled(knob + vec2(0.0, 1.0), 8.5, Color32::from_black_alpha(70));
     p.circle_filled(knob, 8.0, Color32::WHITE);
-    if resp.hovered() || resp.dragged() {
+    if resp.hovered() || resp.dragged() || super::slider_keys::held(&resp) {
         // The value in a dark bubble over the grabber.
         let tip = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, id.with("tip")));
         let g = tip.layout_no_wrap(text(*value), label_font(), Color32::WHITE);
@@ -385,7 +389,7 @@ fn paint_slider_bar(ui: &mut Ui, id: egui::Id, track: Rect, value: &mut f32, max
         tip.rect_filled(bubble, 6.0, Color32::from_rgb(0x11, 0x12, 0x14));
         tip.galley(bubble.center() - g.size() / 2.0, g, Color32::WHITE);
     }
-    (changed, resp.drag_stopped() || resp.clicked())
+    (changed, super::slider_keys::let_go(&resp))
 }
 
 /// "Input Level": Discord's tick meter, green up to the microphone level.

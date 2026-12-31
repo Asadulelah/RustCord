@@ -634,12 +634,13 @@ pub(super) fn paint_sticker(ui: &Ui, rect: egui::Rect, id: discord::model::Id, f
     let play = sticker_motion(play, super::sticker_animation(), super::high_performance(), || eframe::pointer_over(ui, rect));
     match sticker_uri(ui.ctx(), id, format, rect.width(), play) {
         Some(uri) => {
-            let img = egui::Image::new(uri).show_loading_spinner(false).maintain_aspect_ratio(true);
+            let img = egui::Image::new(uri).show_loading_spinner(false);
             let img = match tint {
                 Some(c) => img.tint(c),
                 None => img,
             };
-            img.paint_at(ui, rect);
+            // (One that isn't square keeps its shape.)
+            super::paint_contained(ui, rect, img);
         }
         None => {
             ui.painter().rect_filled(rect, 8.0, overlay(0.04));
