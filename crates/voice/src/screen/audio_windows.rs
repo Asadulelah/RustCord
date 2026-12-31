@@ -1661,8 +1661,36 @@ mod native {
             assert!(heard(10, &desktop).is_empty());
         }
 
-        /// The loudest sample captured in about two seconds from one application alone.
-        fn loudest(app: u32) -> f32 {
+        /// What the shared application and RustCord's call play in the tests by hand: tones of
+        /// these pitches, on the output that RUSTCORD_OUTPUT names part of. (One that nobody
+        /// hears, such as a virtual cable's.)
+        const APP: f32 = 500.0;
+        const CALL: f32 = 730.0;
+
+        fn play(pitch: f32) -> cpal::Stream {
+            use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+            let name = std::env::var("RUSTCORD_OUTPUT").expect("RUSTCORD_OUTPUT isn't set");
+            let output = cpal::default_host()
+                .output_devices()
+                .unwrap()
+                .find(|d| d.description().is_ok_and(|d| d.to_string().contains(&name)))
+                .expect("no such output");
+            let config = output.default_output_config().unwrap().config();
+            let (rate, channels) = (config.sample_rate, usize::from(config.channels));
+            let mut n = 0;
+            let fill = move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                for frame in data.chunks_exact_mut(channels) {
+                    frame.fill((std::f32::consts::TAU * pitch * n as f32 / rate as f32).sin() * 0.02);
+                    n = (n + 1) % rate;
+                }
+            };
+            let stream = output.build_output_stream(config, fill, |_| {}, None).unwrap();
+            stream.play().unwrap();
+            stream
+        }
+
+        /// How loud the application's tone and the call's are in two seconds of a share.
+        fn heard(shared: Shared) -> [f32; 2] {
             let (send, mut heard) = tokio::sync::mpsc::channel(1024);
             let input = Samples {
                 send,
@@ -1675,61 +1703,86 @@ mod native {
             let (started, start) = sync_channel(1);
             let worker = {
                 let input = input.clone();
-                std::thread::spawn(move || {
-                    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
-                    let result = include_tree(&input, started, app);
-                    unsafe { CoUninitialize() };
-                    result.map_err(|error| error.code())
-                })
+                std::thread::spawn(move || run(&input, started, shared).map_err(|error| error.code()))
             };
             start.recv_timeout(Duration::from_secs(5)).unwrap();
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_secs(3));
             input.stop.store(true, Ordering::Release);
             worker.join().unwrap().unwrap();
-            let mut loudest = 0.0_f32;
+            let mut left = Vec::new();
             while let Ok(chunk) = heard.try_recv() {
-                loudest = chunk.samples.iter().fold(loudest, |loudest, sample| loudest.max(sample.abs()));
+                left.extend(chunk.samples.iter().step_by(2).copied());
             }
-            loudest
+            let last = &left[left.len().saturating_sub(96_000)..];
+            [APP, CALL].map(|pitch| {
+                let (mut sine, mut cosine) = (0.0, 0.0);
+                for (i, &v) in last.iter().enumerate() {
+                    let angle = f64::from(pitch) * std::f64::consts::TAU * i as f64 / 48_000.0;
+                    sine += f64::from(v) * angle.sin();
+                    cosine += f64::from(v) * angle.cos();
+                }
+                (2.0 * sine.hypot(cosine) / last.len().max(1) as f64) as f32
+            })
         }
 
-        /// What one application plays never reaches the share of another.
-        #[test]
-        #[ignore = "plays a very quiet tone"]
-        fn a_shared_application_is_heard_alone() {
+        /// Runs one of the tests below in a process of its own, which this one started.
+        fn apart(test: &str) -> std::process::Child {
             use std::os::windows::process::CommandExt;
-            let file = std::env::temp_dir().join("rustcord-quiet-tone.wav");
-            let samples: Vec<u8> = (0..48_000_i32)
-                .flat_map(|i| (((f64::from(i) * 440.0 * std::f64::consts::TAU / 48_000.0).sin() * 100.0).round() as i16).to_le_bytes())
-                .collect();
-            let mut wav = b"RIFF".to_vec();
-            wav.extend((36 + samples.len() as u32).to_le_bytes());
-            wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-            wav.extend(48_000_u32.to_le_bytes());
-            wav.extend(96_000_u32.to_le_bytes());
-            wav.extend(b"\x02\0\x10\0data");
-            wav.extend((samples.len() as u32).to_le_bytes());
-            wav.extend(samples);
-            std::fs::write(&file, wav).unwrap();
-            let powershell = |script: String| {
-                std::process::Command::new("powershell")
-                    .args(["-NoProfile", "-Command", &script])
-                    .creation_flags(0x0800_0000)
-                    .spawn()
-                    .unwrap()
-            };
-            let mut playing = powershell(format!("(New-Object Media.SoundPlayer '{}').PlayLooping(); Start-Sleep 60", file.display()));
-            let mut quiet = powershell("Start-Sleep 60".into());
-            std::thread::sleep(Duration::from_secs(3));
-            let (alone, other) = (loudest(playing.id()), loudest(quiet.id()));
+            let test = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", &test])
+                .creation_flags(0x0800_0000)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        }
+
+        /// A window brings what its own application plays, one that RustCord started included
+        /// (here this test is RustCord), and never the call or anybody else's sound.
+        #[test]
+        #[ignore = "plays on the output that RUSTCORD_OUTPUT names"]
+        fn a_shared_window_brings_only_its_own_sound() {
+            let mut playing = apart("plays_for_a_minute");
+            let mut quiet = apart("is_quiet_for_a_minute");
+            let _call = play(CALL);
+            std::thread::sleep(Duration::from_secs(2));
+            let ours = std::process::id();
+            let parent = process_parents().unwrap()[&ours];
+            let shares = [Some(playing.id()), Some(quiet.id()), Some(ours), Some(parent), None];
+            let results = shares.map(|app| heard(Shared::Window(app)));
+            println!("[application, call] of a window of what plays, of another, of RustCord, of what started it, of nobody: {results:?}");
+            let above = apart("the_window_of_what_started_rustcord").wait().unwrap();
             for child in [&mut playing, &mut quiet] {
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            let _ = std::fs::remove_file(&file);
-            println!("the application itself: {alone}, another one: {other}");
-            assert!(alone > 0.0, "the shared application is heard");
-            assert_eq!(other, 0.0, "nothing else is");
+            assert!((results[0][0] - 0.02).abs() < 0.002, "the shared application is heard");
+            assert!(results[0][1] < 1e-5 && results[1..].iter().flatten().all(|&v| v < 1e-5), "nothing else is");
+            assert!(above.success());
+        }
+
+        #[test]
+        #[ignore = "started by the one above"]
+        fn plays_for_a_minute() {
+            let _app = play(APP);
+            std::thread::sleep(Duration::from_secs(60));
+        }
+
+        #[test]
+        #[ignore = "started by the one above"]
+        fn is_quiet_for_a_minute() {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+
+        /// RustCord was started by the application whose window is shared, as by a link in a
+        /// browser: that one's own processes are heard, and the call isn't.
+        #[test]
+        #[ignore = "started by the one above"]
+        fn the_window_of_what_started_rustcord() {
+            let _call = play(CALL);
+            let parent = process_parents().unwrap()[&std::process::id()];
+            let [app, call] = heard(Shared::Window(Some(parent)));
+            assert!((app - 0.02).abs() < 0.002 && call < 1e-5, "{app} {call}");
         }
 
         /// Stale parent ids can loop after id reuse. Unrelated applications in a loop must stay
