@@ -535,7 +535,7 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - Discord's message menu and hover toolbar (hold Shift for its extra buttons and a Delete that
   doesn't ask), the red NEW line and the "new messages since…" bar
 - Messages and profiles reported to Discord, with Discord's own form
-- Hebrew, Arabic and other right-to-left messages start on the right, also while you write them
+- Hebrew, Arabic and other right-to-left messages read from right to left, also while you write them
 - Inbox (Ctrl + I): Unreads, Mentions, Bookmarks, Reminders and Scheduled messages
 - Videos play in the chat; Discord's media viewer, text-file previews and sensitive-media filters
 - Search with Discord's Filters window, sort, history and DM search, kept for each server and DM
