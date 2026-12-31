@@ -1939,6 +1939,8 @@ impl RustCord {
         if picks.is_empty() {
             return;
         }
+        #[cfg(windows)]
+        crate::tray::picks_read();
         use crate::tray::TrayAction;
         for pick in picks {
             match pick {
