@@ -68,6 +68,10 @@ epaint = { path = "crates/vendor/epaint" }
 # changes to its PulseAudio host (marked "RustCord" in
 # crates/vendor/cpal/src/host/pulseaudio).
 cpal = { path = "crates/vendor/cpal" }
+# arboard 3.7.0 that hands copied text over on X11 under every name it offers it
+# by, so programs on Wayland can paste it (see handle_selection_request in
+# crates/vendor/arboard/src/platform/linux/x11.rs).
+arboard = { path = "crates/vendor/arboard" }
 # wreq 0.16.5 that can put a random value in front of the signature algorithms,
 # as Chrome does since 152 (grease_sigalgs_enabled in crates/vendor/wreq/src/tls.rs),
 # and the BoringSSL behind it from its own repository: Chrome's handshake has
