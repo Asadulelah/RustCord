@@ -8,7 +8,7 @@ use super::chat::{spoiler_colors, UiAction};
 use crate::app::RustCord;
 use crate::sensitive::{self as filters, Place, Scan, ScanRequest, BLOCK, BLUR, EXPLICIT, GORE, SHOW};
 use crate::style::{icon, icon_font, medium, overlay, Theme};
-use discord::model::{Attachment, Embed, Id, Message, UnfurledMedia};
+use discord::model::{Attachment, Component, Embed, Id, Message, UnfurledMedia};
 use discord::settings_proto::Leaf;
 use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontId, Rect, Galley, Pos2, Response, Rounding, Sense, Stroke, TextFormat, Ui, Vec2};
 use std::sync::Arc;
@@ -145,14 +145,10 @@ impl RustCord {
     }
 
     /// Covered again: a video of it (`id`: the attachment's, or the message's
-    /// for embeds) stops playing.
+    /// for embeds and components) stops playing.
     fn stop_covered_video(&mut self, id: Id) {
         let Some(url) = self.video_player.as_ref().map(|p| p.url.clone()) else { return };
-        let is = |u: &str| u == url;
-        let plays = |m: &Message| {
-            m.attachments.iter().any(|a| (a.id == id || m.id == id) && (is(&a.url) || is(&a.proxy_url)))
-                || m.id == id && m.embeds.iter().filter_map(|e| e.video.as_ref()).any(|v| is(&v.url) || v.proxy_url.as_deref().is_some_and(is))
-        };
+        let plays = |m: &Message| message_plays_video(m, id, &url);
         let shown = [self.current_channel, self.thread_panel].into_iter().flatten().filter_map(|c| self.store.messages.get(&c)).any(|cm| cm.list.iter().any(plays));
         if shown {
             self.video_player = None;
@@ -785,5 +781,59 @@ mod long_name_tests {
             }
             assert_eq!(levels_width(ui, ["Show", "Blur", "Block"], 485.0), 140.0, "English keeps Discord's width");
         });
+    }
+}
+
+/// Whether `m` owns a playing video at `url` (under attachment/message `id`),
+/// across attachments, embeds, and Components V2 media trees.
+fn message_plays_video(m: &Message, id: Id, url: &str) -> bool {
+    let is = |u: &str| u == url;
+    m.attachments.iter().any(|a| (a.id == id || m.id == id) && (is(&a.url) || is(&a.proxy_url)))
+        || (m.id == id
+            && (m.embeds.iter().filter_map(|e| e.video.as_ref()).any(|v| is(&v.url) || v.proxy_url.as_deref().is_some_and(is))
+                || component_has_media_url(&m.components, url)
+                || m.embeds.iter().any(|e| component_has_media_url(&e.components, url))))
+}
+
+fn component_has_media_url(comps: &[Component], url: &str) -> bool {
+    let matches = |media: &UnfurledMedia| media.url == url || media.proxy_url.as_deref() == Some(url);
+    comps.iter().any(|c| {
+        c.media.as_ref().is_some_and(matches)
+            || c.items.iter().any(|i| matches(&i.media))
+            || c.accessory.as_deref().is_some_and(|a| component_has_media_url(std::slice::from_ref(a), url))
+            || c.component.as_deref().is_some_and(|child| component_has_media_url(std::slice::from_ref(child), url))
+            || component_has_media_url(&c.components, url)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn re_covering_a_sensitive_component_video_stops_playback() {
+        let video = "https://images-ext-1.discordapp.net/external/h/https/example.com/reel.mp4";
+        let m: Message = serde_json::from_value(serde_json::json!({
+            "id": "42",
+            "channel_id": "1",
+            "components": [{
+                "type": 17,
+                "components": [{
+                    "type": 12,
+                    "items": [{
+                        "media": {
+                            "url": "https://example.com/reel.mp4",
+                            "proxy_url": video,
+                            "content_type": "video/mp4"
+                        }
+                    }]
+                }]
+            }]
+        }))
+        .unwrap();
+        assert!(message_plays_video(&m, Id(42), video));
+        assert!(message_plays_video(&m, Id(42), "https://example.com/reel.mp4"));
+        assert!(!message_plays_video(&m, Id(99), video));
+        assert!(!message_plays_video(&m, Id(42), "https://example.com/other.mp4"));
     }
 }

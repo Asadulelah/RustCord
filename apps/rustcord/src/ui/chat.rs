@@ -1292,8 +1292,10 @@ pub(super) fn picture_url(a: &Attachment, w: f32, h: f32) -> String {
         a.url.clone()
     } else {
         let base = super::gif_star::proxied_src(base, moves(a));
-        let sep = if base.contains('?') { '&' } else { '?' };
-        format!("{base}{sep}width={}&height={}", w as u32, h as u32)
+        let transcode = super::embeds::is_discord_proxy(&base)
+            && (super::embeds::needs_webp(&a.filename, a.content_type.as_deref(), moves(a)) || super::embeds::needs_webp(&base, a.content_type.as_deref(), moves(a)));
+        let format = if transcode { "format=webp&" } else { "" };
+        super::embeds::append_query(&base, &format!("{format}width={}&height={}", w as u32, h as u32))
     }
 }
 
@@ -1325,7 +1327,7 @@ fn is_visual(a: &Attachment) -> bool {
 }
 
 /// The size of the copy of a `w` × `h` picture that covers `cell` (no larger than the picture).
-fn cover(w: f32, h: f32, cell: egui::Vec2) -> (f32, f32) {
+pub(super) fn cover(w: f32, h: f32, cell: egui::Vec2) -> (f32, f32) {
     let scale = (cell.x / w.max(1.0)).max(cell.y / h.max(1.0)).min(1.0);
     (w * scale, h * scale)
 }
@@ -4938,12 +4940,7 @@ impl RustCord {
             let r = super::media_image(ui, &url, size, 8.0, a.placeholder.as_deref());
             super::note_media(ui, &r, if base.starts_with("bytes://") { base } else { &a.url }, &a.url);
             // Discord's "ALT" tag: the picture's description on hover.
-            if let Some(alt) = a.description.as_deref().filter(|d| !d.is_empty() && super::IMAGE_ALT.load(std::sync::atomic::Ordering::Relaxed)) {
-                let chip = Rect::from_min_size(pos2(r.rect.left() + 6.0, r.rect.bottom() - 26.0), vec2(34.0, 20.0));
-                ui.painter().rect_filled(chip, 4.0, Color32::from_black_alpha(175));
-                ui.painter().text(chip.center(), Align2::CENTER_CENTER, "ALT", bold_font(12.0), Color32::WHITE);
-                ui.interact(chip, ui.id().with(("alt", a.id)), Sense::hover()).on_hover_text(alt);
-            }
+            super::embeds::paint_alt_badge(ui, r.rect, a.description.as_deref(), ui.id().with(("alt", a.id)));
             if r.clicked() {
                 actions.push(open(a));
             }
@@ -4982,7 +4979,7 @@ impl RustCord {
     /// button, 4 px in from its top right corner (a 20 px icon on
     /// --background-base-low, 5 px corners), which saves the file. A
     /// right-click on the video gives its menu Save Video.
-    fn video_save_button(&self, ui: &mut Ui, video: Rect, url: &str) {
+    pub(super) fn video_save_button(&self, ui: &mut Ui, video: Rect, url: &str) {
         let t = &self.theme;
         super::note_video(ui, video, url);
         let button = Rect::from_min_size(pos2(video.right() - 4.0 - 32.0, video.top() + 4.0), vec2(32.0, 32.0));
@@ -9389,6 +9386,44 @@ mod tests {
             }
         }
         assert!((60.0..300.0).contains(&offset), "offset after jumping: {offset}");
+    }
+
+    #[test]
+    fn unsupported_image_attachments_ask_discord_proxy_for_webp() {
+        let avif = Attachment {
+            filename: "photo.avif".into(),
+            url: "https://cdn.discordapp.com/attachments/1/2/photo.avif?ex=1&is=2&hm=3&".into(),
+            proxy_url: "https://media.discordapp.net/attachments/1/2/photo.avif?ex=1&is=2&hm=3&".into(),
+            content_type: Some("image/avif".into()),
+            width: Some(1000),
+            height: Some(800),
+            ..Default::default()
+        };
+        let u = picture_url(&avif, 400.0, 320.0);
+        assert!(u.contains("format=webp"), "AVIF attachment must ask proxy for WebP: {u}");
+        assert!(!u.contains("&&"), "trailing & must not become &&: {u}");
+
+        let heic = Attachment {
+            filename: "IMG_0001.HEIC".into(),
+            url: "https://cdn.discordapp.com/attachments/1/2/IMG_0001.HEIC?ex=1".into(),
+            proxy_url: "https://media.discordapp.net/attachments/1/2/IMG_0001.HEIC?ex=1".into(),
+            content_type: Some("image/heic".into()),
+            width: Some(1000),
+            height: Some(800),
+            ..Default::default()
+        };
+        assert!(picture_url(&heic, 400.0, 320.0).contains("format=webp"));
+
+        let png = Attachment {
+            filename: "shot.png".into(),
+            url: "https://cdn.discordapp.com/attachments/1/2/shot.png?ex=1&".into(),
+            proxy_url: "https://media.discordapp.net/attachments/1/2/shot.png?ex=1&".into(),
+            content_type: Some("image/png".into()),
+            width: Some(1000),
+            height: Some(800),
+            ..Default::default()
+        };
+        assert_eq!(picture_url(&png, 400.0, 320.0), "https://media.discordapp.net/attachments/1/2/shot.png?ex=1&width=400&height=320");
     }
 }
 
