@@ -192,6 +192,7 @@ impl Store {
         self.members.remove(&key);
         self.old_members.remove(&key);
         self.role_changes.remove(&key);
+        self.presences.left(user, guild);
     }
 
     /// A new session: the gateway tells of nothing from before it any more.

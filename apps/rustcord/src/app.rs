@@ -3287,7 +3287,7 @@ impl RustCord {
                         }
                     }
                     for p in d["presences"].as_array().into_iter().flatten() {
-                        self.store.presence_update(p);
+                        self.store.presence_update(Some(g), p);
                     }
                     // (Asked for by ID, and not in the server.)
                     self.store.absent.extend(d["not_found"].as_array().into_iter().flatten().filter_map(Id::from_value).map(|u| (g, u)));
@@ -3456,20 +3456,21 @@ impl RustCord {
             }
             "STREAM_CREATE" | "STREAM_SERVER_UPDATE" | "STREAM_UPDATE" | "STREAM_DELETE" => self.stream_dispatch(name, &d),
             "PRESENCE_UPDATE" => {
-                self.store.presence_update(&d);
+                self.store.presence_update(Id::from_value(&d["guild_id"]), &d);
                 self.thread_roster_member_changed(&d);
             }
+            "PRESENCES_REPLACE" => self.store.presences_replace(&d),
             "READY_SUPPLEMENTAL" => {
-                // Servers' then friends' copies of each presence; the store
-                // keeps the one Discord would show.
+                // (A list per server, in the order of `guilds`.)
                 let mp = &d["merged_presences"];
-                for g in mp["guilds"].as_array().into_iter().flatten() {
-                    for p in g.as_array().into_iter().flatten() {
-                        self.store.presence_update(p);
+                let servers = d["guilds"].as_array().into_iter().flatten().map(|g| Id::from_value(&g["id"]));
+                for (server, list) in servers.zip(mp["guilds"].as_array().into_iter().flatten()).filter(|(s, _)| s.is_some()) {
+                    for p in list.as_array().into_iter().flatten() {
+                        self.store.presence_update(server, p);
                     }
                 }
                 for p in mp["friends"].as_array().into_iter().flatten() {
-                    self.store.presence_update(p);
+                    self.store.presence_update(None, p);
                 }
                 // Servers' voice states come here, not in READY, with the
                 // members they involve (a list per server, in the same order).
