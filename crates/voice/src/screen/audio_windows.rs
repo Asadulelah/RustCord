@@ -20,6 +20,20 @@ use tokio::sync::mpsc::Sender;
 
 #[cfg(target_os = "windows")]
 pub(super) use native::process_parents;
+#[cfg(target_os = "windows")]
+pub use native::note_what_started_this;
+
+/// The environment variable in which a RustCord tells the one that takes over from it what had
+/// started it (see [`native::ABOVE`]).
+#[cfg(target_os = "windows")]
+const STARTED_BY: &str = "RUSTCORD_STARTED_BY";
+
+/// Tells the RustCord that `successor` starts, which takes over from this one, what had
+/// started this one.
+#[cfg(target_os = "windows")]
+pub fn tell_successor(successor: &mut std::process::Command) {
+    successor.env(STARTED_BY, native::in_words(&native::above()));
+}
 
 /// What is shared, which decides whose sound goes with it.
 #[cfg(target_os = "windows")]
@@ -188,7 +202,7 @@ mod native {
         mem::{ManuallyDrop, size_of},
         os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
         sync::{
-            Mutex, PoisonError,
+            Mutex, OnceLock, PoisonError,
             atomic::AtomicI32,
             mpsc::{SyncSender, sync_channel},
         },
@@ -197,7 +211,7 @@ mod native {
     use windows::{
         Win32::{
             Foundation::{
-                E_ACCESSDENIED, E_FAIL, ERROR_NO_MORE_FILES, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+                E_ACCESSDENIED, E_FAIL, ERROR_NO_MORE_FILES, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
             },
             Media::Audio::{Endpoints::IAudioMeterInformation, *},
             System::{
@@ -213,7 +227,7 @@ mod native {
                     TH32CS_SNAPPROCESS,
                 },
                 Threading::{
-                    CreateEventW, OpenProcess, PROCESS_NAME_WIN32,
+                    CreateEventW, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
                     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
                     WaitForSingleObject,
                 },
@@ -754,7 +768,7 @@ mod native {
         let result = match shared {
             Shared::Screen if build >= EXCLUDE_MIN_BUILD => exclude_tree(input, Some(started)),
             Shared::Screen => each_application(input, started, build, None),
-            Shared::Window(Some(app)) if app != ours => {
+            Shared::Window(Some(app)) if app != ours && !is_explorer(app) => {
                 // (One loopback of a tree with RustCord in it would carry the call.)
                 process_tree(Some(app)).and_then(|parents| {
                     if build >= EXCLUDE_MIN_BUILD && !within_tree(ours, app, &parents) {
@@ -764,8 +778,8 @@ mod native {
                     }
                 })
             }
-            // RustCord's own window plays the call; and what isn't known to be the shared
-            // window's isn't shared with it.
+            // RustCord's own window plays the call, and what isn't surely the shared window's
+            // isn't shared with it.
             Shared::Window(_) => {
                 log::info!("Go Live: the shared window goes without sound");
                 let _ = started.try_send(());
@@ -776,10 +790,74 @@ mod native {
         result
     }
 
+    /// What started RustCord, the nearest first, each with when it was started itself: noted as
+    /// RustCord starts. A program in between can end (RustCord's installer, or the RustCord
+    /// that this one took over from), and the list of processes has lost the link then, but
+    /// Windows goes on counting RustCord among what the ones above it started.
+    static ABOVE: OnceLock<Vec<(u32, u64)>> = OnceLock::new();
+
+    /// Fills [`ABOVE`], while what started RustCord still runs.
+    pub fn note_what_started_this() {
+        let parents = process_parents().unwrap_or_default();
+        let ours = std::process::id();
+        let mut above = Vec::new();
+        let mut child = born(ours);
+        for pid in lineage(ours, &parents).into_iter().skip(1) {
+            let born = born(pid);
+            // (A number that a later process has got since names no parent.)
+            if child.zip(born).is_some_and(|(child, parent)| parent > child) {
+                break;
+            }
+            above.extend(born.map(|born| (pid, born)));
+            child = born.or(child);
+        }
+        // What the RustCord that this one takes over from knew.
+        above.extend(from_words(&std::env::var(super::STARTED_BY).unwrap_or_default()));
+        let _ = ABOVE.set(above);
+    }
+
+    /// When a process was started, which tells it from a later one with its number.
+    fn born(pid: u32) -> Option<u64> {
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        // The owned handle closes the process handle on every path.
+        let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+        let [mut born, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+        unsafe { GetProcessTimes(HANDLE(process.as_raw_handle()), &mut born, &mut ended, &mut kernel, &mut user) }.ok()?;
+        Some(u64::from(born.dwHighDateTime) << 32 | u64::from(born.dwLowDateTime))
+    }
+
+    /// What of [`ABOVE`] still runs.
+    pub(super) fn above() -> Vec<(u32, u64)> {
+        let above = ABOVE.get().map_or(&[][..], Vec::as_slice);
+        above.iter().copied().filter(|&(pid, time)| born(pid) == Some(time)).collect()
+    }
+
+    pub(super) fn in_words(above: &[(u32, u64)]) -> String {
+        above.iter().map(|(pid, born)| format!("{pid}@{born}")).collect::<Vec<_>>().join(" ")
+    }
+
+    fn from_words(words: &str) -> Vec<(u32, u64)> {
+        let one = |word: &str| word.split_once('@').and_then(|(pid, born)| Some((pid.parse().ok()?, born.parse().ok()?)));
+        words.split(' ').filter_map(one).collect()
+    }
+
+    /// Links RustCord with what started it where the list of processes has lost the link.
+    fn put_above(ours: u32, above: &[(u32, u64)], parents: &mut HashMap<u32, u32>) {
+        for &(pid, _) in above {
+            let known = lineage(ours, parents);
+            if !known.contains(&pid) {
+                let last = known.into_iter().rev().find(|pid| parents.contains_key(pid)).unwrap_or(ours);
+                parents.insert(last, pid);
+            }
+        }
+    }
+
     /// The parent of each process. A shared application stands by itself there, whoever
     /// started it: a link opened in RustCord can have started the browser.
     fn process_tree(app: Option<u32>) -> Result<HashMap<u32, u32>> {
-        process_parents().map(|parents| on_its_own(app, parents))
+        let mut parents = process_parents()?;
+        put_above(std::process::id(), &above(), &mut parents);
+        Ok(on_its_own(app, parents))
     }
 
     fn on_its_own(app: Option<u32>, mut parents: HashMap<u32, u32>) -> HashMap<u32, u32> {
@@ -789,8 +867,14 @@ mod native {
         parents
     }
 
+    /// Whether `pid` is File Explorer. It starts whatever is opened from the desktop and the
+    /// Start menu, so its process tree plays nearly everything, and a folder's window nothing.
+    fn is_explorer(pid: u32) -> bool {
+        program(pid).is_some_and(|name| name.eq_ignore_ascii_case("explorer.exe"))
+    }
+
     /// Whether what `pid` plays is the shared application's: it is in its process tree, and not
-    /// in RustCord's. An application that started RustCord (File Explorer, a browser) may have
+    /// in RustCord's. An application that started RustCord (a browser, by a link) may have
     /// started anything else that plays as well, so there only its own program counts.
     fn belongs(pid: u32, app: u32, ours: u32, parents: &HashMap<u32, u32>, program: impl Fn(u32) -> Option<String>) -> bool {
         within_tree(pid, app, parents)
@@ -1281,12 +1365,13 @@ mod native {
     /// The applications to capture now, each with whether it is playing audio. RustCord, what
     /// it started and what started it are left out, so its own playback is never captured. Not
     /// learning the sessions or the process tree is an error: capturing without the tree
-    /// could pick up RustCord's own audio. With `app`, only what belongs to it.
+    /// could pick up RustCord's own audio. File Explorer's is everything it started, whether
+    /// RustCord is known to be among it or not. With `app`, only what belongs to it.
     fn applications(ours: u32, descendants: &mut HashSet<u32>, app: Option<u32>) -> Result<HashMap<u32, bool>> {
         let mut sessions = render_sessions()?;
         let parents = process_tree(app)?;
-        let mut engines: HashMap<u32, bool> = HashMap::new();
-        sessions.retain(|&(pid, _)| !*engines.entry(pid).or_insert_with(|| is_audio_engine(pid)));
+        let mut left_out: HashMap<u32, bool> = HashMap::new();
+        sessions.retain(|&(pid, _)| !*left_out.entry(pid).or_insert_with(|| is_audio_engine(pid) || is_explorer(pid)));
         // What RustCord started stays excluded after its parent exits and orphans it.
         track_descendants(ours, &parents, descendants);
         sessions.retain(|&(pid, _)| !descendants.contains(&pid));
@@ -1630,12 +1715,38 @@ mod native {
             assert_eq!(select_roots(&[3], 10, &tree), vec![3]);
         }
 
+        /// What started RustCord stays above it when a program in between is gone: the installer
+        /// that a browser opened, or the RustCord that this one took over from.
+        #[test]
+        fn what_started_rustcord_stays_above_it() {
+            // The browser (12, with 13) opened the installer (9, gone), and that RustCord (10).
+            let lost = [(12, 1), (13, 12), (10, 9), (4, 1), (1, 0)];
+            assert!(!within_tree(10, 12, &parents(&lost)));
+            let mut tree = parents(&lost);
+            put_above(10, &[(12, 5), (1, 3)], &mut tree);
+            assert_eq!(lineage(10, &tree), vec![10, 12, 1]);
+            assert_eq!(select_roots(&[1, 4, 12, 13], 10, &tree), vec![4, 13]);
+            // Nothing changes where the list of processes knows it all.
+            let mut whole = parents(&[(10, 12), (12, 1), (1, 0)]);
+            let before = whole.clone();
+            put_above(10, &[(12, 5), (1, 3)], &mut whole);
+            assert_eq!(whole, before);
+            // It is handed on in words, and what isn't understood is nobody.
+            let above = [(12, 134_000_000_000_000_000), (1, 7)];
+            assert_eq!(from_words(&in_words(&above)), above);
+            assert!(from_words(&in_words(&[])).is_empty() && from_words("12 @ x@1 7@").is_empty());
+            // What started this test was started before it.
+            let ours = std::process::id();
+            let parent = process_parents().unwrap()[&ours];
+            assert!(born(parent).is_none_or(|parent| parent <= born(ours).unwrap()));
+        }
+
         /// A shared window brings what its own application plays, whoever started which, and
         /// never what RustCord does.
         #[test]
         fn a_shared_application_brings_only_its_own_sound() {
             let names = [
-                (1, "explorer.exe"), (2, "Explorer.exe"), (4, "game.exe"), (5, "helper.exe"), (6, "music.exe"),
+                (1, "launcher.exe"), (2, "Launcher.exe"), (4, "game.exe"), (5, "helper.exe"), (6, "music.exe"),
                 (10, "rustcord.exe"), (11, "webview.exe"), (12, "browser.exe"), (13, "browser.exe"),
             ];
             let program = |pid: u32| names.iter().find(|(id, _)| *id == pid).map(|(_, name)| name.to_string());
@@ -1646,8 +1757,8 @@ mod native {
                 let own: Vec<u32> = all.iter().copied().filter(|&pid| belongs(pid, app, 10, &tree, program)).collect();
                 select_roots(&own, 10, &tree)
             };
-            // File Explorer (1) started a second one, a game with a helper, music, and RustCord
-            // (10) with its helper (11), in which a link opened the browser (12, 13).
+            // A launcher (1) started a second one, a game with a helper, music, and RustCord (10)
+            // with its helper (11), in which a link opened the browser (12, 13).
             let desktop = [(1, 0), (2, 1), (4, 1), (5, 4), (6, 1), (10, 1), (11, 10), (12, 10), (13, 12)];
             assert_eq!(heard(4, &desktop), vec![4]);
             assert_eq!(heard(6, &desktop), vec![6]);
@@ -1731,6 +1842,7 @@ mod native {
             let test = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
             std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--ignored", "--exact", &test])
+                .env("RUSTCORD_TEST_STARTER", std::process::id().to_string())
                 .creation_flags(0x0800_0000)
                 .stdout(std::process::Stdio::null())
                 .spawn()
@@ -1744,21 +1856,23 @@ mod native {
         fn a_shared_window_brings_only_its_own_sound() {
             let mut playing = apart("plays_for_a_minute");
             let mut quiet = apart("is_quiet_for_a_minute");
-            let _call = play(CALL);
+            let call = play(CALL);
             std::thread::sleep(Duration::from_secs(2));
             let ours = std::process::id();
             let parent = process_parents().unwrap()[&ours];
             let shares = [Some(playing.id()), Some(quiet.id()), Some(ours), Some(parent), None];
             let results = shares.map(|app| heard(Shared::Window(app)));
             println!("[application, call] of a window of what plays, of another, of RustCord, of what started it, of nobody: {results:?}");
+            drop(call);
             let above = apart("the_window_of_what_started_rustcord").wait().unwrap();
+            let restarted = apart("restarts").wait().unwrap();
             for child in [&mut playing, &mut quiet] {
                 let _ = child.kill();
                 let _ = child.wait();
             }
             assert!((results[0][0] - 0.02).abs() < 0.002, "the shared application is heard");
             assert!(results[0][1] < 1e-5 && results[1..].iter().flatten().all(|&v| v < 1e-5), "nothing else is");
-            assert!(above.success());
+            assert!(above.success() && restarted.success());
         }
 
         #[test]
@@ -1779,9 +1893,43 @@ mod native {
         #[test]
         #[ignore = "started by the one above"]
         fn the_window_of_what_started_rustcord() {
+            note_what_started_this();
             let _call = play(CALL);
-            let parent = process_parents().unwrap()[&std::process::id()];
-            let [app, call] = heard(Shared::Window(Some(parent)));
+            let starter = std::env::var("RUSTCORD_TEST_STARTER").unwrap().parse().unwrap();
+            let [app, call] = heard(Shared::Window(Some(starter)));
+            std::fs::write(std::env::temp_dir().join("rustcord-test-restarted.txt"), format!("{app} {call}")).unwrap();
+            assert!((app - 0.02).abs() < 0.002 && call < 1e-5, "{app} {call}");
+        }
+
+        /// RustCord started itself anew since, and only what it was told links it to that
+        /// application.
+        #[test]
+        #[ignore = "started by the one above"]
+        fn restarts() {
+            note_what_started_this();
+            let told = std::env::temp_dir().join("rustcord-test-restarted.txt");
+            let _ = std::fs::remove_file(&told);
+            let again = module_path!().split_once("::").unwrap().1.to_string() + "::the_window_of_what_started_rustcord";
+            // (`start /b` leaves it without a parent as soon as cmd is through.)
+            let exe = std::env::current_exe().unwrap();
+            let mut successor = std::process::Command::new("cmd");
+            super::super::tell_successor(&mut successor);
+            let status = successor
+                .args(["/c", "start", "/b", ""])
+                .arg(&exe)
+                .args(["--ignored", "--exact", &again])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end && !told.exists() {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let result = std::fs::read_to_string(&told).unwrap();
+            let (app, call) = result.split_once(' ').unwrap();
+            let (app, call): (f32, f32) = (app.parse().unwrap(), call.parse().unwrap());
+            println!("after a restart: [{app}, {call}]");
             assert!((app - 0.02).abs() < 0.002 && call < 1e-5, "{app} {call}");
         }
 

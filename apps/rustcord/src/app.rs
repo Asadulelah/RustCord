@@ -168,6 +168,8 @@ pub fn start_successor(exe: std::path::PathBuf, more: &[&str]) -> std::io::Resul
     let mut cmd = crate::linux::desktop_command(exe);
     #[cfg(not(target_os = "linux"))]
     let mut cmd = std::process::Command::new(exe);
+    #[cfg(windows)]
+    voice::tell_successor(&mut cmd);
     cmd.args(args).spawn().map(drop)
 }
 

@@ -103,6 +103,10 @@ pub use audio::{call_input_level_db, call_microphone_problem, MicrophoneProblem}
 pub use mic_app::AppAudio;
 pub use ogg_opus::{OPUS_RATE, OggOpus};
 pub use regions::{RegionLatency, RegionServers, rank_regions};
+/// What started RustCord, so that a shared window of it never brings the call: noted at the
+/// start, and handed on to a RustCord that takes over from this one.
+#[cfg(target_os = "windows")]
+pub use screen::{note_what_started_this, tell_successor};
 pub use voice_message::{Recorder as VoiceMessageRecorder, Recording as VoiceMessage, Source as VoiceMessageSource, Status as VoiceMessageStatus};
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
