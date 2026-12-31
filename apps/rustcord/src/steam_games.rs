@@ -22,9 +22,27 @@ pub(super) fn game(id: u32, name: &str) -> bool {
 
 /// Whether a path below a library's `steamapps/common/` (lowercase, with `/`)
 /// is a game's, not one of the tools and runtimes that are there as well.
-pub(super) fn game_folder(path: &str) -> bool {
+#[cfg(target_os = "linux")]
+fn game_folder(path: &str) -> bool {
     let tools = ["proton ", "steamlinuxruntime", "steamworks shared/", "steamvr/", "steam controller configs/"];
     !tools.iter().any(|tool| path.starts_with(tool))
+}
+
+/// Whether the program at `path` is one of the game with this number: it runs
+/// from the folder that Steam's note about the game names, which lies beside
+/// the games' folders. (Other programs run from there too: Wallpaper Engine
+/// does so all day.)
+pub(super) fn installed_in(path: &str, app: u32) -> bool {
+    use std::io::Read;
+    const COMMON: &str = "/steamapps/common/";
+    let path = path.replace('\\', "/");
+    // (Lowercase in ASCII only: the places stay the same.)
+    let Some(at) = path.to_ascii_lowercase().find(COMMON) else { return false };
+    let notes = path.get(..at + "/steamapps/".len());
+    let Some((notes, (folder, _))) = notes.zip(path.get(at + COMMON.len()..).and_then(|p| p.split_once('/'))) else { return false };
+    let mut note = String::new();
+    let read = std::fs::File::open(format!("{notes}appmanifest_{app}.acf")).is_ok_and(|file| file.take(1 << 20).read_to_string(&mut note).is_ok());
+    read && vdf_value(&note, "installdir").is_some_and(|dir| dir.to_lowercase() == folder.to_lowercase())
 }
 
 #[derive(Default)]
@@ -100,13 +118,18 @@ impl Steam {
     }
 }
 
-/// Read quoted VDF tokens, skipping comments and escaped quotes inside
-/// values. A game's own "Running" flag isn't the client's RunningAppID.
+/// A game's own "Running" flag isn't the client's RunningAppID.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
-fn running_app(mut text: &str) -> Option<u32> {
+fn running_app(text: &str) -> Option<u32> {
+    vdf_value(text, "RunningAppID")?.parse().ok().filter(|&id| id != 0)
+}
+
+/// The first value of this name in one of Steam's files. Reads quoted VDF
+/// tokens, skipping comments and escaped quotes inside values.
+fn vdf_value<'a>(mut text: &'a str, name: &str) -> Option<&'a str> {
     text = text.trim_start_matches('\u{feff}');
     let mut key = true;
-    let mut want_id = false;
+    let mut wanted = false;
     loop {
         text = text.trim_start();
         if let Some(comment) = text.strip_prefix("//") {
@@ -115,7 +138,7 @@ fn running_app(mut text: &str) -> Option<u32> {
         }
         if text.starts_with(['{', '}']) {
             key = true;
-            want_id = false;
+            wanted = false;
             text = text.get(1..)?;
             continue;
         }
@@ -127,10 +150,10 @@ fn running_app(mut text: &str) -> Option<u32> {
             b == b'"'
         })?;
         let token = text.get(..end)?;
-        if want_id {
-            return token.parse().ok().filter(|&id| id != 0);
+        if wanted {
+            return Some(token);
         }
-        want_id = key && token.eq_ignore_ascii_case("RunningAppID");
+        wanted = key && token.eq_ignore_ascii_case(name);
         key = !key;
         text = text.get(end + 1..)?;
     }

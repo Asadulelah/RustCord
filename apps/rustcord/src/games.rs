@@ -472,10 +472,9 @@ impl Process {
         self.path.as_deref().map(list_form).or_else(|| os::path(self.pid).map(|s| list_form(&s)))
     }
 
-    /// Whether it runs from a game's folder in a Steam library. (Steam's own
-    /// tools and runtimes are in such folders too.)
-    fn in_steam_library(&self) -> bool {
-        self.full_path().is_some_and(|path| path.split_once("/steamapps/common/").is_some_and(|(_, game)| steam_games::game_folder(game)))
+    /// Whether it is a program of the Steam game with this number.
+    fn of_steam_app(&self, app: u32) -> bool {
+        self.path.clone().or_else(|| os::path(self.pid)).is_some_and(|path| steam_games::installed_in(&path, app))
     }
 
     /// The last folder of its path, and its name (see [`Playing::exe_path`]).
@@ -505,10 +504,10 @@ fn scan(processes: &[Process], catalog: &Catalog, games: &[Registered], before: 
     });
     if let Some((app, process, id, name)) = listed {
         // Its process: the one Steam named, a program of that game in
-        // Discord's list, or the one that runs from a Steam library.
+        // Discord's list, or one that runs from the game's folder.
         let matched = process
             .or_else(|| processes.iter().find(|p| p.listed(catalog).is_some_and(|(other, _)| other == id) && users(p.pid)))
-            .or_else(|| processes.iter().find(|p| p.in_steam_library() && users(p.pid)));
+            .or_else(|| processes.iter().find(|p| p.of_steam_app(app) && users(p.pid)));
         if let Some(p) = matched {
             if games.iter().any(|g| g.application_id.is_none() && g.exe == p.name) {
                 return found;
@@ -1196,14 +1195,23 @@ mod tests {
         let by_pid = scan(&renamed, &catalog, &[], Some(&both), |_| true, Some((570, renamed.first()))).unwrap();
         assert_eq!(by_pid.activity(), first.activity());
         assert_eq!(by_pid.exe, "other");
-        // Known by its number alone, and one program runs from a Steam library.
-        let at = |name: &str, path: &str| Process { wine: false, name: name.into(), path: Some(path.into()), pid: 43 };
-        let library = [
-            at("wineserver", "/games/steamapps/common/Proton 9.0/files/bin/wineserver"),
-            at("game.exe", r"E:\Steam\steamapps\common\dota 2 beta\game.exe"),
+        // Known by its number alone, among other programs from Steam's library.
+        let library = std::env::temp_dir().join(format!("rustcord-steam-{}", std::process::id()));
+        std::fs::create_dir_all(library.join("SteamApps")).unwrap();
+        for (app, folder) in [(431960, "wallpaper_engine"), (570, "Dota 2 Beta")] {
+            let note = format!(r#""AppState" {{ "appid" "{app}" "name" "Something" "installdir" "{folder}" "InstalledDepots" {{ }} }}"#);
+            std::fs::write(library.join(format!("SteamApps/appmanifest_{app}.acf")), note).unwrap();
+        }
+        let at = |pid: u32, name: &str, path: &str| Process { wine: false, name: name.into(), path: Some(library.join("SteamApps/common").join(path).to_string_lossy().into_owned()), pid };
+        let programs = [
+            at(41, "wallpaper64.exe", "wallpaper_engine/wallpaper64.exe"),
+            at(43, "game.exe", "dota 2 beta/game.exe"),
         ];
-        let found = scan(&library, &catalog, &[], None, |_| true, Some((570, None))).unwrap();
+        let found = scan(&programs, &catalog, &[], None, |_| true, Some((570, None))).unwrap();
+        let alone = scan(&programs[..1], &catalog, &[], None, |_| true, Some((570, None))).unwrap();
+        let _ = std::fs::remove_dir_all(&library);
         assert_eq!((found.exe.as_str(), found.exe_path.as_str(), found.pid), ("game.exe", "dota 2 beta/game.exe", 43));
+        assert_eq!((alone.exe.as_str(), alone.pid), ("steam://run/570", u32::MAX));
         assert!(!steam_games::client(&programs, |_| true));
         assert!(!steam_games::client(&[process("steam.exe")], |_| false));
         assert!(steam_games::client(&[process("steam_osx")], |_| true));

@@ -322,11 +322,20 @@ fn all_down((key, mods): (u32, u32), key_down: impl Fn(u32) -> bool) -> bool {
     key_down(key) && (with == 0 || key_down(with)) && MOUSE_BUTTONS.into_iter().all(|vk| mods & button_bit(vk) == 0 || key_down(vk))
 }
 
-/// Whether a toggle keybind (System → Custom Keybinds) is this key with
+/// Whether a toggle keybind (System → Custom Keybinds) answers this key with
 /// exactly these `overlay::MOD_*` modifiers. RustCord's own shortcut on it
 /// then stays quiet: both would answer the one press.
 pub fn is_toggle(vk: u32, mods: u32) -> bool {
-    vk != 0 && TOGGLE_KEYS.iter().any(|slot| slot.load(Ordering::Acquire) == (vk & 0xffff) | mods << 16)
+    TOGGLE_KEYS.iter().any(|slot| {
+        let packed = slot.load(Ordering::Acquire);
+        answers((packed & 0xffff, packed >> 16), vk, mods, pressed)
+    })
+}
+
+/// Whether the press of `vk` with these modifiers completes a shortcut: its
+/// other key and its mouse buttons are down already.
+fn answers(combo: (u32, u32), vk: u32, mods: u32, key_down: impl Fn(u32) -> bool) -> bool {
+    combo_uses(combo, vk) && combo.1 & KEYBOARD_MODS == mods & KEYBOARD_MODS && all_down(combo, |k| k == vk || key_down(k))
 }
 
 /// A shortcut of nothing but mouse buttons: it counts with any Shift, Ctrl or
@@ -736,6 +745,24 @@ mod tests {
         assert_eq!(bits, [1, 2, 4, 8, 16, 32]);
         assert_eq!(bits[Toggle::PushToMute.index()], Toggle::PushToMute.bit());
         assert_eq!(bits[WATCHED - 1], OVERLAY_LOCK);
+    }
+
+    /// RustCord's own Ctrl+Shift+M, with a shortcut for everywhere on these keys.
+    #[test]
+    fn a_shortcut_for_everywhere_quiets_the_own_one_only_when_it_answers() {
+        use crate::overlay::{MOD_CONTROL, MOD_SHIFT};
+        const M: u32 = 0x4d;
+        const K: u32 = 0x4b;
+        let own = MOD_CONTROL | MOD_SHIFT;
+        let down = |held: &'static [u32]| move |vk: u32| held.contains(&vk);
+        assert!(answers((M, own), M, own, down(&[])));
+        assert!(!answers((M, MOD_CONTROL), M, own, down(&[])));
+        assert!(!answers((0, 0), M, own, down(&[])));
+        // With a mouse button, or a second key, held as well.
+        assert!(!answers((M, own | MOD_MOUSE5), M, own, down(&[])));
+        assert!(answers((M, own | MOD_MOUSE5), M, own, down(&[6])));
+        assert!(!answers((M, own | K << SECOND_KEY), M, own, down(&[])));
+        assert!(answers((M, own | K << SECOND_KEY), M, own, down(&[K])));
     }
 
     #[test]
