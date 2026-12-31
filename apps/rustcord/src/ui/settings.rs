@@ -719,7 +719,7 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::VoiceVideo, 0, &["Microphone Volume", "Speaker Volume", "Microphone Boost", "Input Sensitivity", "Input Profile"]),
     (SettingsTab::VoiceVideo, 0, &["Noise Suppression", "Echo Cancellation", "Automatic Gain Control", "Input Mode", "Speaking Ring"]),
     (SettingsTab::VoiceVideo, 1, &["Always preview video", "Mirror my own camera"]),
-    (SettingsTab::VoiceVideo, 2, &["Show Stream Previews", "Stream Info Overlay"]),
+    (SettingsTab::VoiceVideo, 2, &["Show Stream Previews", "Stream Info Overlay", "Click for Grid View", "Double-Click for Full Screen"]),
     (SettingsTab::VoiceVideo, 3, &["Voice chimes"]),
     (SettingsTab::VoiceVideo, 5, &["Your Own Entrance Sound"]),
     (SettingsTab::VoiceVideo, 6, &["Leave calls when alone", "Debug logging"]),
@@ -4712,6 +4712,14 @@ impl RustCord {
         self.proto_toggle(ui, t, &[5, 10], "Show Stream Previews", "Allows others to see a preview of your stream before they join.", true, false, true);
         if let Some(on) = toggle_row(ui, t, "Stream Info Overlay", "Display stream information on video tiles on mouseover", !self.voice_ui.prefs.hide_stream_info) {
             self.voice_ui.prefs.hide_stream_info = !on;
+            self.voice_ui.changed();
+        }
+        if let Some(on) = toggle_row(ui, t, "Click for Grid View", "Click the big stream or camera in a call to go back to Grid View.", self.voice_ui.prefs.click_for_grid) {
+            self.voice_ui.prefs.click_for_grid = on;
+            self.voice_ui.changed();
+        }
+        if let Some(on) = toggle_row(ui, t, "Double-Click for Full Screen", "Double-click the big stream or camera in a call to fill the screen. With this off, a click for Grid View doesn't wait for a second one.", self.voice_ui.prefs.double_click_full_screen) {
+            self.voice_ui.prefs.double_click_full_screen = on;
             self.voice_ui.changed();
         }
         #[cfg(windows)]

@@ -671,6 +671,8 @@ impl RustCord {
         let mut tile_act: Option<(Id, TileAct)> = None;
         let mut streams: Vec<(Id, egui::Vec2)> = Vec::new();
         let mut grid_bottom = area.bottom() - below;
+        // The second click of a double-click on the stage is none on the tile that took its place.
+        let click_for_grid = self.voice_ui.prefs.click_for_grid;
         let mut place = |ui: &mut Ui, i: usize, rect: Rect| {
             let tile = &tiles[i];
             let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id), false, names);
@@ -682,7 +684,7 @@ impl RustCord {
                 tile_act = Some((tile.id, act));
             }
             let at = resp.interact_pointer_pos().unwrap_or(rect.min);
-            if resp.clicked() {
+            if resp.clicked() && !(click_for_grid && (resp.double_clicked() || resp.triple_clicked())) {
                 clicked = Some((i, at));
             }
             if resp.secondary_clicked() {

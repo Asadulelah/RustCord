@@ -635,6 +635,11 @@ impl RustCord {
         self.moderation.menu = Some(Menu { guild, user, pos, thread: None, opened: self.ctx.cumulative_pass_nr(), sub: None });
     }
 
+    /// A menu of the call's is open: one of its own, someone's, or the soundboard.
+    pub(crate) fn call_menu_open(&self) -> bool {
+        self.voice_ui.menu.is_some() || self.moderation.menu.is_some() || self.soundboard_open()
+    }
+
     pub(super) fn thread_member_menu(&mut self, guild: Id, thread: Id, user: User, pos: Pos2) {
         self.open_member_menu(guild, user, pos);
         if let Some(menu) = &mut self.moderation.menu {

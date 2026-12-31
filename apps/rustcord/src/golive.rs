@@ -296,6 +296,11 @@ pub struct GoLiveUi {
     /// Your own stream on the stage (its tile clicked, as in Discord). It
     /// shares the stage, and its full screen, with a focused camera.
     pub own_stage: bool,
+    /// A click on the stage that goes back to the grid at this time (egui's
+    /// clock), unless a second one makes it a double-click first.
+    pub stage_click: Option<(Staged, f64)>,
+    /// The pointer went down to close an open menu: the click it ends in does no more.
+    pub press_closed_menu: bool,
     /// Go Live waits for the desktop's own screen picker.
     pub picking: Option<Picking>,
     /// Toggle Screen Share looks for the window of the game you're playing:
@@ -309,6 +314,37 @@ pub struct GoLiveUi {
     /// The picture-in-picture window's corner, and how far a drag has moved it.
     pub pip_corner: PipCorner,
     pub pip_drag: Option<egui::Vec2>,
+}
+
+/// The picture on the stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Staged {
+    Stream(Id),
+    Camera(Id),
+    OwnStream,
+}
+
+/// What clicking the picture on the stage does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StageClick {
+    #[default]
+    Nothing,
+    Grid,
+    FullScreen,
+}
+
+/// `clicks`: 1 for a click this frame, 2 for the second of a double-click, 0 for
+/// none. A click waits `delay` seconds only while a double-click means something
+/// else; returns what to do now, and when a waiting click is due.
+fn stage_click(clicks: u8, waiting: Option<f64>, now: f64, delay: f64, grid: bool, full_screen: bool) -> (StageClick, Option<f64>) {
+    match clicks {
+        0 if waiting.is_some_and(|due| now >= due) => (StageClick::Grid, None),
+        0 => (StageClick::Nothing, waiting),
+        1 if grid && full_screen => (StageClick::Nothing, Some(now + delay)),
+        1 if grid => (StageClick::Grid, None),
+        2 if full_screen => (StageClick::FullScreen, None),
+        _ => (StageClick::Nothing, None),
+    }
 }
 
 /// Where the picture-in-picture window sits: a corner of the app, as in Discord
@@ -384,7 +420,7 @@ impl MessagePreviews {
 /// What happened to one stream on the stage this frame.
 #[derive(Default)]
 struct StreamCell {
-    double_clicked: bool,
+    click: StageClick,
     close: bool,
     menu_at: Option<egui::Pos2>,
     toggle_mute: bool,
@@ -1535,6 +1571,31 @@ impl RustCord {
         }
     }
 
+    /// What a click on the stage's picture does now ("Click for Grid View" and
+    /// "Double-Click for Full Screen").
+    pub fn stage_clicked(&mut self, ctx: &egui::Context, resp: &egui::Response, staged: Staged) -> StageClick {
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            self.golive_ui.press_closed_menu = self.call_menu_open();
+        }
+        let clicks = match resp.clicked() {
+            true if self.golive_ui.press_closed_menu => 0,
+            true if resp.triple_clicked() => 3,
+            true if resp.double_clicked() => 2,
+            clicked => u8::from(clicked),
+        };
+        // Moving the picture or opening its menu takes the click back.
+        let kept = !resp.dragged() && !resp.secondary_clicked();
+        let waiting = self.golive_ui.stage_click.take().filter(|(on, _)| *on == staged && kept).map(|(_, due)| due);
+        let (now, delay) = (ctx.input(|i| i.time), ctx.options(|o| o.input_options.max_double_click_delay));
+        let prefs = &self.voice_ui.prefs;
+        let (click, due) = stage_click(clicks, waiting, now, delay, prefs.click_for_grid, prefs.double_click_full_screen);
+        if let Some(due) = due {
+            self.golive_ui.stage_click = Some((staged, due));
+            ctx.request_repaint_after(Duration::from_secs_f64((due - now).max(0.0)));
+        }
+        click
+    }
+
     /// Your own stream onto the stage, big (clicking its tile, as in Discord),
     /// or back off it. Double-click it there for full screen.
     pub fn focus_own_stream(&mut self) {
@@ -1549,7 +1610,7 @@ impl RustCord {
     /// The stream on the stage, above a strip of the call's tiles, where the
     /// other streams you watch play in their tiles (see `call_tiles`). In the
     /// grid view there is no stage. Hovering the stream shows Discord's
-    /// "Stream Info" (codec, resolution, FPS); double-click for full screen.
+    /// "Stream Info" (codec, resolution, FPS); clicks do what `stage_clicked` says.
     /// Returns the rect left for the tiles.
     pub fn watching_stage(&mut self, ui: &mut Ui, t: &Theme, area: Rect) -> Rect {
         let ctx = ui.ctx().clone();
@@ -1565,8 +1626,10 @@ impl RustCord {
         }
         let cell = self.paint_stream(ui, t, stage, focused, self.watching.len() > 1);
         self.golive_ui.stream_shown_pass = ctx.cumulative_pass_nr();
-        if cell.double_clicked {
-            self.toggle_watch_fullscreen(focused);
+        match cell.click {
+            StageClick::Grid => self.focus_stream(None),
+            StageClick::FullScreen => self.toggle_watch_fullscreen(focused),
+            StageClick::Nothing => {}
         }
         if cell.close {
             self.stop_watch(focused);
@@ -1671,7 +1734,7 @@ impl RustCord {
             out.menu_at = options;
         }
         // Double-click the picture: full screen, like Discord. Right-click: the stream's menu.
-        out.double_clicked = resp.double_clicked();
+        out.click = self.stage_clicked(&ctx, &resp, Staged::Stream(streamer));
         if resp.secondary_clicked() {
             out.menu_at = Some(resp.interact_pointer_pos().unwrap_or(rect.center()));
         }
@@ -1680,6 +1743,7 @@ impl RustCord {
 
     /// Full screen for `streamer`'s stream (or back); only one stream at a time.
     pub fn toggle_watch_fullscreen(&mut self, streamer: Id) {
+        self.golive_ui.stage_click = None;
         let mut on = false;
         for w in self.watching.iter_mut() {
             w.fullscreen = w.streamer == streamer && !w.fullscreen;
@@ -2868,6 +2932,27 @@ fn ids(v: &Value) -> Vec<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_on_the_stage_waits_only_for_a_double_click_that_means_something() {
+        use StageClick::{FullScreen, Grid, Nothing};
+        let click = |clicks, waiting, now, grid, full| stage_click(clicks, waiting, now, 0.3, grid, full);
+        // As it comes: only a double-click does something.
+        assert_eq!(click(1, None, 10.0, false, true), (Nothing, None));
+        assert_eq!(click(2, None, 10.1, false, true), (FullScreen, None));
+        // Both on: the grid once no second click came, full screen when it did.
+        let (now, due) = click(1, None, 10.0, true, true);
+        assert_eq!(now, Nothing);
+        assert_eq!(click(0, due, 10.2, true, true), (Nothing, due));
+        assert_eq!(click(0, due, 10.31, true, true), (Grid, None));
+        assert_eq!(click(2, due, 10.2, true, true), (FullScreen, None));
+        // No double-click to wait for: at once, and the second click of a habit is nothing.
+        assert_eq!(click(1, None, 10.0, true, false), (Grid, None));
+        assert_eq!(click(2, None, 10.1, true, false), (Nothing, None));
+        // Both off.
+        assert_eq!(click(1, None, 10.0, false, false), (Nothing, None));
+        assert_eq!(click(2, None, 10.1, false, false), (Nothing, None));
+    }
 
     #[test]
     fn a_dropped_stream_connection_is_opened_again() {

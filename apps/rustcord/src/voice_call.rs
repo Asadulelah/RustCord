@@ -563,6 +563,10 @@ pub struct VoicePrefs {
     /// Voice & Video "Stream Info Overlay" turned off: no Stream Info card on a hovered stream.
     pub hide_stream_info: bool,
     pub stream_statistics: bool,
+    /// "Click for Grid View": a click on the stage's stream or camera goes back to the grid.
+    pub click_for_grid: bool,
+    /// "Double-Click for Full Screen", on the stage's stream or camera.
+    pub double_click_full_screen: bool,
     /// Soundboard Volume (0–100 %): how loud sounds play for you.
     pub soundboard_volume: f32,
     /// How often you played each sound (the picker's "Frequently Used").
@@ -684,6 +688,8 @@ impl Default for VoicePrefs {
             skip_hide_own_video_alert: false,
             hide_stream_info: false,
             stream_statistics: false,
+            click_for_grid: false,
+            double_click_full_screen: true,
             soundboard_volume: 100.0,
             sound_uses: Default::default(),
             push_to_talk: false,
