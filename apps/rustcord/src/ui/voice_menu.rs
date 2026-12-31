@@ -323,7 +323,8 @@ pub fn paint_slider(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value: &m
 
 pub fn paint_slider_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value: &mut f32, max: f32, text: impl Fn(f32) -> String) -> (bool, bool) {
     paint_slider_bar(ui, id, track, value, max, text, |p, bar, x| {
-        p.rect_filled(bar, 2.0, t.bg_tertiary.lerp_to_gamma(Color32::WHITE, 0.08));
+        // (Discord's --slider-track-background, within a few shades.)
+        p.rect_filled(bar, 2.0, t.interactive_muted);
         p.rect_filled(bar.with_max_x(x), 2.0, t.accent);
     })
 }
