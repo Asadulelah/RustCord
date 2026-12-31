@@ -118,6 +118,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Connections in a row that may fail before the next one starts a new
 /// session instead of resuming the old (web: `gatewayBackoff.fails > 4`).
 const MAX_FAILS: u32 = 4;
+
+/// New sessions a login may start within an hour before the next ones wait
+/// [`SLOW_SESSIONS`] seconds each. A day of ordinary use takes a few; whatever
+/// goes wrong, RustCord isn't what signs in over and over.
+const SESSIONS_AN_HOUR: usize = 10;
+const SLOW_SESSIONS: u64 = 300;
 /// A session last heard from longer ago isn't resumed (web's rule): Discord
 /// has ended it by then, after the PC slept for example.
 const RESUMABLE: Duration = Duration::from_secs(3 * 60);
@@ -258,6 +264,8 @@ struct SessionState {
     /// When the current session came up (READY or RESUMED). One that stays
     /// up a while ends a run of 4003s, however it ends.
     up_since: Option<Instant>,
+    /// When the last [`SESSIONS_AN_HOUR`] sessions were started (IDENTIFY).
+    started: std::collections::VecDeque<Instant>,
     /// Payloads to send as soon as a session is up (see [`MAX_PENDING`]).
     pending: Vec<Value>,
     /// What the app sent last (op, size, start of it), to name the culprit
@@ -300,11 +308,18 @@ impl SessionState {
     /// happening, each waits longer: Discord isn't asked over and over.
     fn pause(&self) -> u64 {
         let brief = if self.brief < 2 { 0 } else { (1u64 << (self.brief - 1).min(6)).min(60) };
-        self.backoff.max(brief)
+        let many = self.session_id.is_none()
+            && self.started.len() >= SESSIONS_AN_HOUR
+            && self.started.front().is_some_and(|t| t.elapsed() < Duration::from_secs(3600));
+        self.backoff.max(brief).max(if many { SLOW_SESSIONS } else { 0 })
     }
 
     /// IDENTIFY, and whether its READY has to be in the compact form.
-    fn identify(&self) -> (String, bool) {
+    fn identify(&mut self) -> (String, bool) {
+        if self.started.len() >= SESSIONS_AN_HOUR {
+            self.started.pop_front();
+        }
+        self.started.push_back(Instant::now());
         let capabilities = capabilities(self.classic);
         (identify(&self.token, &self.presence.local, capabilities), capabilities.is_some())
     }
@@ -393,7 +408,11 @@ where
 
         // Back off, keeping whatever the app asks for meanwhile (member list
         // subscriptions, voice state…) for the next session.
-        let deadline = Instant::now() + Duration::from_secs(state.pause());
+        let pause = state.pause();
+        if pause >= SLOW_SESSIONS {
+            log::warn!("gateway: {SESSIONS_AN_HOUR} sessions started within an hour; the next one in {pause} s");
+        }
+        let deadline = Instant::now() + Duration::from_secs(pause);
         loop {
             tokio::select! {
                 _ = tokio::time::sleep_until(deadline) => break,
@@ -1396,6 +1415,25 @@ mod tests {
         st.up_since = Instant::now().checked_sub(HEALTHY_SESSION);
         st.ended();
         assert_eq!((st.pause(), st.brief), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn many_new_sessions_in_an_hour_slow_down() {
+        let mut st = SessionState { token: "tok".into(), ..Default::default() };
+        for n in 1..=SESSIONS_AN_HOUR + 3 {
+            assert_eq!(st.pause(), if n > SESSIONS_AN_HOUR { SLOW_SESSIONS } else { 0 }, "before session {n}");
+            st.identify();
+        }
+        assert_eq!(st.started.len(), SESSIONS_AN_HOUR);
+        // A session that can be resumed is, at once.
+        st.session_id = Some("s0".into());
+        assert_eq!(st.pause(), 0);
+        // An hour later there is room again.
+        st.session_id = None;
+        if let Some(earlier) = Instant::now().checked_sub(Duration::from_secs(3601)) {
+            st.started[0] = earlier;
+            assert_eq!(st.pause(), 0);
+        }
     }
 
     #[test]

@@ -54,6 +54,9 @@ pub struct LoginState {
     pub warned: bool,
     /// Where the login page goes: under the title bar and the notice bar.
     pub webview_rect: Option<egui::Rect>,
+    /// "Choose an account" is up instead of the page: other accounts are
+    /// saved, and none of them connects until it is picked.
+    pub choose: Option<crate::ui::switch_accounts::ManageAccounts>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1553,9 +1556,15 @@ impl RustCord {
         // also completes one by itself 10 s after the page opens.
         let dev = crate::diagnostics::dev_var("RUSTCORD_DEV_VIEW").unwrap_or_default();
         // =login-ended and =login-locked: with the window about account locks
-        // that Discord ending a login, or refusing one, brings.
-        if demo && matches!(dev.as_str(), "login" | "login-done" | "login-ended" | "login-locked") {
+        // that Discord ending a login, or refusing one, brings. =login-choose:
+        // with other accounts saved.
+        if demo && matches!(dev.as_str(), "login" | "login-done" | "login-ended" | "login-locked" | "login-choose") {
             app.screen = Screen::Login;
+            if dev == "login-choose" {
+                app.accounts = crate::accounts::Saved::for_demo();
+                app.login.choose = Some(Default::default());
+                app.login.notice = Some(crate::i18n::trf("Discord ended {name}'s session. Log in again.", &[("name", &"maya")]));
+            }
             app.lock_window = match dev.as_str() {
                 "login-ended" => Some(LockWindow::new(Why::Ended(Some(Risky::FriendRequest)))),
                 "login-locked" => Some(LockWindow::new(Why::NewPassword)),
@@ -1570,6 +1579,10 @@ impl RustCord {
             app.token = Some(token);
             app.conn = ConnState::Connecting;
             app.screen = Screen::Main;
+        } else if !app.accounts.list.is_empty() {
+            // (Closed on "Choose an account", or the system's credential store
+            // wouldn't hand the login over just now.)
+            app.login.choose = Some(Default::default());
         }
         app
     }
@@ -1633,7 +1646,7 @@ impl RustCord {
         self.account = account;
         self.token = Some(token.clone());
         self.conn = ConnState::Connecting;
-        self.login.notice = None;
+        (self.login.notice, self.login.choose) = (None, None);
         self.adding_account = false;
         self.screen = Screen::Main;
         self.backend.send(Command::Login { session: self.session, account, token });
@@ -1709,6 +1722,7 @@ impl RustCord {
         self.account_menu = None;
         self.manage_accounts = None;
         self.settings_open = false;
+        self.login.choose = None;
         self.adding_account = self.account.is_some();
         self.screen = Screen::Login;
     }
@@ -2201,9 +2215,8 @@ impl RustCord {
     }
 
     /// Log out the running account: the session is ended at Discord, and its
-    /// login and everything kept for it are forgotten here. Another saved
-    /// account takes over if there is one. The receiver hears when Discord has
-    /// answered (None in the demo, which has no session).
+    /// login and everything kept for it are forgotten here. The receiver hears
+    /// when Discord has answered (None in the demo, which has no session).
     pub fn logout(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
         let (done, ended) = std::sync::mpsc::channel();
         self.backend.send(Command::Logout { done: Some(done) });
@@ -2236,31 +2249,34 @@ impl RustCord {
     }
 
     /// The running account is gone (logged out, or Discord ended its session):
-    /// it is forgotten here, and the next saved account takes over, or the
-    /// login page shows when there is none.
+    /// it is forgotten here, and the login screen shows, with the other saved
+    /// accounts to choose from. As on Discord's website, none of them connects
+    /// by itself: when Discord has just acted against one account, signing in
+    /// with the next from the same place a second later is the last thing to do.
     fn account_gone(&mut self) {
         // (Its place isn't saved: everything of it is being forgotten.)
         if let Some(id) = self.account.take() {
             self.accounts.forget(id);
         }
-        let next = self.accounts.list.iter().find_map(|a| crate::accounts::token(a.id).map(|t| (a.id, t)));
-        self.leave_account(next.as_ref().map(|(id, _)| *id));
-        match next {
-            Some((id, token)) => {
-                self.accounts.set_active(id);
-                self.start_session(Some(id), token);
-            }
-            None => {
-                // The last account: what they all shared goes too (pictures,
-                // the provider players' sign-ins).
-                crate::cache::clear_shared();
-                self.token = None;
-                self.screen = Screen::Login;
-                // What the ended session still sends is from a session gone
-                // too (a request's late 401 would otherwise land in the next
-                // login's data).
-                self.session += 1;
-            }
+        self.leave_account(None);
+        self.token = None;
+        self.adding_account = false;
+        self.screen = Screen::Login;
+        self.choose_account();
+        // What the ended session still sends is from a session gone too (a
+        // request's late 401 would otherwise land in the next login's data).
+        self.session += 1;
+    }
+
+    /// The login screen without a running account: the saved ones to choose
+    /// from, or Discord's login page when there is none.
+    pub(crate) fn choose_account(&mut self) {
+        let none = self.accounts.list.is_empty();
+        self.login.choose = (!none).then(Default::default);
+        if none {
+            // The last account: what they all shared goes too (pictures, the
+            // provider players' sign-ins).
+            crate::cache::clear_shared();
         }
     }
 
@@ -2293,13 +2309,9 @@ impl RustCord {
                 None => crate::i18n::tr("Discord ended this session. Log in again.").to_string(),
             }
         };
-        if self.screen == Screen::Login {
-            self.login.notice = Some(text);
-            self.login.warned = true;
-            self.lock_window = Some(LockWindow::new(Why::Ended(risky)));
-        } else {
-            self.toast(text, true);
-        }
+        self.login.notice = Some(text);
+        self.login.warned = true;
+        self.lock_window = Some(LockWindow::new(Why::Ended(risky)));
     }
 
     fn reset_session(&mut self) {
@@ -6223,6 +6235,10 @@ impl RustCord {
         if self.screen != Screen::Login {
             self.retire_login_view();
             self.login.warned = false;
+            return;
+        }
+        if self.login.choose.is_some() {
+            self.retire_login_view();
             return;
         }
         let Some(rect) = self.login.webview_rect else { return };
