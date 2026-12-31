@@ -308,10 +308,13 @@ impl SessionState {
     /// happening, each waits longer: Discord isn't asked over and over.
     fn pause(&self) -> u64 {
         let brief = if self.brief < 2 { 0 } else { (1u64 << (self.brief - 1).min(6)).min(60) };
-        let many = self.session_id.is_none()
-            && self.started.len() >= SESSIONS_AN_HOUR
-            && self.started.front().is_some_and(|t| t.elapsed() < Duration::from_secs(3600));
-        self.backoff.max(brief).max(if many { SLOW_SESSIONS } else { 0 })
+        let slow = self.session_id.is_none() && self.many();
+        self.backoff.max(brief).max(if slow { SLOW_SESSIONS } else { 0 })
+    }
+
+    /// So many sessions were started that the next new one waits.
+    fn many(&self) -> bool {
+        self.started.len() >= SESSIONS_AN_HOUR && self.started.front().is_some_and(|t| t.elapsed() < Duration::from_secs(3600))
     }
 
     /// IDENTIFY, and whether its READY has to be in the compact form.
@@ -866,6 +869,9 @@ where
     if st.session_id.is_some() && st.heard.is_some_and(|at| at.elapsed().is_ok_and(|t| t > RESUMABLE)) {
         log::info!("gateway: the session was last heard from minutes ago; starting a new one");
         st.forget();
+        if st.many() {
+            return SessionEnd::Reconnect("too many new sessions".into());
+        }
     }
     st.heard = Some(SystemTime::now());
 
@@ -1053,8 +1059,9 @@ where
                                 st.forget();
                             }
                             // The old session is over: web starts a new one right
-                            // away, over the same connection.
-                            if std::mem::take(&mut resuming) && !again {
+                            // away, over the same connection. (After too many of
+                            // them it waits like any other.)
+                            if std::mem::take(&mut resuming) && !again && !st.many() {
                                 log::info!("gateway: the old session is over; starting a new one");
                                 let (text, asks) = st.identify();
                                 compact = asks;
@@ -1344,6 +1351,21 @@ mod tests {
         assert_eq!(sent[0], r#"{"op":6,"d":{"token":"tok","session_id":"s0","seq":7}}"#);
         assert!(sent[1].starts_with(r#"{"op":2,"d":{"token":"tok","#), "{}", sent[1]);
         assert_eq!((st.session_id.as_deref(), st.fails), (Some("s1"), 0));
+    }
+
+    /// However a session ends, no more than [`SESSIONS_AN_HOUR`] follow each other at once.
+    #[tokio::test]
+    async fn a_session_that_is_over_waits_after_too_many() {
+        for heard in [None, Some(SystemTime::now() - 2 * RESUMABLE)] {
+            let (url, server) = answering_gateway(&[&[HELLO, r#"{"op":9,"d":false}"#], &[NEW_SESSION]]).await;
+            let mut st = resumable();
+            st.heard = heard;
+            st.started = vec![Instant::now(); SESSIONS_AN_HOUR].into();
+            let (_keep, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+            assert!(matches!(session(&url, &mut st, &mut cmds, &|_| {}).await, SessionEnd::Reconnect(_)));
+            assert!(server.await.unwrap().iter().all(|sent| !sent.starts_with(r#"{"op":2"#)));
+            assert_eq!((st.session_id.as_deref(), st.pause()), (None, SLOW_SESSIONS));
+        }
     }
 
     const RESUMED: &str = r#"{"op":0,"t":"RESUMED","s":8,"d":{}}"#;

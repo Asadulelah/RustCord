@@ -1672,6 +1672,7 @@ impl Http {
             self.limits.update(&route, resp.headers());
             if status == StatusCode::NO_CONTENT {
                 Sent::done(&mut trace, Some(204), 0, None);
+                self.line.turned_away(on.1, status, "");
                 return Ok(Value::Null);
             }
 
