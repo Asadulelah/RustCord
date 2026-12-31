@@ -17,6 +17,12 @@ const QUIET: f32 = 1e-10;
 /// Everything is compared with its low tones turned down so far (a first difference): games,
 /// music and voices are loudest there, and any two of them look alike for 40 ms.
 const FLAT: f32 = 0.97;
+/// How many samples one of a block's low tones covers: up to about 600 Hz, of which flattened
+/// sound shows little (see [`Filter::copy_in_low_tones`]).
+const LOW: usize = 40;
+/// As much of the copy may be left in them, and so many times what is likely by chance.
+const LOW_COPY: f32 = 0.1;
+const LOW_CHANCE: f32 = 1.4;
 /// The copy is looked for anew when more blocks than this look wrong in a row (or more than every
 /// third one for a while). Each of them stays silent.
 const DOUBTS: u8 = 3;
@@ -75,6 +81,11 @@ fn delay(reference: (&[f32], &[f32]), mix: (&[f32], &[f32])) -> Option<usize> {
     )
 }
 
+/// A block's low tones alone, in one sample for every [`LOW`].
+fn low_tones(sound: &[f32; BLOCK]) -> [f32; BLOCK / LOW] {
+    std::array::from_fn(|i| sound[i * LOW..][..LOW].iter().sum())
+}
+
 /// One sample for every eight, flattened as far as is right for so few of them.
 fn coarser(sound: &[f32], out: &mut [f32]) {
     let mut before = 0.0;
@@ -98,6 +109,9 @@ struct Filter {
     bias: f32,
     weight: f32,
     background: f32,
+    /// The same three of the low tones alone, over a second. A deep voice whose volume changes
+    /// would go unnoticed behind a bright game: flattened sound shows mostly the game then.
+    low: [f32; 3],
     /// It has held on sound loud enough to tell (see [`Filter::holds`]).
     proven: bool,
 }
@@ -113,6 +127,7 @@ impl Filter {
             bias: 0.0,
             weight: 0.0,
             background: 0.0,
+            low: [0.0; 3],
             proven: false,
         }
     }
@@ -204,6 +219,19 @@ impl Filter {
         (std::array::from_fn(|i| y[i] - copy[i]), copy)
     }
 
+    /// Whether the low tones of what is left still have some of the copy in them. (Few of them
+    /// fit into a block, and any two alike by chance: only many blocks together tell.)
+    fn copy_in_low_tones(&mut self, rest: &[f32; BLOCK], copy: &[f32; BLOCK]) -> bool {
+        let (rest, copy) = (low_tones(rest), low_tones(copy));
+        let power = dot(&copy, &copy);
+        let keep = 0.95_f32;
+        let [bias, weight, background] = &mut self.low;
+        *bias = keep * *bias + dot(&copy, &rest);
+        *weight = keep * *weight + power;
+        *background = keep * keep * *background + power * dot(&rest, &rest);
+        bias.abs() > LOW_COPY * *weight + LOW_CHANCE * background.sqrt()
+    }
+
     /// Check on fresh data (flattened, see [`FLAT`]) before adding it to the
     /// fit, so the fit cannot confirm itself. `None` if it no longer holds,
     /// else whether there is something to learn from here.
@@ -240,6 +268,14 @@ impl Filter {
     }
 }
 
+/// What a block says about the copy that was found.
+enum Verdict {
+    Right,
+    Wrong,
+    /// Nothing, as the call should be silent in it.
+    Untold,
+}
+
 struct Removal {
     reference: [Vec<f32>; 2],
     mix: [Vec<f32>; 2],
@@ -251,6 +287,8 @@ struct Removal {
     locked: bool,
     /// Two for each block that looked wrong, less one for each that was right.
     doubts: u8,
+    /// The last block with the call in it looked wrong.
+    doubted: bool,
     collected: usize,
 }
 
@@ -265,6 +303,7 @@ impl Removal {
             lag: None,
             locked: false,
             doubts: 0,
+            doubted: false,
             collected: 0,
         }
     }
@@ -276,6 +315,7 @@ impl Removal {
         self.locked = false;
         self.lag = None;
         self.doubts = 0;
+        self.doubted = false;
         self.collected = 0;
     }
 
@@ -306,23 +346,33 @@ impl Removal {
                 }
             }
         }
+        let energy = self.reference.each_ref().map(|x| dot(x, x));
+        let side = usize::from(energy[1] > energy[0]);
+        // Whether some of the call can be in this block, whatever its delay.
+        let possible = energy[side] > QUIET * BLOCK as f32;
         if let Some(lag) = self.lag {
-            if self.remove(lag, mix) {
-                self.doubts = self.doubts.saturating_sub(1);
-                return;
-            }
-            // It can look wrong by chance, so a copy that was found isn't dropped at once.
-            mix.fill([0.0; 2]);
-            self.doubts += 2;
-            if !self.locked || self.doubts > 2 * DOUBTS {
-                self.lose();
+            match self.remove(lag, mix) {
+                Verdict::Right => {
+                    self.doubts = self.doubts.saturating_sub(1);
+                    self.doubted = false;
+                }
+                // (If its delay is another one by now, the call is in just those blocks.)
+                Verdict::Untold if self.doubted && possible => mix.fill([0.0; 2]),
+                Verdict::Untold => {}
+                // It can look wrong by chance, so a copy that was found isn't dropped at once.
+                Verdict::Wrong => {
+                    mix.fill([0.0; 2]);
+                    self.doubts += 2;
+                    self.doubted = true;
+                    if !self.locked || self.doubts > 2 * DOUBTS {
+                        self.lose();
+                    }
+                }
             }
             return;
         }
         self.collected = (self.collected + BLOCK).min(SEARCH);
-        let energy = self.reference.each_ref().map(|x| dot(x, x));
-        let side = usize::from(energy[1] > energy[0]);
-        if energy[side] <= QUIET * BLOCK as f32 {
+        if !possible {
             return;
         }
         mix.fill([0.0; 2]);
@@ -344,7 +394,7 @@ impl Removal {
         }
     }
 
-    fn remove(&mut self, lag: usize, mix: &mut [Frame]) -> bool {
+    fn remove(&mut self, lag: usize, mix: &mut [Frame]) -> Verdict {
         let main = lag.min(TAPS / 2 - 1);
         let mut audible = false;
         for side in 0..2 {
@@ -362,11 +412,12 @@ impl Removal {
                 continue;
             }
             // (The taps are the same for both.)
-            let (out, _) = filter.split(x, &self.mix[side][SEARCH - BLOCK..]);
+            let (out, copy) = filter.split(x, &self.mix[side][SEARCH - BLOCK..]);
             let flat = (window(&self.flat_reference[side], lag - main, BLOCK), &self.flat_mix[side][SEARCH - BLOCK..]);
-            let Some(clear) = filter.holds(flat.0, flat.1) else { return false };
+            let left = filter.copy_in_low_tones(&out, &copy);
+            let Some(clear) = filter.holds(flat.0, flat.1).filter(|_| !left) else { return Verdict::Wrong };
             if clear && !filter.learn(flat.0, flat.1, main) {
-                return false;
+                return Verdict::Wrong;
             }
             for (frame, v) in mix.iter_mut().zip(out) {
                 frame[side] = v;
@@ -385,7 +436,12 @@ impl Removal {
                 lag / 48
             );
         }
-        self.locked
+        match (self.locked, audible) {
+            // (Nothing has shown yet that it is the right one.)
+            (false, _) => Verdict::Wrong,
+            (true, true) => Verdict::Right,
+            (true, false) => Verdict::Untold,
+        }
     }
 }
 
@@ -1020,6 +1076,8 @@ mod tests {
         seed: u32,
         past: Vec<Frame>,
         time: usize,
+        /// The game's sound by the time and a random sample.
+        game: fn(f32, f32) -> f32,
     }
 
     impl Scene {
@@ -1029,6 +1087,7 @@ mod tests {
                 seed: 47,
                 past: vec![[0.0; 2]; MAX_DELAY + BLOCK + TAPS],
                 time: 0,
+                game: |t, sample| sample + tone(730.0, t),
             }
         }
 
@@ -1054,8 +1113,7 @@ mod tests {
                     for side in 0..2 {
                         let t = (self.time + i) as f32 / RATE as f32;
                         self.past[start + i][side] = reference(t, noise(&mut self.seed));
-                        let other = level
-                            * (noise(&mut self.seed) + (std::f32::consts::TAU * 730.0 * t).sin());
+                        let other = level * (self.game)(t, noise(&mut self.seed));
                         let own = impulse
                             .iter()
                             .enumerate()
@@ -1089,6 +1147,10 @@ mod tests {
 
     fn speaking(_: f32, sample: f32) -> f32 {
         sample * 0.4
+    }
+
+    fn tone(pitch: f32, t: f32) -> f32 {
+        (std::f32::consts::TAU * pitch * t).sin()
     }
 
     #[test]
@@ -1172,6 +1234,40 @@ mod tests {
         }
         s.removal.reset();
         assert!(!s.removal.locked);
+    }
+
+    /// A deep voice shows only in the low tones, however bright the game is: when its volume
+    /// changes there, that is noticed too.
+    #[test]
+    fn a_deep_voice_behind_a_bright_game_is_noticed() {
+        let deep = |t: f32, _: f32| 0.1 * tone(200.0, t);
+        let mut s = Scene::new();
+        s.play(967, &[0.5], speaking, 0.02, 40);
+        s.game = |t, _| tone(4000.0, t);
+        let error = s.play(967, &[0.5], deep, 0.15, 60);
+        s.check(error);
+        s.play(967, &[1.0], deep, 0.15, 20);
+        assert!(!s.removal.locked);
+    }
+
+    /// Single short sounds, after the way to the speakers has become longer or shorter: they are
+    /// in just those blocks in which the call seems to be quiet, and aren't let through there.
+    #[test]
+    fn short_sounds_with_another_delay_stay_private() {
+        for (lag, next) in [(967, 967 + BLOCK), (967 + BLOCK, 967), (967, 967 + 3 * BLOCK)] {
+            for gap in [4, 8, 12] {
+                let mut s = Scene::new();
+                s.play(lag, &[0.5], speaking, 0.02, 40);
+                assert!(s.removal.locked);
+                let short = |t: f32, sample: f32| {
+                    let block = (t * RATE as f32).round() as usize / BLOCK;
+                    if block % gap == 0 { speaking(t, sample) } else { 0.0 }
+                };
+                // (The game is so quiet that what is left is the voice.)
+                let left = s.play(next, &[0.5], short, 0.002, 100).1;
+                assert!(left < 0.01, "{left} of the voice left with one sound in {gap} blocks, {lag} -> {next}");
+            }
+        }
     }
 
     #[test]
