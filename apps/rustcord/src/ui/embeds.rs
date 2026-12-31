@@ -626,8 +626,9 @@ impl RustCord {
             let video = e.video_url().filter(|_| crate::video::clips_play());
             let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
             if !super::vencord_extras::cover_blurred(ui, rect, 8.0, media.placeholder.as_deref()) {
-                let url = match video.as_deref() {
-                    Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::chat_gif_plays(ui, rect)).unwrap_or_else(|| still.clone()),
+                let px = rect.size() * ui.ctx().pixels_per_point();
+                let url = match video.as_deref().map(|v| crate::video::shown_key(v, px.x, px.y)) {
+                    Some(v) if !crate::video::failed(&v) => crate::video::current_frame(ui.ctx(), &v, super::chat_gif_plays(ui, rect)).unwrap_or_else(|| still.clone()),
                     _ => super::animated_or_still(ui, rect, e.gif_url().as_deref(), &still),
                 };
                 egui::Image::new(url).rounding(8.0).paint_at(ui, rect);

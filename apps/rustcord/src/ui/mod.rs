@@ -1232,6 +1232,15 @@ pub fn chat_anim(ui: &Ui, rect: Rect, url: &str) -> String {
     anim_if(url, chat_gif_plays(ui, rect))
 }
 
+/// [`chat_anim`] for a picture that is shown whole at `rect`: a GIF then has
+/// as many pixels as the screen has there.
+fn chat_anim_whole(ui: &Ui, rect: Rect, url: &str) -> String {
+    if url.starts_with("bytes://") {
+        return url.to_string();
+    }
+    anim_sized(url, chat_gif_plays(ui, rect), Some(rect.size() * ui.ctx().pixels_per_point()))
+}
+
 /// Whether a GIF in chat drawn at `rect` plays right now.
 pub fn chat_gif_plays(ui: &Ui, rect: Rect) -> bool {
     // (The pointer's place, not a response's hover: the star and the ALT tag
@@ -1261,6 +1270,11 @@ fn asks_for_frames(url: &str) -> bool {
 }
 
 fn anim_if(url: &str, play: bool) -> String {
+    anim_sized(url, play, None)
+}
+
+/// [`anim_if`], playing at the size it is `shown` at (px of the screen).
+fn anim_sized(url: &str, play: bool, shown: Option<egui::Vec2>) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     if !path.ends_with(".gif") && !asks_for_frames(url) {
         return url.to_string();
@@ -1286,7 +1300,8 @@ fn anim_if(url: &str, play: bool) -> String {
         return still;
     }
     // Playing: through the shared animation player (bounded memory, one clock).
-    crate::video::frame_uri(base, true).unwrap_or(still)
+    let key = shown.map_or(base.into(), |px| crate::video::shown_key(base, px.x, px.y));
+    crate::video::frame_uri(&key, true).unwrap_or(still)
 }
 
 /// The surfaces Discord lays its client-theme overlays on.
@@ -1558,7 +1573,7 @@ pub fn emoji_img(id: discord::model::Id, animated: bool, size: u32) -> String {
 /// `still` until (or unless) the animated version loads.
 pub fn animated_or_still(ui: &Ui, rect: Rect, animated: Option<&str>, still: &str) -> String {
     if let Some(a) = animated {
-        let uri = chat_anim(ui, rect, a);
+        let uri = chat_anim_whole(ui, rect, a);
         match egui::Image::new(uri.clone()).load_for_size(ui.ctx(), rect.size()) {
             Ok(egui::load::TexturePoll::Ready { .. }) => return uri,
             Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
@@ -2107,7 +2122,7 @@ pub fn menu_media(ctx: &egui::Context) -> Option<(String, String)> {
 /// was already loaded or motion is off.
 pub fn media_image(ui: &mut Ui, url: &str, size: egui::Vec2, rounding: f32, placeholder: Option<&str>) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let url = chat_anim(ui, rect, url);
+    let url = chat_anim_whole(ui, rect, url);
     let ready = matches!(egui::Image::new(url.as_str()).load_for_size(ui.ctx(), size), Ok(egui::load::TexturePoll::Ready { .. }));
     let fade = egui::Id::new(("media_fade", url.as_str()));
     if ready && vencord_extras::cover_blurred(ui, rect, rounding, placeholder) {
