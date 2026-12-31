@@ -184,6 +184,7 @@ enum Pick {
     Profile,
     Mention,
     Message,
+    Ring(Id),
     AddNote,
     FakeMessage,
     FriendNickname,
@@ -1203,6 +1204,9 @@ impl RustCord {
                 rows.item(ui, None, "Mention", false, Pick::Mention);
                 if !is_me {
                     rows.item(ui, None, "Message", false, Pick::Message);
+                    if let Some((channel, label)) = self.ring_action(uid) {
+                        rows.item(ui, None, label, false, Pick::Ring(channel));
+                    }
                     rows.item(ui, None, "Add Note", false, Pick::AddNote);
                     if self.rencord.enabled(rencord::plugins::fake_message::ID).is_some() {
                         rows.item(ui, None, "Fake Message", false, Pick::FakeMessage);
@@ -1430,6 +1434,7 @@ impl RustCord {
                     self.compose.focus_composer = true;
                 }
             }
+            Pick::Ring(channel) => self.ring_person(channel, uid),
             Pick::Message => self.open_dm_with(uid, String::new()),
             // The full profile holds the note ("Only visible to you").
             Pick::AddNote => self.open_full_profile(user, Some(g)),

@@ -7,6 +7,7 @@ pub(crate) mod call_popout;
 mod chat;
 mod code_view;
 mod conversation;
+mod crop;
 pub(crate) mod picture_editor;
 pub(crate) mod chat_cache;
 mod chat_placeholder;
@@ -48,6 +49,7 @@ pub(crate) mod mic_notice;
 pub mod message_keys;
 mod plugin_page;
 mod plugin_profiles;
+pub mod quests;
 mod plugin_use;
 pub mod plugin_search;
 pub mod search;
@@ -69,6 +71,7 @@ mod image_zoom;
 pub mod process_viewer;
 pub mod ram_board;
 mod profile;
+mod wishlist;
 pub use profile::ReplySource;
 pub use profile::ProfileMore;
 pub mod profile_editor;
@@ -1444,9 +1447,6 @@ fn glass_color(t: &crate::style::Theme, s: Surface) -> Color32 {
     }
 }
 
-/// The member list's / DM profile's background: the chat's surface again,
-/// except over the see-through window, where the chat's own already lies
-/// under it (a second coat would make this part nearly solid).
 /// What the bars on top of the message box are painted in (`plain` in an
 /// ordinary window): as see-through as the box is, or they'd be black bars
 /// over the see-through window (#736).
@@ -1458,6 +1458,9 @@ fn box_bar(t: &crate::style::Theme, plain: Color32) -> Color32 {
     }
 }
 
+/// The member list's / DM profile's background: the chat's surface again,
+/// except over the see-through window, where the chat's own already lies
+/// under it (a second coat would make this part nearly solid).
 fn side_surface(ctx: &egui::Context, ui: &Ui, t: &crate::style::Theme) {
     if !t.glass {
         paint_theme_surface(ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, t);

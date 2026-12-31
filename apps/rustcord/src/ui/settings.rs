@@ -727,9 +727,9 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::Notifications, 2, &["Let Calls Ring", "Quiet Hours"]),
     (SettingsTab::Notifications, 3, &["Enable Unread Message Badge"]),
     (SettingsTab::VoiceVideo, 0, &["Microphone Volume", "Speaker Volume", "Microphone Boost", "Input Sensitivity", "Input Profile"]),
-    (SettingsTab::VoiceVideo, 0, &["Noise Suppression", "Echo Cancellation", "Automatic Gain Control", "Input Mode", "Speaking Ring"]),
+    (SettingsTab::VoiceVideo, 0, &["Noise Suppression", "Echo Cancellation", "Automatic Gain Control", "Input Mode", "Push-to-Talk Release Delay", "Speaking Ring"]),
     (SettingsTab::VoiceVideo, 1, &["Always preview video", "Mirror my own camera"]),
-    (SettingsTab::VoiceVideo, 2, &["Show Stream Previews", "Stream Info Overlay", "Click for Grid View", "Double-Click for Full Screen"]),
+    (SettingsTab::VoiceVideo, 2, &["Show Stream Previews", "Stream Info Overlay", "Click for Grid View", "Double-Click for Full Screen", "Switch Voice Channel Warning"]),
     (SettingsTab::VoiceVideo, 3, &["Voice chimes"]),
     (SettingsTab::VoiceVideo, 5, &["Your Own Entrance Sound"]),
     (SettingsTab::VoiceVideo, 6, &["Leave calls when alone", "Debug logging"]),
@@ -4755,6 +4755,10 @@ impl RustCord {
         }
         if let Some(on) = toggle_row(ui, t, "Double-Click for Full Screen", "Double-click the big stream or camera in a call to fill the screen. With this off, a click for Grid View doesn't wait for a second one.", self.voice_ui.prefs.double_click_full_screen) {
             self.voice_ui.prefs.double_click_full_screen = on;
+            self.voice_ui.changed();
+        }
+        if let Some(on) = toggle_row(ui, t, "Switch Voice Channel Warning", "Show a confirmation prompt before switching to a different voice channel.", self.voice_ui.prefs.warn_before_switch) {
+            self.voice_ui.prefs.warn_before_switch = on;
             self.voice_ui.changed();
         }
         #[cfg(windows)]

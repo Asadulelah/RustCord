@@ -108,6 +108,7 @@ enum Act {
     StreamAudio,
     StreamStatistics,
     StreamFullscreen(Id),
+    PopStream(Id),
     /// Stream Zoom and Fit stream to container: (streamer, zoom, cover).
     StreamView(Id, f32, bool),
     WatchStream(Id),
@@ -118,6 +119,7 @@ enum Act {
     /// "Focus This Person" / "Unfocus This Person".
     Focus(Id),
     MoveTo(Id, Id),
+    Ring(Id, Id),
     Profile(Id),
     Mention(Id),
     Message(Id),
@@ -734,6 +736,9 @@ impl RustCord {
                             if check_row(ui, &t, "Show stream statistics", statistics).clicked() {
                                 acts.push(Act::StreamStatistics);
                             }
+                            if item_row(ui, &t, None, "Pop Out Stream", false).clicked() {
+                                acts.push(Act::PopStream(streamer));
+                            }
                             if check_row(ui, &t, "Mute", stream_muted).clicked() {
                                 acts.push(Act::StreamMute(streamer));
                             }
@@ -771,14 +776,17 @@ impl RustCord {
                             }
                         }
                         VoiceMenuKind::OwnStream => {
-                            // Discord's order. Its Pop Out Stream, More Options and View
-                            // Stream Preview have nothing to open here.
                             let Some(own) = &own_stream else { return };
                             if item_row(ui, &t, Some(crate::golive::SCREEN), "Stop Streaming", true).clicked() {
                                 acts.push(Act::StopStreaming);
                             }
                             if check_row(ui, &t, "Show stream statistics", statistics).clicked() {
                                 acts.push(Act::StreamStatistics);
+                            }
+                            if let Some(uid) = me {
+                                if item_row(ui, &t, None, "Pop Out Stream", false).clicked() {
+                                    acts.push(Act::PopStream(uid));
+                                }
                             }
                             own_stream_rows(ui, &t, own, &mut acts, &mut new_sub, &mut clear_sub);
                         }
@@ -830,6 +838,11 @@ impl RustCord {
                             }
                             if item_row(ui, &t, None, "Mention", false).clicked() {
                                 acts.push(Act::Mention(uid));
+                            }
+                            if let Some((channel, label)) = self.ring_action(uid).filter(|(c, _)| kind == VoiceMenuKind::User(uid, *c)) {
+                                if item_row(ui, &t, None, label, false).clicked() {
+                                    acts.push(Act::Ring(channel, uid));
+                                }
                             }
                             if !is_me && item_row(ui, &t, None, "Message", false).clicked() {
                                 acts.push(Act::Message(uid));
@@ -1148,6 +1161,10 @@ impl RustCord {
                 Act::UserVolume(uid, v, done) => self.set_user_volume(uid, v, done),
                 Act::StreamVolume(uid, v, done) => self.set_watch_volume(uid, v / 100.0, done),
                 Act::StreamView(uid, zoom, cover) => self.set_watch_view(uid, zoom, cover),
+                Act::PopStream(uid) => {
+                    self.pop_stream(uid);
+                    close = true;
+                }
                 Act::StreamFullscreen(uid) => {
                     self.toggle_watch_fullscreen(uid);
                     close = true;
@@ -1170,6 +1187,10 @@ impl RustCord {
                     if let Some((Some(g), from)) = place {
                         self.move_member(g, uid, from, to);
                     }
+                    close = true;
+                }
+                Act::Ring(channel, uid) => {
+                    self.ring_person(channel, uid);
                     close = true;
                 }
                 Act::Profile(uid) => {

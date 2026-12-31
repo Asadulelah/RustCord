@@ -2898,8 +2898,11 @@ impl RustCord {
                 }
             },
             UiAction::VideoSeek(url, f) => {
+                let free = self.quest_video_free();
                 if let Some(p) = self.video_player.as_mut().filter(|p| p.url == url) {
-                    p.seek(f);
+                    // (A quest's goes no further than it was watched.)
+                    let watched = self.quest_video.as_ref().filter(|v| !free && v.url == url).zip(p.state().duration);
+                    p.seek(watched.map_or(f, |(v, length)| v.allowed(f, length)));
                 }
             }
             UiAction::VideoMute => {
@@ -6126,6 +6129,10 @@ impl RustCord {
         actions: &mut Vec<UiAction>,
     ) -> Option<(f32, Rect)> {
         let t = &self.theme;
+        if m.loading() {
+            answer_awaited(ui, t, m);
+            return None;
+        }
         // FakeNitro: links to emoji and stickers drawn as them.
         let mut fake = self.fake_nitro_view(m);
         let translation = self.translator.get(m.id, &m.content);
@@ -6157,6 +6164,7 @@ impl RustCord {
                         .font(FontId::proportional(text_px()))
                         .layouter(&mut layouter)
                         .show(ui);
+                    super::slash::keep_keys(ui, id);
                     paint_composer_pills(ui, t, pills, &out, &es.text, picked);
                     paint_rtl_selection(ui, rtl_selection, &out);
                     keep_caret_off_atoms(ui, id, &mut out, &es.text, picked, caret_before.map(|r| r.primary.index));
@@ -6164,7 +6172,6 @@ impl RustCord {
                     super::format_bar::floating(ui, &out, id, &mut es.text, usize::MAX);
                     if es.focus {
                         out.response.request_focus();
-                    super::slash::keep_keys(ui, id);
                         es.focus = false;
                     }
                 });
@@ -7429,13 +7436,6 @@ impl RustCord {
             && !super::shortcuts::other_dialog_up(ui.ctx())
     }
 
-    pub(super) fn composer(&mut self, ui: &mut Ui, ch: Id, channel: &Channel, name: &str) {
-        let t = self.theme.clone();
-        super::ui_theme::keep_as_is(ui);
-        // Where the composer's stack starts (the reply / command / schedule
-        // bars sit on top of the box): "… is typing…" goes above all of it.
-        let stack_top = ui.cursor().top();
-
     /// Escape with nothing to end in the message box. As in Discord, what you
     /// look at is read (bar and NEW line go) and the chat goes down to its
     /// newest message; or, with nothing unread, the thread beside it closes.
@@ -7457,6 +7457,13 @@ impl RustCord {
             self.scroll_to_present(ch);
         }
     }
+
+    pub(super) fn composer(&mut self, ui: &mut Ui, ch: Id, channel: &Channel, name: &str) {
+        let t = self.theme.clone();
+        super::ui_theme::keep_as_is(ui);
+        // Where the composer's stack starts (the reply / command / schedule
+        // bars sit on top of the box): "… is typing…" goes above all of it.
+        let stack_top = ui.cursor().top();
 
         // Discord's reply bar (measured in its web app, 2026-11-17): 32 px on
         // top of the box, "Replying to" in 14 px with the name in semibold and
@@ -7788,6 +7795,7 @@ impl RustCord {
                             .show(ui)
                     })).inner;
                     let mut out = scrolled.inner;
+                    super::slash::keep_keys(ui, id);
                     // What is drawn over the text (emoji, pills, the spell checker's
                     // lines) stays inside the part of it in view.
                     let field_clip = ui.clip_rect();
@@ -7795,7 +7803,6 @@ impl RustCord {
                     if let Some(range) = kept_selection.filter(|_| out.response.hovered()) {
                         out.state.cursor.set_char_range(Some(range));
                         out.state.clone().store(ui.ctx(), id);
-                    super::slash::keep_keys(ui, id);
                     }
                     paint_composer_pills(ui, &t, pill_backgrounds, &out, &draft, &self.compose.picked);
                     paint_rtl_selection(ui, rtl_selection, &out);
@@ -9098,6 +9105,31 @@ fn filter_ime_enter(events: &mut Vec<egui::Event>, mut composing: bool) -> bool 
         events.retain(|e| !matches!(e, Event::Key { key: Key::Enter, pressed: true, .. }));
     }
     composing
+}
+
+/// "… is thinking...", or that nothing came of it: an app has fifteen minutes.
+fn answer_awaited(ui: &mut Ui, t: &crate::style::Theme, m: &Message) {
+    let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    let left = (m.id.timestamp_ms() + 900_000).saturating_sub(now);
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if left > 0 && !m.meta.command_failed {
+            let (r, _) = ui.allocate_exact_size(vec2(26.0, text_px()), Sense::hover());
+            if ui.is_rect_visible(r) {
+                super::interactions::loading_dots(ui, r.center(), t.text_muted);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(left));
+            }
+            let text = crate::i18n::trf("{applicationName} is thinking...", &[("applicationName", &m.author.username)]);
+            ui.label(RichText::new(text).size(text_px()).color(t.text_muted));
+        } else {
+            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 7.0, t.danger);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, "!", crate::style::bold_font(12.0), t.bg_primary);
+            let error = if m.meta.command_failed { "This interaction failed" } else { "The application did not respond" };
+            ui.label(RichText::new(crate::i18n::tr(error)).size(text_px()).color(t.danger));
+        }
+    });
 }
 
 /// The time in a message's header, with the whole date under the pointer, and

@@ -413,9 +413,17 @@ impl rodio::Source for StreamSource {
 }
 
 impl VideoPlayer {
+    /// Whether RustCord plays videos on this system (not on Macs yet).
+    pub const PLAYS: bool = cfg!(any(windows, target_os = "linux"));
+
     /// Start playing `url`.
     pub fn start(ctx: &egui::Context, url: String, muted: bool, volume: f32) -> Self {
         Self::launch(ctx, url, muted, volume, None, false, None)
+    }
+
+    /// Start playing `url` from `at` seconds.
+    pub fn start_at(ctx: &egui::Context, url: String, muted: bool, volume: f32, at: f64) -> Self {
+        Self::launch(ctx, url, muted, volume, (at > 0.0).then_some(at), false, None)
     }
 
     /// Start playing `url` (from its downloaded copy `local`, if there is
@@ -475,6 +483,14 @@ impl VideoPlayer {
         fresh.texture = self.texture.take();
         fresh.fullscreen = self.fullscreen;
         *self = fresh;
+    }
+
+    /// It played to its end.
+    pub fn finished(&self) -> bool {
+        match &self.suspended {
+            Some((_, finished, _)) => *finished,
+            None => self.shared.lock().unwrap_or_else(|e| e.into_inner()).finished,
+        }
     }
 
     pub fn state(&self) -> VideoState {
@@ -964,7 +980,7 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn play_once(_: &str, _: &Arc<Mutex<Shared>>, _: &Arc<Ctl>, _: &egui::Context) -> Result<(), String> {
-    Err(crate::i18n::tr("Videos play on Windows only for now.").into())
+    Err(crate::i18n::tr("RustCord can't play videos on a Mac yet.").into())
 }
 
 /// Is this attachment a video Discord would play inline?

@@ -765,8 +765,8 @@ pub struct RustCord {
     pub quests: Option<Result<discord::commerce::QuestList, String>>,
     /// Orbs balance (Quests' currency).
     pub orbs: Option<u64>,
-    /// Quests page: "Claimed Quests" tab instead of "All Quests".
-    pub quests_claimed_tab: bool,
+    /// The Quests page: its tab, what's open on it and what it waits for.
+    pub quest_page: crate::ui::quests::QuestPage,
     pub shop: Option<Result<discord::commerce::Shop, String>>,
     /// Your subscriptions, as `ui::nitro` last loaded them (Nitro Home,
     /// and whether custom emoji are yours to use).
@@ -1396,7 +1396,7 @@ impl RustCord {
             store_page: None,
             quests: None,
             orbs: None,
-            quests_claimed_tab: false,
+            quest_page: Default::default(),
             shop: None,
             nitro: None,
             nitro_perk_sync: None,
@@ -2208,6 +2208,7 @@ impl RustCord {
         self.dismissed_calls.clear();
         self.gif_trending = None;
         self.quests = None;
+        self.quest_page = Default::default();
         self.shop = None;
         self.nitro = None;
         self.nitro_perk_sync = None;
@@ -2723,6 +2724,7 @@ impl RustCord {
                     if orbs.is_some() {
                         self.orbs = orbs;
                     }
+                    self.claim_finished_quests();
                 }
                 // Keep what RustCord had if a refresh fails.
                 Err(e) if !matches!(self.quests, Some(Ok(_))) => self.quests = Some(Err(e)),
@@ -2785,7 +2787,7 @@ impl RustCord {
                     log::warn!("sensitive media scan: {e}");
                 }
             }
-            Event::Api { tag, result } if tag.starts_with("reaction-remove:") => {
+            Event::Api { tag, result } if tag.starts_with("reaction-remove:") || tag == "call-reaction" => {
                 self.api_pending.remove(&tag);
                 if let Err(e) = result {
                     self.toast(crate::i18n::trf("Couldn't update reaction: {e}", &[("e", &e)]), true);
@@ -3067,7 +3069,16 @@ impl RustCord {
             "INTERACTION_FAILURE" => {
                 let nonce = d["nonce"].as_str().unwrap_or("");
                 if !self.autocomplete_failed(Some(nonce)) && !self.interaction_done(nonce, false) {
-                    self.toast(crate::i18n::tr("The application did not respond."), true);
+                    let id = Id::from_value(&d["id"]);
+                    let deferred = self.store.messages.values_mut().flat_map(|c| c.list.iter_mut().rev()).find(|m| {
+                        m.loading() && ((id.is_some() && m.interaction_metadata.as_ref().and_then(|i| i.id) == id)
+                            || (!nonce.is_empty() && m.nonce_string().as_deref() == Some(nonce)))
+                    });
+                    if let Some(m) = deferred {
+                        m.meta.command_failed = true;
+                    } else {
+                        self.toast(crate::i18n::tr("The application did not respond"), true);
+                    }
                 }
             }
             "INTERACTION_SUCCESS" => {
@@ -3317,7 +3328,10 @@ impl RustCord {
                         msg.mention_everyone, &plugin.settings,
                     ))
                 });
-                let alert = (self.store.should_alert(&msg) && !ephemeral).then(|| self.notification_about(&msg));
+                // The selected channel has its own cue even on Mentions Only.
+                let selected = self.prefs.sound_current_channel && self.reading_for_sound(channel)
+                    && self.store.me_id().is_some_and(|me| author != me) && self.store.notify_level_for(channel) != 2;
+                let alert = (!ephemeral && (selected || self.store.should_alert(&msg))).then(|| self.notification_about(&msg));
                 if let Some(c) = self.store.channels.get_mut(&channel).filter(|_| !ephemeral) {
                     c.last_message_id = Some(msg.id);
                 }
@@ -3355,6 +3369,11 @@ impl RustCord {
                 }
             }
             // Your settings changed (here or in another Discord app).
+            "QUESTS_USER_STATUS_UPDATE" => {
+                if let Ok(status) = serde_json::from_value(d["user_status"].clone()) {
+                    self.quest_status(status);
+                }
+            }
             "USER_SETTINGS_PROTO_UPDATE" => {
                 let s = &d["settings"];
                 if s["type"].as_u64() == Some(1) {
@@ -4475,7 +4494,7 @@ impl RustCord {
     /// Game Mode and the tray's memory saving (`hibernate.rs`): decide what the window shows
     /// this frame, and let go of decoded pictures and videos on leaving the full interface.
     fn hibernation_tick(&mut self, ctx: &egui::Context) {
-        let minimized = (self.window_hidden || ctx.input(|i| i.viewport().minimized == Some(true))) && self.call_popout.is_none();
+        let minimized = (self.window_hidden || ctx.input(|i| i.viewport().minimized == Some(true))) && self.call_popout.is_none() && self.golive_ui.stream_window.is_none();
         let game = self.overlay.foreground_game();
         // Which game it is, for a choice of its own: looked up when it comes to the front.
         if let Some(front) = game.filter(|g| self.game_front.as_ref().is_none_or(|(of, _)| of != g)) {
@@ -4613,6 +4632,15 @@ impl RustCord {
         open.iter().filter(|(_, on)| *on).fold(0, |bits, (s, _)| bits | s.bit())
     }
 
+    /// Whether something other than the chat is what one looks at: a page,
+    /// a panel, a window over it.
+    pub(crate) fn over_chat(&self) -> bool {
+        use crate::decompress::Surface as S;
+        let around = [S::Video, S::EmbedPlayer, S::Watching, S::GoLive, S::Call];
+        let around = around.iter().fold(0, |bits, s| bits | s.bit());
+        self.open_surfaces() & !around != 0
+    }
+
     /// Hand back what a menu, popout, player, stream or call took, shortly
     /// after it closes: the pictures only it drew, then the memory (see
     /// `decompress`).
@@ -4632,15 +4660,6 @@ impl RustCord {
         }
         let Some(due) = due else { return };
         let textures = crate::net_images::drop_used_between(ctx, &due.stretches);
-    /// Whether something other than the chat is what one looks at: a page,
-    /// a panel, a window over it.
-    pub(crate) fn over_chat(&self) -> bool {
-        use crate::decompress::Surface as S;
-        let around = [S::Video, S::EmbedPlayer, S::Watching, S::GoLive, S::Call];
-        let around = around.iter().fold(0, |bits, s| bits | s.bit());
-        self.open_surfaces() & !around != 0
-    }
-
         // Threads whose memory the dropped pictures were (the decoders) let
         // it go the next time they look, not up to 15 s later.
         crate::diagnostics::release_everywhere();
@@ -5983,6 +6002,10 @@ impl RustCord {
         self.sensitive_masks.set(None);
     }
 
+    fn reading_for_sound(&self, channel: Id) -> bool {
+        self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat()
+    }
+
     /// A DM or a mention arrived: the Windows notification and the sound
     /// (Settings → Notifications), unless you're looking at that channel.
     fn message_alert(&mut self, author: Id, notification: crate::tray::Notification, suppress_sound: bool) {
@@ -5992,7 +6015,7 @@ impl RustCord {
         if muted || blocked || self.store.my_status == "dnd" || self.prefs.quiet.now() {
             return;
         }
-        let reading = self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat();
+        let reading = self.reading_for_sound(channel);
         let sound = if reading { self.prefs.sound_current_channel } else { self.prefs.sound_message };
         if sound && !suppress_sound && self.prefs.sounds_allowed() {
             self.message_sound(guild, channel, author, reading);
@@ -7109,7 +7132,7 @@ impl eframe::App for RustCord {
                 }
             }
             self.autoscroll.before_ui(ctx);
-            let hidden = self.call_popout.is_some() && (self.window_hidden || ctx.input(|i| i.viewport().minimized == Some(true)));
+            let hidden = (self.call_popout.is_some() || self.golive_ui.stream_window.is_some()) && (self.window_hidden || ctx.input(|i| i.viewport().minimized == Some(true)));
             if !hidden {
                 self.title_bar(ctx);
             }
@@ -7174,6 +7197,7 @@ impl eframe::App for RustCord {
             self.request_log_ui(ctx);
             self.spam_warnings_ui(ctx);
             self.voice_warning_ui(ctx);
+            self.switch_voice_ui(ctx);
             self.invite_window_ui(ctx);
             self.gift_window_ui(ctx);
             self.leaving_ui(ctx);
@@ -7201,6 +7225,7 @@ impl eframe::App for RustCord {
         }
         // (A call's own window stays as it is in Game Mode.)
         self.call_popout_ui(ctx);
+        self.stream_popout_ui(ctx);
         self.lock_window_ui(ctx);
         // Typing indicators expire on their own; the audio seek bar moves.
         // With nothing on screen that changes by itself (nobody typing, no

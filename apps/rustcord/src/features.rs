@@ -839,6 +839,7 @@ pub struct LocalPrefs {
     /// Sounds: a new DM or mention, one in the channel you're reading, an incoming call.
     pub sound_message: bool,
     pub sound_current_channel: bool,
+    pub expression_picker_width: f32,
     pub sound_ring: bool,
     /// "Disable All Notification Sounds" (voice chimes included).
     pub sounds_off: bool,
@@ -1114,6 +1115,7 @@ impl Default for LocalPrefs {
             quiet: Default::default(),
             sound_message: true,
             sound_current_channel: false,
+            expression_picker_width: 498.0,
             sound_ring: true,
             sounds_off: false,
             notification_volume: 100.0,

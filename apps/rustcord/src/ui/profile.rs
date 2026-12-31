@@ -108,6 +108,7 @@ pub const TAB_ACTIVITY: u8 = 0;
 pub const TAB_FRIENDS: u8 = 1;
 pub const TAB_SERVERS: u8 = 2;
 pub const TAB_BOARD: u8 = 3;
+const TAB_WISHLIST: u8 = 5;
 /// A bot's profile: its bio, roles and dates.
 pub const TAB_BIO: u8 = 4;
 /// Not chosen yet: the profile's first tab, as Discord opens it (the Board
@@ -3800,13 +3801,19 @@ impl RustCord {
                 _ => crate::i18n::trf(many, &[("n", &n)]),
             };
             // Discord's tabs: Board (their game widgets) when they have any,
-            // Activity, then the mutuals for other people.
+            // Activity, their Wishlist if there's something on it, then the
+            // mutuals for other people.
+            let wishlist = profile.as_ref().and_then(|p| super::wishlist::available(p, is_me));
+            let wishes = wishlist.and_then(|w| self.wishlist(w, user.id));
             let has_board = profile.as_ref().is_some_and(|p| p.widgets.iter().any(|w| !w.data.games.is_empty()));
             let mut labels: Vec<(u8, String)> = Vec::new();
             if has_board {
                 labels.push((TAB_BOARD, crate::i18n::tr("Board").to_string()));
             }
             labels.push((TAB_ACTIVITY, crate::i18n::tr("Activity").to_string()));
+            if wishes.is_some() {
+                labels.push((TAB_WISHLIST, crate::i18n::tr("Wishlist").to_string()));
+            }
             if !is_me {
                 labels.push((TAB_FRIENDS, plural(friends_n as usize, "No Mutual Friends", "1 Mutual Friend", "{n} Mutual Friends")));
                 labels.push((TAB_SERVERS, plural(servers_n, "No Mutual Servers", "1 Mutual Server", "{n} Mutual Servers")));
@@ -3857,6 +3864,11 @@ impl RustCord {
                         } else {
                             // Stand-in cards until the profile arrives.
                             super::chat_placeholder::tiles(ui, ct.text_normal, vec2(ui.available_width(), 72.0), 12.0, 3, 8.0);
+                        }
+                    }
+                    TAB_WISHLIST => {
+                        if let (Some(of), Some(list)) = (wishlist, &wishes) {
+                            super::wishlist::tab(ui, &ct, of, list, &user);
                         }
                     }
                     TAB_FRIENDS => {

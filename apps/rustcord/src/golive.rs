@@ -277,6 +277,8 @@ const CARD_GRACE: f64 = 0.3;
 /// Go Live bits of the UI that aren't a stream themselves.
 #[derive(Default)]
 pub struct GoLiveUi {
+    /// Channel and streamer in the independent, always-on-top viewport.
+    pub stream_window: Option<(Id, Id)>,
     /// The channel list's "Streaming Now" card.
     pub card: Option<StreamCard>,
     /// Stream preview pictures by stream key: (asked at, picture URL).
@@ -1063,7 +1065,8 @@ impl RustCord {
         let live = self.store.voice.get(&channel).map_or(0, |users| {
             users.iter().filter(|u| Some(**u) != me && self.store.voice_flags_in(channel, **u).streaming).count()
         });
-        let multiple = force_multiple || live >= 2;
+        let popped = self.golive_ui.stream_window.filter(|(ch, _)| *ch == channel).map(|(_, id)| id);
+        let multiple = force_multiple || live >= 2 || popped.is_some_and(|id| Some(id) != me);
         // Streams of a call you've left go first; one stream replaces another.
         let stop: Vec<Id> = self.watching.iter().filter(|w| !multiple || w.channel != channel).map(|w| w.streamer).collect();
         for s in stop {
@@ -1096,7 +1099,7 @@ impl RustCord {
             pan: egui::Vec2::ZERO,
             shown: (0, 0),
         });
-        if !multiple {
+        if !multiple || popped.is_some_and(|id| self.focused_watch().is_some_and(|w| w.streamer == id)) {
             self.focus_stream(Some(streamer));
         } else if self.watching.len() == 1 {
             // The first of several: it plays in its tile, in the grid.
@@ -1440,6 +1443,7 @@ impl RustCord {
                     self.watch_stream(streamer);
                 }
                 Some(v) if v.channel == channel => self.ctx.request_repaint_after(Duration::from_millis(250)),
+                _ if self.switching_to(channel) => {}
                 _ => self.golive_ui.pending_watch = None,
             }
         }
@@ -1496,7 +1500,7 @@ impl RustCord {
     }
 
     /// Fresh pixels for the textures that are on screen.
-    fn refresh_frames(&mut self, ctx: &egui::Context) {
+    pub(crate) fn refresh_frames(&mut self, ctx: &egui::Context) {
         if self.refresh_streams(ctx, |_| true) {
             // (One of them may be laid out already.)
             ctx.request_repaint();
@@ -1856,6 +1860,9 @@ impl RustCord {
             return;
         }
         let Some(streamer) = self.focused_watch().map(|w| w.streamer) else { return };
+        if self.golive_ui.stream_window.is_some_and(|(_, id)| id == streamer) {
+            return;
+        }
         self.refresh_frames(ctx);
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return };
         let (tex, size, channel) = (w.frame.drawn(ctx), w.size, w.channel);

@@ -848,6 +848,10 @@ pub struct UserProfile {
     pub connected_accounts: Vec<ConnectedAccount>,
     /// Profile widgets (favourite / current / played games: "Game Collection").
     pub widgets: Vec<ProfileWidget>,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub wishlist_settings: Value,
+    #[serde(default)]
+    pub private: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1324,6 +1328,8 @@ pub struct Guild {
     pub verification_role_id: Option<Id>,
     /// Server Guide links to this channel from "Read the rules".
     pub rules_channel_id: Option<Id>,
+    /// The voice channel inactive members are moved to.
+    pub afk_channel_id: Option<Id>,
     /// Which messages Discord posts about the server (bits of what's off;
     /// 8: "Wave to say hi" under a join message).
     pub system_channel_flags: u64,
@@ -1376,6 +1382,9 @@ impl Guild {
         }
         if v.get("rules_channel_id").is_some() {
             self.rules_channel_id = Id::from_value(&v["rules_channel_id"]);
+        }
+        if v.get("afk_channel_id").is_some() {
+            self.afk_channel_id = Id::from_value(&v["afk_channel_id"]);
         }
         if v.get("verification_role_id").is_some() {
             self.verification_role_id = Id::from_value(&v["verification_role_id"]);
@@ -1978,6 +1987,7 @@ pub struct PastEdit {
 /// plugins write to it and the UI renders it.
 #[derive(Clone, Debug, Default)]
 pub struct LocalMeta {
+    pub command_failed: bool,
     pub deleted: bool,
     pub deleted_style: DeletedStyle,
     pub edit_history: Vec<PastEdit>,
@@ -2300,6 +2310,7 @@ impl Poll {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct InteractionMetadata {
+    pub id: Option<Id>,
     /// 2 = slash command, 3 = component.
     #[serde(rename = "type")]
     pub kind: u8,
@@ -2395,6 +2406,11 @@ impl Message {
     /// history on Discord, so its id marks a place there.
     pub fn in_history(&self) -> bool {
         !self.meta.pending && !self.meta.failed && !self.meta.fake && !self.is_ephemeral()
+    }
+
+    /// An answer an app has announced and still works on ("… is thinking").
+    pub fn loading(&self) -> bool {
+        self.flags & (1 << 7) != 0
     }
 
     pub fn nonce_string(&self) -> Option<String> {

@@ -2178,28 +2178,13 @@ impl Http {
     // ---- Quests, Shop, Nitro ------------------------------------------------
 
     pub async fn quests(&self) -> Result<crate::commerce::QuestList> {
-        let v = self.request(Method::GET, "/quests/@me", None).await?;
-        Ok(serde_json::from_value(v)?)
+        Ok(crate::commerce::QuestList::read(self.request(Method::GET, "/quests/@me", None).await?))
     }
 
     /// Your Orbs (Discord's quest currency).
     pub async fn orb_balance(&self) -> Result<u64> {
         let v = self.request(Method::GET, "/users/@me/virtual-currency/balance", None).await?;
         Ok(v["balance"].as_u64().unwrap_or(0))
-    }
-
-    /// "Accept Quest", as from the desktop Quests page.
-    pub async fn enroll_quest(&self, quest: Id, traffic_sealed: Option<&str>) -> Result<()> {
-        let body = json!({
-            "location": 11,
-            "is_targeted": false,
-            "metadata_raw": null,
-            "metadata_sealed": null,
-            "traffic_metadata_raw": null,
-            "traffic_metadata_sealed": traffic_sealed,
-        });
-        self.request(Method::POST, &format!("/quests/{quest}/enroll"), Some(body)).await?;
-        Ok(())
     }
 
     /// The collectibles Shop's home tab (featured categories and products).
