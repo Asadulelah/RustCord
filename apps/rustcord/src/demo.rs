@@ -2224,6 +2224,10 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 });
             }
             Command::Api { tag, path, body, .. } if path.starts_with("/quests/") => em.emit(Event::Api { tag, result: Ok(quest_api(&path, body)) }),
+            Command::Api { tag, path, .. } if path.starts_with("/reporting/") => {
+                let form = path.strip_prefix("/reporting/menu/").map(crate::ui::report::demo_form);
+                em.emit(Event::Api { tag, result: Ok(form.unwrap_or_else(|| json!({ "report_id": "1" }))) });
+            }
             Command::Api { tag, path, .. } if path.starts_with("/wishlists/") => em.emit(Event::Api { tag, result: Ok(wishlist()) }),
             Command::Api { tag, path, .. } if path == "/users/@me/virtual-currency/balance" => em.emit(Event::Api { tag, result: Ok(json!({ "balance": 1440 })) }),
             // Recent Activity: a game on a streak and a new one.

@@ -2898,6 +2898,7 @@ impl RustCord {
             Invite(Id),
             Ignore(bool),
             Block(bool),
+            Report,
             Copy(String),
             FakeMessage,
         }
@@ -2946,6 +2947,9 @@ impl RustCord {
                     }
                     if row(ui, if blocked { "Unblock" } else { "Block" }, true, None) {
                         pick = Some(Pick::Block(!blocked));
+                    }
+                    if !user.system && row(ui, "Report User Profile", true, None) {
+                        pick = Some(Pick::Report);
                     }
                 }
                 super::ctx_separator(ui, &t);
@@ -3022,6 +3026,10 @@ impl RustCord {
             Some(Pick::Ignore(on)) => self.backend.send(crate::backend::Command::Ignore { user: user.id, on, location: PROFILE_MENU }),
             Some(Pick::Invite(server)) => self.invite_from_profile(user.id, server),
             Some(Pick::Block(on)) => self.set_blocked(user.id, on, PROFILE_MENU),
+            Some(Pick::Report) => {
+                self.profile = None;
+                self.open_report(super::report::About::User(Box::new(user), guild));
+            }
             // (Copied without a toast, as on Discord.)
             Some(Pick::Copy(text)) => ctx.copy_text(text),
             Some(Pick::FakeMessage) => match self.viewport_channel().or(self.current_channel) {

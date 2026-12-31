@@ -46,6 +46,7 @@ mod login;
 mod members;
 mod mentions;
 pub(crate) mod mic_notice;
+pub(crate) mod report;
 pub mod message_keys;
 mod plugin_page;
 mod plugin_profiles;
@@ -753,6 +754,7 @@ impl RustCord {
         self.follow_ui(ctx);
         self.update_confirm_ui(ctx);
         self.friend_nickname_ui(ctx);
+        self.report_ui(ctx);
         self.person_look_ui(ctx);
         self.pin_dms_ui(ctx);
         self.voice_status_ui(ctx);

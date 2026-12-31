@@ -1025,6 +1025,10 @@ pub struct RustCord {
     pub tag_picker: Option<Pos2>,
     /// A profile's open "More" menu.
     pub profile_more: Option<crate::ui::ProfileMore>,
+    /// Discord's report window, and what it was asked for while Discord
+    /// hasn't sent the form yet.
+    pub report: Option<crate::ui::report::Report>,
+    pub report_asked: Option<crate::ui::report::About>,
     /// "Remove Friend" picked on a profile, waiting for its confirmation:
     /// (who, their username).
     pub remove_friend: Option<(Id, String)>,
@@ -1527,6 +1531,8 @@ impl RustCord {
             golive_ui: Default::default(),
             tag_picker: None,
             profile_more: None,
+            report: None,
+            report_asked: None,
             remove_friend: None,
         };
 

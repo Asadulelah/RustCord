@@ -8375,6 +8375,8 @@ impl RustCord {
         let t = self.theme.clone();
         let mine = Some(m.author.id) == self.store.me_id() && !m.meta.fake;
         let live = m.is_live();
+        // (Everyone's but your own and Discord's system messages.)
+        let reportable = live && !mine && !m.author.system && m.kind != 67;
         let can_pin = self.can_pin(cm.channel);
         let can_react = self.can_add_reactions(cm.channel);
         let moderates = self.can_manage_messages(cm.channel);
@@ -8426,6 +8428,7 @@ impl RustCord {
             MarkUnread,
             CopyLink,
             Speak,
+            Report,
             Delete,
             CopyId,
             Plugin(usize, &'static str),
@@ -8545,11 +8548,15 @@ impl RustCord {
                             choice = Some(if speaking { Choice::StopSpeaking } else { Choice::Speak });
                         }
                     }
-                    if ((mine && !m.is_ephemeral()) || m.meta.failed || (moderates && live)) && !m.meta.deleted && !m.meta.fake {
+                    let deletable = ((mine && !m.is_ephemeral()) || m.meta.failed || (moderates && live)) && !m.meta.deleted && !m.meta.fake;
+                    if reportable || deletable {
                         menu_separator(ui, &t);
-                        if menu_row(ui, &t, icon::DELETE, "Delete Message", true, false).clicked() {
-                            choice = Some(Choice::Delete);
-                        }
+                    }
+                    if reportable && menu_row(ui, &t, icon::SHIELD, "Report Message", true, false).clicked() {
+                        choice = Some(Choice::Report);
+                    }
+                    if deletable && menu_row(ui, &t, icon::DELETE, "Delete Message", true, false).clicked() {
+                        choice = Some(Choice::Delete);
                     }
                     if !plugin_actions.is_empty() {
                         menu_separator(ui, &t);
@@ -8741,6 +8748,7 @@ impl RustCord {
                 Choice::CopyLink => self.copy_link(c, id),
                 Choice::Speak => self.speak(c, id),
                 Choice::StopSpeaking => self.stop_speaking(),
+                Choice::Report => self.open_report(super::report::About::Message(Box::new(m.clone()))),
                 Choice::Delete => self.ask_delete(m.clone()),
                 Choice::CopyId => ctx.copy_text(m.id.to_string()),
                 Choice::Plugin(p, a) => self.run_plugin_action(c, id, p, a),
