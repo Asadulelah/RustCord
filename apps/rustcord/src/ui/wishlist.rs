@@ -100,6 +100,11 @@ impl RustCord {
         let list = self.ctx.data_mut(|d| d.get_temp_mut_or_insert_with(key, || Arc::new(items(data))).clone());
         (!list.is_empty()).then_some(list)
     }
+
+    /// One that couldn't be loaded is asked for again with the next profile opened.
+    pub(super) fn forget_failed_wishlists(&mut self) {
+        self.api_results.retain(|tag, answer| answer.is_ok() || !tag.starts_with("wishlist:"));
+    }
 }
 
 /// The tab: how many there are, then a card each, worn by `owner`.

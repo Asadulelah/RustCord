@@ -20,10 +20,13 @@ use eframe::egui::{
 use reqwest::Method;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const WIDTH: f32 = 440.0;
 const PAD: f32 = 24.0;
-/// The two requests' names in RustCord's list of answers.
+/// The two requests' names in RustCord's list of answers. (Each sending has a
+/// number after it: the answer to one from a window closed since, or from a
+/// page gone back from, says nothing about the next.)
 const FORM: &str = "report:form";
 const SEND: &str = "report:send";
 
@@ -343,8 +346,10 @@ fn options(data: &Value) -> impl Iterator<Item = Tick<'_>> {
 pub struct Report {
     about: About,
     form: Form,
-    /// It is on its way to Discord.
+    /// It is on its way to Discord, and the page waits for it.
     sending: bool,
+    /// The last sending's name.
+    sent: String,
     /// Discord refused it.
     failed: bool,
     /// Someone's DM muted and the message deleted from here, so their buttons
@@ -383,35 +388,36 @@ impl RustCord {
                     // (The answer to the question before this one.)
                     Ok(v) if v["name"].as_str().is_some_and(|name| name != about.kind()) => self.report_asked = Some(about),
                     Ok(v) => match Form::read(&v) {
-                        Some(form) => self.report = Some(Report { about, form, sending: false, failed: false, muted: false, deleted: false }),
+                        Some(form) => self.report = Some(Report { about, form, sending: false, sent: String::new(), failed: false, muted: false, deleted: false }),
                         None => self.toast(tr("Something went wrong. Try again."), true),
                     },
                     Err(e) => self.toast(trf("Couldn't load this: {e}", &[("e", &e)]), true),
                 }
             }
         }
-        if let Some(answer) = self.api_take(SEND) {
-            // (None is awaited by a page that sent it by being shown, nor by
-            // a window opened after the one it was sent from.)
-            let Some(r) = self.report.as_mut() else { return };
-            if !std::mem::take(&mut r.sending) {
-                return;
-            }
+        let Some(sent) = self.report.as_ref().map(|r| r.sent.clone()).filter(|sent| !sent.is_empty()) else { return };
+        if let (Some(answer), Some(r)) = (self.api_take(&sent), self.report.as_mut()) {
             r.failed = answer.is_err();
+            // (A page that sent it by being shown stays.)
+            let waited = std::mem::take(&mut r.sending);
             match answer {
-                Ok(_) => {
+                Ok(_) if waited => {
                     let success = r.form.success;
                     r.form.go("", success);
                 }
+                Ok(_) => {}
                 Err(e) => log::warn!("report: not sent: {e}"),
             }
         }
     }
 
     fn send_report(&mut self) {
-        let Some(r) = &self.report else { return };
+        static SENDINGS: AtomicU64 = AtomicU64::new(1);
+        let Some(r) = &mut self.report else { return };
+        let sent = format!("{SEND}:{}", SENDINGS.fetch_add(1, Ordering::Relaxed));
+        r.sent.clone_from(&sent);
         let (path, body) = (format!("/reporting/{}", r.about.kind()), r.form.body(&r.about));
-        self.api(SEND, Method::POST, path, Some(body));
+        self.api(&sent, Method::POST, path, Some(body));
     }
 
     /// The report window (called every frame).

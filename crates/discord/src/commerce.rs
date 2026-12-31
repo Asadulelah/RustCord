@@ -30,8 +30,8 @@ impl QuestList {
     pub fn read(mut answer: Value) -> Self {
         let until = |key: &str| answer[key].as_str().map(String::from);
         let (suspended_until, blocked_until) = (until("quest_access_suspended_until"), until("quest_enrollment_blocked_until"));
-        let quests = match answer["quests"].take() {
-            Value::Array(list) => list,
+        let quests = match answer.get_mut("quests").map(Value::take) {
+            Some(Value::Array(list)) => list,
             _ => Vec::new(),
         };
         let quests = quests
@@ -535,7 +535,9 @@ mod tests {
         assert_eq!(list.quests.iter().map(|q| q.id.0).collect::<Vec<_>>(), [2]);
         assert_eq!(list.suspended_until.as_deref(), Some("2027-01-03T00:00:00+00:00"));
         assert_eq!(list.blocked_until, None);
-        assert!(QuestList::read(Value::Null).quests.is_empty());
+        for other in [Value::Null, json!([]), json!("quests"), json!({ "quests": {} })] {
+            assert!(QuestList::read(other).quests.is_empty());
+        }
     }
 
     #[test]

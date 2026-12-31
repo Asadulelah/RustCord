@@ -2134,6 +2134,10 @@ impl RustCord {
         self.golive_ui.message_previews = Default::default();
         self.reactions_dialog = None;
         self.message_confirm = None;
+        // (Sent as they are now, both would be the next account's.)
+        self.report = None;
+        self.report_asked = None;
+        self.profile_editor.closed();
         self.fake_modal = None;
         self.fake_incoming = None;
         self.viewer = None;

@@ -7,6 +7,7 @@
 //! which finds the running game and vouches for it. RustCord shows those
 //! quests, how far they are, and claims what they give.
 
+use super::activity_invite::lines;
 use super::button::{icon_button, Button, Look, Size};
 use super::store::{button_at, hgradient_rrect, loading_or_error, orbs_chip, page_header, paint_orb, parse_time, NITRO_PINK};
 use super::{guild_pages, select, SMOOTH};
@@ -24,15 +25,17 @@ use eframe::egui::{
 };
 use rencord::plugins::quest_helper;
 use reqwest::Method;
+use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The requests made here, by the names their answers come back under.
+/// The requests made here, by the names their answers come back under. (The
+/// ones about one quest have its ID after them, see [`RustCord::ask_about`].)
 const ENROLL: &str = "quest:enroll";
-const PROGRESS: &str = "quest:progress";
 const CLAIM: &str = "quest:claim";
 const CODE: &str = "quest:code";
+const PROGRESS: &str = "quest:progress";
 const ORBS: &str = "quest:orbs";
 const WEAR: &str = "quest:wear";
 
@@ -48,8 +51,8 @@ pub struct QuestPage {
     /// A tile's right-click menu.
     menu: Option<Popup<Id>>,
     claim: Option<ClaimWindow>,
-    /// The quest whose reward Discord is being asked for.
-    claiming: Option<Id>,
+    /// What Discord was asked about which quest, and hasn't answered yet.
+    waiting: Vec<(&'static str, Id)>,
     /// Rewards the QuestHelper plugin asked for: each one once.
     asked: HashSet<Id>,
     /// "Watch All" (QuestHelper): the videos to play after this one.
@@ -114,18 +117,23 @@ fn passes(q: &Quest, on: &[bool; FILTERS.len()]) -> bool {
     })
 }
 
+/// Whether a finished quest's reward can still be claimed: it can for a while
+/// after the quest's end.
+fn claimable(q: &Quest, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let until = q.config.rewards_config.rewards_expire_at.as_deref().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+    q.completed() && !q.claimed() && until.is_none_or(|t| t > now)
+}
+
 /// The tab's quests, filtered and in order. All: what can still be done or
 /// claimed. Claimed: the rest that was yours.
 fn shown<'a>(list: &'a QuestList, claimed: bool, sort: Sort, filters: &[bool; FILTERS.len()], now: chrono::DateTime<chrono::Utc>) -> Vec<&'a Quest> {
-    let past = |time: &Option<String>| time.as_deref().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t| t <= now);
     let mut quests: Vec<&Quest> = list
         .quests
         .iter()
         .filter(|q| match (claimed, q.claimed()) {
             (true, mine) => mine,
             (false, true) => false,
-            // (A finished one is claimed for a while after its end.)
-            (false, false) if q.completed() => !past(&q.config.rewards_config.rewards_expire_at),
+            (false, false) if q.completed() => claimable(q, now),
             (false, false) => !q.over(now) && !chrono::DateTime::parse_from_rfc3339(&q.config.starts_at).is_ok_and(|t| t > now),
         })
         .filter(|q| passes(q, filters))
@@ -182,27 +190,37 @@ impl RustCord {
         }
     }
 
+    /// Ask Discord something about a quest, unless that is on its way already.
+    fn ask_about(&mut self, what: &'static str, id: Id, method: Method, path: String, body: Option<Value>) {
+        if !self.quest_page.waiting.contains(&(what, id)) {
+            self.quest_page.waiting.push((what, id));
+            self.api(&format!("{what}:{id}"), method, path, body);
+        }
+    }
+
     fn accept_quest(&mut self, id: Id) {
         let Some(q) = self.quest(id) else { return };
         let body = Quest::enroll_body(q.traffic_metadata_sealed.as_deref());
-        self.api(ENROLL, Method::POST, format!("/quests/{id}/enroll"), Some(body));
+        self.ask_about(ENROLL, id, Method::POST, format!("/quests/{id}/enroll"), Some(body));
     }
 
     fn ask_for_reward(&mut self, id: Id) {
         let Some(q) = self.quest(id) else { return };
         let body = q.claim_body();
-        self.quest_page.claiming = Some(id);
-        self.api(CLAIM, Method::POST, format!("/quests/{id}/claim-reward"), Some(body));
+        self.ask_about(CLAIM, id, Method::POST, format!("/quests/{id}/claim-reward"), Some(body));
     }
 
     /// The QuestHelper plugin claims finished quests by itself, one at a time.
+    /// (One that Discord refuses ends it until the next quest is finished or
+    /// the list is loaded again: the others may be refused as well.)
     pub fn claim_finished_quests(&mut self) {
         let wanted = self.rencord.enabled(quest_helper::ID).is_some_and(|p| p.settings.bool(quest_helper::CLAIM));
-        if !wanted || self.quest_page.claiming.is_some() || self.quest_page.claim.is_some() {
+        if !wanted || self.quest_page.waiting.iter().any(|(what, _)| *what == CLAIM) || self.quest_page.claim.is_some() {
             return;
         }
         let Some(Ok(list)) = &self.quests else { return };
-        let next = list.quests.iter().find(|q| q.completed() && !q.claimed() && !self.quest_page.asked.contains(&q.id)).map(|q| q.id);
+        let now = chrono::Utc::now();
+        let next = list.quests.iter().find(|q| claimable(q, now) && !self.quest_page.asked.contains(&q.id)).map(|q| q.id);
         if let Some(id) = next {
             self.quest_page.asked.insert(id);
             self.ask_for_reward(id);
@@ -211,18 +229,40 @@ impl RustCord {
 
     /// Discord's answers to all of that.
     fn quest_answers(&mut self) {
-        match self.api_take(ENROLL) {
-            Some(Ok(status)) => {
-                if let Ok(status) = serde_json::from_value(status) {
-                    self.quest_status(status);
+        let mut came = Vec::new();
+        let mut waiting = std::mem::take(&mut self.quest_page.waiting);
+        waiting.retain(|&(what, id)| match self.api_take(&format!("{what}:{id}")) {
+            Some(answer) => {
+                came.push((what, id, answer));
+                false
+            }
+            None => true,
+        });
+        self.quest_page.waiting = waiting;
+        for (what, id, answer) in came {
+            match (what, answer) {
+                (CLAIM, answer) => self.reward_came(id, answer.map(|v| QuestClaim::read(&v))),
+                (CODE, answer) => {
+                    if let Some(w) = self.quest_page.claim.as_mut().filter(|w| w.quest == id) {
+                        w.got = match answer.ok().and_then(|v| v["code"].as_str().map(String::from)) {
+                            Some(code) => Got::Yours { code: Some(code) },
+                            None => Got::Failed,
+                        };
+                    }
+                }
+                (_, Ok(status)) => {
+                    if let Ok(status) = serde_json::from_value(status) {
+                        self.quest_status(status);
+                    }
+                }
+                (_, Err(e)) => {
+                    // (Its video doesn't count then: it goes.)
+                    if self.quest_video.as_ref().is_some_and(|v| !v.plain && v.quest == id) {
+                        self.close_quest_video();
+                    }
+                    self.toast(trf("Couldn't accept the quest: {e}", &[("e", &e)]), true);
                 }
             }
-            Some(Err(e)) => {
-                // (Its video doesn't count then: it goes.)
-                self.close_quest_video();
-                self.toast(trf("Couldn't accept the quest: {e}", &[("e", &e)]), true);
-            }
-            None => {}
         }
         match self.api_take(PROGRESS) {
             Some(Ok(status)) => {
@@ -233,17 +273,6 @@ impl RustCord {
             Some(Err(e)) => self.toast(trf("Discord didn't count that watch time: {e}", &[("e", &e)]), true),
             None => {}
         }
-        if let Some(answer) = self.api_take(CLAIM) {
-            self.reward_came(answer.map(|v| QuestClaim::read(&v)));
-        }
-        if let Some(answer) = self.api_take(CODE) {
-            if let Some(w) = &mut self.quest_page.claim {
-                w.got = match answer.ok().and_then(|v| v["code"].as_str().map(String::from)) {
-                    Some(code) => Got::Yours { code: Some(code) },
-                    None => Got::Failed,
-                };
-            }
-        }
         if let Some(Ok(v)) = self.api_take(ORBS) {
             self.orbs = v["balance"].as_u64().or(self.orbs);
         }
@@ -252,9 +281,8 @@ impl RustCord {
         }
     }
 
-    /// What claiming `quest_page.claiming` gave.
-    fn reward_came(&mut self, answer: Result<Option<QuestClaim>, String>) {
-        let Some(id) = self.quest_page.claiming.take() else { return };
+    /// What claiming a quest's reward gave.
+    fn reward_came(&mut self, id: Id, answer: Result<Option<QuestClaim>, String>) {
         let nitro = self.has_nitro();
         let window = self.quest_page.claim.as_mut().filter(|w| w.quest == id);
         let claim = match answer {
@@ -461,14 +489,11 @@ impl RustCord {
         let got = match (q.claimed(), gives(q, &[reward::CODE])) {
             (true, false) => Got::Yours { code: None },
             (true, true) => {
-                self.api(CODE, Method::GET, format!("/quests/{id}/reward-code"), None);
+                self.ask_about(CODE, id, Method::GET, format!("/quests/{id}/reward-code"), None);
                 Got::Waiting
             }
             (false, _) => {
-                // (The plugin may be asking for it already.)
-                if self.quest_page.claiming != Some(id) {
-                    self.ask_for_reward(id);
-                }
+                self.ask_for_reward(id);
                 Got::Waiting
             }
         };
@@ -720,7 +745,7 @@ impl RustCord {
                     }
                 });
                 let left = quests.iter().filter(|q| to_watch(q)).count();
-                if helper && !claimed_tab && left > 0 {
+                if helper && VideoPlayer::PLAYS && !claimed_tab && left > 0 {
                     let label = trf("Watch All ({count})", &[("count", &left)]);
                     let b = Button::primary(&label).size(Size::Sm).show(&mut tools, &t);
                     if b.on_hover_text(tr("Plays these quests' videos one after the other")).clicked() {
@@ -869,7 +894,8 @@ fn orbs_banner(ui: &mut Ui) -> bool {
     ui.painter().text(pos2(x, rect.top() + 48.0), Align2::LEFT_CENTER, tr("INTRODUCING"), bold_font(30.0), Color32::WHITE);
     ui.painter().text(pos2(x, rect.top() + 84.0), Align2::LEFT_CENTER, "DISCORD ORBS", bold_font(30.0), Color32::WHITE);
     ui.painter().text(pos2(x, rect.top() + 116.0), Align2::LEFT_CENTER, tr("Reward Your Play. Earn through Quests. Spend in the Shop."), FontId::proportional(14.0), crate::style::rgba(255, 255, 255, 220));
-    let br = Rect::from_min_size(pos2(x, rect.top() + 136.0), vec2(150.0, 36.0));
+    let label = ui.painter().layout_no_wrap(tr("Explore Orbs Shop").into(), bold_font(14.0), Color32::WHITE).size().x;
+    let br = Rect::from_min_size(pos2(x, rect.top() + 136.0), vec2((label + 32.0).max(150.0), 36.0));
     button_at(ui, br, egui::Id::new("orbs_shop"), "Explore Orbs Shop", Color32::WHITE, Color32::from_gray(225), Color32::from_rgb(0x1e, 0x1f, 0x22)).clicked()
 }
 
@@ -946,10 +972,13 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool) -> Option<
         ui.painter().text(pos2(hero.right() - 12.0, hero.bottom() - 14.0), Align2::RIGHT_CENTER, text, FontId::proportional(14.0), ink);
     }
 
-    // Body: the reward's picture, and beside it the quest, what it gives and how.
+    // Body: the reward's picture, and beside it the quest, what it gives and how
+    // (closer together with the progress of an accepted quest under them).
+    let by = rect.bottom() - 12.0 - 40.0;
+    let started = q.enrolled() && !q.claimed();
+    let (y, side, end) = if started { (hero.bottom() + 8.0, 72.0, by - 38.0) } else { (hero.bottom() + 18.0, 80.0, by - 8.0) };
     let x = rect.left() + 16.0;
-    let y = hero.bottom() + 18.0;
-    let thumb = Rect::from_min_size(pos2(x, y), vec2(80.0, 80.0));
+    let thumb = Rect::from_min_size(pos2(x, y), vec2(side, side));
     ui.painter().rect_filled(thumb, 8.0, t.bg_tertiary);
     paint_reward(ui, q, thumb, 8.0, resp.contains_pointer());
     let tx = thumb.right() + 12.0;
@@ -958,10 +987,9 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool) -> Option<
     let name = trf("{name} QUEST", &[("name", &q.config.messages.quest_name.trim().to_uppercase())]);
     clip(ui, Rect::from_min_size(pos2(tx, y), vec2(text_w, 18.0))).text(pos2(tx, y + 8.0), Align2::LEFT_CENTER, name, bold_font(12.0), t.accent_text());
     let y = y + 18.0;
-    let title = ui.painter().layout(trf("Claim {reward}", &[("reward", &reward_name(q, nitro))]), bold_font(16.0), t.header_primary, text_w);
-    let title_h = title.size().y.min(42.0);
-    let title_w = title.size().x;
-    clip(ui, Rect::from_min_size(pos2(tx, y), vec2(text_w, 42.0))).galley(pos2(tx, y), title, t.header_primary);
+    let title = lines(ui, trf("Claim {reward}", &[("reward", &reward_name(q, nitro))]), bold_font(16.0), t.header_primary, text_w, 2);
+    let (title_w, title_h) = (title.size().x, title.size().y);
+    ui.painter().galley(pos2(tx, y), title, t.header_primary);
     // Orbs: Nitro members get the boosted amount (Discord's "x1.2").
     if let (Some(boosted), Some(base)) = (q.orbs(nitro), q.orbs(false).filter(|b| *b > 0)) {
         if boosted != base {
@@ -977,12 +1005,13 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool) -> Option<
         Some(r) if r.kind != reward::ORBS || r.orb_quantity.is_none() => r.messages.name_with_article.clone(),
         _ => reward_name(q, nitro),
     };
-    let desc = ui.painter().layout(quest_text(q, &given), FontId::proportional(13.0), t.text_muted, text_w);
-    clip(ui, Rect::from_min_size(pos2(tx, y + title_h + 4.0), vec2(text_w, 36.0))).galley(pos2(tx, y + title_h + 4.0), desc, t.text_muted);
+    let y = y + title_h + 4.0;
+    let font = FontId::proportional(13.0);
+    let rows = if end - y < 2.0 * ui.fonts(|f| f.row_height(&font)) { 1 } else { 2 };
+    ui.painter().galley(pos2(tx, y), lines(ui, quest_text(q, &given), font, t.text_muted, text_w, rows), t.text_muted);
 
     // Progress (accepted quests).
-    let by = rect.bottom() - 12.0 - 40.0;
-    if q.enrolled() && !q.claimed() {
+    if started {
         let frac = if q.completed() { 1.0 } else { q.progress() };
         let track = Rect::from_min_max(pos2(x, by - 20.0), pos2(rect.right() - 16.0, by - 14.0));
         ui.painter().rect_filled(track, 3.0, overlay(0.2));

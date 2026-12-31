@@ -3613,6 +3613,7 @@ impl RustCord {
             self.outbox_asked = Some((user.id, std::time::Instant::now()));
             self.api_refresh(&format!("outbox:{}", user.id), format!("/content-inventory/users/{}/outbox", user.id));
         }
+        self.forget_failed_wishlists();
         self.full_profile = Some(crate::features::FullProfile { user, guild, tab, opened_frame: self.ctx.cumulative_pass_nr() });
     }
 
