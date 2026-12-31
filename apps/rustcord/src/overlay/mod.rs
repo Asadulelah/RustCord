@@ -270,6 +270,46 @@ fn image_key(url: &str, px: u32) -> ImageKey {
     h.finish()
 }
 
+/// An emoji's picture in the overlay, at most this large there.
+const EMOJI_PX: u32 = 32;
+
+/// At most this many emoji are sent for one picture of the overlay (a server's
+/// whole channel list can be in it).
+const MOST_EMOJI: usize = 96;
+
+/// The key of an emoji's picture.
+fn emoji_key(emoji: &str) -> ImageKey {
+    image_key(&crate::emoji::twemoji_url(emoji), EMOJI_PX)
+}
+
+/// The emoji in the texts of other people that the overlay shows, each once.
+fn emoji_in(model: &Model) -> Vec<String> {
+    let voice = model.voice.iter().flat_map(|v| v.members.iter().map(|m| &m.name).chain([&v.channel_name]).chain(&v.guild_name));
+    let chat = model.chat.iter().flat_map(|c| c.messages.iter().flat_map(|l| [&l.author, &l.text]).chain([&c.title]).chain(&c.subtitle).chain(c.recent.iter().map(|(_, name)| name)));
+    let browse = model.browse.iter().flat_map(|b| b.channels.iter().map(|(_, name, _)| name));
+    let notices = model.notices.iter().flat_map(|n| [&n.title, &n.body]);
+    let mut found: Vec<String> = Vec::new();
+    for text in voice.chain(notices).chain(chat).chain(browse).filter(|t| !t.is_ascii()) {
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while let Some(rest) = chars.get(i..).filter(|r| !r.is_empty()) {
+            let Some(n) = crate::emoji::emoji_len(&chars, i) else {
+                i += 1;
+                continue;
+            };
+            let emoji: String = rest[..n].iter().collect();
+            if !found.contains(&emoji) {
+                found.push(emoji);
+                if found.len() == MOST_EMOJI {
+                    return found;
+                }
+            }
+            i += n;
+        }
+    }
+    found
+}
+
 impl RustCord {
     /// Once a frame: start or stop the overlay, take what it reports, and
     /// send it what it shows when that changed.
@@ -759,6 +799,9 @@ impl RustCord {
         if let Some(at) = self.overlay.browse.filter(|_| self.overlay.unlocked) {
             model.browse = Some(self.overlay_browse(at));
         }
+        for emoji in emoji_in(&model) {
+            self.overlay_image(crate::emoji::twemoji_url(&emoji), EMOJI_PX, false);
+        }
         model
     }
 
@@ -956,6 +999,19 @@ mod tests {
             browse: None,
             notices,
         }
+    }
+
+    #[test]
+    fn emoji_in_names_and_messages_are_sent_along() {
+        let mut model = full_model(Instant::now());
+        assert!(emoji_in(&model).is_empty());
+        model.voice.as_mut().unwrap().members[1].name = "🎮 Kovanth 👍🏽".into();
+        let chat = model.chat.as_mut().unwrap();
+        chat.messages[0].text = "gg 🎮 ❤️ 1 #".into();
+        chat.title = "🇩🇪-général".into();
+        assert_eq!(emoji_in(&model), ["🎮", "👍🏽", "❤️", "🇩🇪"]);
+        // The overlay finds an emoji's picture under the key it was sent with.
+        assert_eq!(emoji_key("🎮"), image_key(&crate::emoji::twemoji_url("🎮"), EMOJI_PX));
     }
 
     /// Unlocked, a widget is dragged from anywhere on it that isn't a text box.
