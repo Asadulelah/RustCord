@@ -1447,6 +1447,17 @@ fn glass_color(t: &crate::style::Theme, s: Surface) -> Color32 {
 /// The member list's / DM profile's background: the chat's surface again,
 /// except over the see-through window, where the chat's own already lies
 /// under it (a second coat would make this part nearly solid).
+/// What the bars on top of the message box are painted in (`plain` in an
+/// ordinary window): as see-through as the box is, or they'd be black bars
+/// over the see-through window (#736).
+fn box_bar(t: &crate::style::Theme, plain: Color32) -> Color32 {
+    if t.gradient.is_none() && t.glass {
+        glass_color(t, Surface::Input)
+    } else {
+        plain
+    }
+}
+
 fn side_surface(ctx: &egui::Context, ui: &Ui, t: &crate::style::Theme) {
     if !t.glass {
         paint_theme_surface(ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, t);

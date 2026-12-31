@@ -2440,7 +2440,10 @@ impl RustCord {
         // (A frame pokes out over the panel's edges.)
         let around = ui.painter().with_clip_rect(ui.ctx().screen_rect());
         around.extend(frame.back);
-        ui.painter().add(self.popout_shapes(card, user.id, None));
+        // (Over a see-through window it is one more panel, unless the profile
+        // has colours of its own.)
+        let clear = self.theme.gradient.is_none() && self.theme.glass && self.card_theme(user.id, None).is_none();
+        ui.painter().add(if clear { egui::Shape::rect_filled(card, 8.0, super::glass_color(&self.theme, super::Surface::Panel)) } else { self.popout_shapes(card, user.id, None) });
         let mut actions = Vec::new();
         let mut full_profile = false;
         let mut view = None;

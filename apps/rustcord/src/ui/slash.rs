@@ -621,7 +621,7 @@ impl RustCord {
         };
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
         let p = ui.painter().clone();
-        p.rect_filled(bar, egui::Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 }, t.bg_floating);
+        p.rect_filled(bar, egui::Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 }, super::box_bar(&t, t.bg_floating));
         p.hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
         let close = Rect::from_min_size(pos2(bar.right() - 40.0, bar.top() + 2.0), vec2(40.0, 32.0));
         let x = ui.interact(close, egui::Id::new(("cmd_close", ch.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
