@@ -935,7 +935,9 @@ mod tests {
     fn a_colour_with_its_brackets_the_wrong_way_round_is_none() {
         assert_eq!(parse_color(")("), None);
         assert_eq!(parse_color("1, 2, 3) rgb("), None);
-        let t = translate(":root { --background-primary: )(; --background-secondary: #112233; }");
+        // (An open bracket takes what follows it along, as in a browser.)
+        let t = translate(":root { --background-secondary: #112233; --background-primary: )(; }");
+        assert_eq!(t.palette.get("bg_primary"), None);
         assert_eq!(t.palette.get("bg_secondary"), Some([0x11, 0x22, 0x33, 255]));
     }
 
