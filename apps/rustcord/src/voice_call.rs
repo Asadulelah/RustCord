@@ -92,7 +92,8 @@ fn voice_session_changed(joined: &mut Option<String>, ready: Option<&str>) -> bo
 enum OwnState {
     /// About another server's call, or the channel you just switched away from.
     Ignore,
-    /// Another of your devices; `joined`: it is in a voice channel.
+    /// Another of your devices, in this call's server (or in a DM call too);
+    /// `joined`: it is in a voice channel.
     OtherDevice { joined: bool },
     /// You're in no channel.
     Gone,
@@ -103,13 +104,15 @@ enum OwnState {
 /// `answered`: Discord has confirmed the join of `channel`.
 fn own_voice_state(guild: Option<Id>, channel: Id, answered: bool, my_session: Option<&str>, d: &Value) -> OwnState {
     // Another of your devices (the official app on your phone…) has its own
+    // (Two of your devices can each be in a call, as long as it isn't in the
+    // same server, nor both in DMs. This one goes on then, as Discord's app.)
+    if Id::from_value(&d["guild_id"]) != guild {
+        return OwnState::Ignore;
+    }
     // voice state: only this session's is about this call.
     let at = Id::from_value(&d["channel_id"]);
     if matches!((d["session_id"].as_str(), my_session), (Some(s), Some(mine)) if s != mine) {
         return OwnState::OtherDevice { joined: at.is_some() };
-    }
-    if Id::from_value(&d["guild_id"]) != guild {
-        return OwnState::Ignore;
     }
     match at {
         None => OwnState::Gone,
@@ -2789,7 +2792,8 @@ mod tests {
         assert_eq!(read(false, state(1, Some(10), "mine")), OwnState::In(here));
         // Switching servers: leaving the old one isn't the end of the new call.
         assert_eq!(read(false, state(2, None, "mine")), OwnState::Ignore);
-        assert_eq!(read(true, state(2, Some(20), "phone")), OwnState::OtherDevice { joined: true });
+        // Another device: only a call in the same server takes this one's place.
+        assert_eq!(read(true, state(1, Some(11), "phone")), OwnState::OtherDevice { joined: true });
         assert_eq!(read(true, state(1, None, "phone")), OwnState::OtherDevice { joined: false });
     }
 
@@ -2898,6 +2902,11 @@ mod tests {
         assert!(p == before && p.input_profile() == Some(InputProfile::Custom) && !p.audio().open_mic);
     }
 
+        assert_eq!(read(true, state(2, Some(20), "phone")), OwnState::Ignore);
+        // Two DM calls are one too many as well.
+        let dm = |guild: Option<Id>| own_voice_state(guild, here, true, Some("mine"), &serde_json::json!({ "guild_id": null, "channel_id": "30", "session_id": "phone" }));
+        assert_eq!(dm(None), OwnState::OtherDevice { joined: true });
+        assert_eq!(dm(guild), OwnState::Ignore);
     #[test]
     fn people_without_a_volume_follow_the_default() {
         let mut ui = voice_ui();
