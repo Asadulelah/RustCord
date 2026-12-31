@@ -20,9 +20,9 @@ static GTK_READY: AtomicBool = AtomicBool::new(false);
 
 static FORCED_X11: AtomicBool = AtomicBool::new(false);
 
-/// The desktop names an X server that isn't there: RustCord's window is a
-/// Wayland one, without web pages in it.
-static NO_X_SERVER: AtomicBool = AtomicBool::new(false);
+/// Why the X server the desktop names can't be used, if it can't: RustCord's
+/// window is a Wayland one then, without web pages in it.
+static NO_X_SERVER: OnceLock<String> = OnceLock::new();
 
 /// The connection `prefer_x11` found the X server with, kept until the window
 /// has its own: some desktops start XWayland when the first program connects
@@ -57,12 +57,12 @@ pub fn prefer_x11() {
         // A desktop without XWayland can still name a display (#772): asking
         // for an X11 window there ended RustCord before it had one.
         match x11rb::connect(None) {
-            Err(x11rb::errors::ConnectError::IoError(_)) => {
-                NO_X_SERVER.store(true, Ordering::Relaxed);
+            Err(e) => {
+                let _ = NO_X_SERVER.set(e.to_string());
                 let _ = DESKTOP_ENV.set(changed);
                 return;
             }
-            found => *X_SERVER.lock().unwrap_or_else(|e| e.into_inner()) = found.ok().map(|(connection, _)| connection),
+            Ok((connection, _)) => *X_SERVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(connection),
         }
         changed.push(("WAYLAND_DISPLAY", Some(wayland)));
         changed.push(("GDK_BACKEND", std::env::var_os("GDK_BACKEND")));
@@ -97,8 +97,8 @@ pub fn init() {
     if FORCED_X11.load(Ordering::Relaxed) {
         log::info!("linux: running as an X11 window (XWayland), for the embedded web pages");
     }
-    if NO_X_SERVER.load(Ordering::Relaxed) {
-        log::warn!("linux: no X server answers at DISPLAY, so RustCord runs as a Wayland window; Discord's login page and web players need XWayland");
+    if let Some(why) = NO_X_SERVER.get() {
+        log::warn!("linux: the X server at DISPLAY can't be used ({why}), so RustCord runs as a Wayland window; Discord's login page and web players need XWayland");
     }
     match gtk::init() {
         Ok(()) => GTK_READY.store(true, Ordering::Relaxed),
@@ -220,7 +220,7 @@ pub fn keep_x_errors_apart(cc: &eframe::CreationContext<'_>) {
 
 /// `Err` with a message for the person when web pages can't be shown.
 pub fn web_pages_available() -> Result<(), String> {
-    if NO_X_SERVER.load(Ordering::Relaxed) {
+    if NO_X_SERVER.get().is_some() {
         return Err(crate::i18n::tr("Web pages, such as Discord's login page, need XWayland, which isn't running on this desktop. Install it, then start RustCord again.").into());
     }
     if GTK_READY.load(Ordering::Relaxed) {

@@ -332,7 +332,12 @@ pub fn notify(n: Notification) {
     DispatchQueue::main().exec_async(move || deliver(n));
 }
 
+/// The ones that still wait for the person's permission go too: they would
+/// come up under the next account.
 pub fn clear_notifications() {
+    if let Ok(mut q) = pending().lock() {
+        q.clear();
+    }
     if !load_framework() {
         return;
     }
@@ -351,6 +356,9 @@ pub fn clear_notifications() {
 }
 
 pub fn close_notification(channel: Id) {
+    if let Ok(mut q) = pending().lock() {
+        q.retain(|n| n.target.is_none_or(|t| t.channel != channel));
+    }
     if !load_framework() {
         return;
     }
