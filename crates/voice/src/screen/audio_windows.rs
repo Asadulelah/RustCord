@@ -6,11 +6,12 @@
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
 // RustCord changes: diagnostics removed; a failed capture ends only the shared audio, and
-// its cause goes to the log; a shared window brings its own application's sound only, or
-// everything's if the person asks for that because Windows keeps that one's from RustCord
-// ([`native::Hearing`]); one application by name for the MicSoundboard plugin ([`OneApp`]).
+// its cause goes to the log; a shared window brings its own application's sound only
+// ([`Shared`]), or everything's if the person asks for that because Windows keeps that one's
+// from RustCord ([`native::Hearing`]); one application by name for the MicSoundboard plugin
+// ([`OneApp`]).
 use crate::screen::{AudioChunk, MAX_AUDIO_SAMPLES};
-use crate::stats::{SoundNotice, SoundNotices};
+use crate::stats::SoundNotices;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -19,6 +20,17 @@ use tokio::sync::mpsc::Sender;
 
 #[cfg(target_os = "windows")]
 pub(super) use native::process_parents;
+
+/// What is shared, which decides whose sound goes with it.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+pub(super) enum Shared {
+    /// A screen: everything this PC plays except the call.
+    Screen,
+    /// A window: what its application plays (by process ID, if Windows says whose it is), and
+    /// never anything else unless the person asks for it.
+    Window(Option<u32>),
+}
 
 /// The sound of one share. A screen normally leaves out RustCord's process tree.
 /// On Windows 10 a last resort subtracts the call itself. A window's is its own
@@ -37,7 +49,7 @@ impl Audio {
         send: Sender<AudioChunk>,
         ready: Arc<AtomicBool>,
         audio_epoch: Arc<AtomicU64>,
-        app: Option<u32>,
+        shared: Shared,
         notices: Arc<SoundNotices>,
     ) -> Result<Self, &'static str> {
         // The loopback has its own stop flag: a failed loopback ends only the shared audio.
@@ -54,13 +66,13 @@ impl Audio {
         let thread = std::thread::Builder::new()
             .name("rustcord-stream-audio".into())
             .spawn(move || {
-                if let Err(error) = native::run(&input, started, app) {
+                if let Err(error) = native::run(&input, started, shared) {
                     // A share that ends while capture is starting also ends here: only a
                     // failure is logged.
                     let ended = input.stop.load(Ordering::Acquire) || input.send.is_closed();
                     if input.failed.load(Ordering::Acquire) || !ended {
                         log::warn!("Go Live: system audio stopped ({error})");
-                        input.notices.tell(SoundNotice::Silent);
+                        input.notices.silent();
                     }
                     native::abort(&input);
                 }
@@ -734,63 +746,64 @@ mod native {
 
     /// Captures system audio for the share until it stops, the way this Windows build
     /// supports. An error means capture failed.
-    pub(super) fn run(input: &Samples, started: SyncSender<()>, app: Option<u32>) -> Result<()> {
+    pub(super) fn run(input: &Samples, started: SyncSender<()>, shared: Shared) -> Result<()> {
         // This dedicated thread initializes and releases all COM objects in one MTA.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
         let build = build_number();
-        // (Without the process tree there is no telling whether the application's includes
-        // RustCord, whose call must never be shared.)
-        let app = app.filter(|&app| {
-            let apart = process_parents().is_ok_and(|parents| apart(app, std::process::id(), &parents));
-            if !apart {
-                log::info!("Go Live: RustCord belongs to the shared window's application, so everything else is heard");
-            }
-            apart
-        });
-        let result = if build >= EXCLUDE_MIN_BUILD {
-            match app {
-                Some(app) => include_tree(input, started, app),
-                None => exclude_tree(input, Some(started)),
-            }
-        } else {
-            log::info!("Go Live: system audio captured per application (Windows build {build})");
-            match per_application(input, started, app) {
-                Ok(End::WholeOutput) if !input.stopped() => {
-                    // A failed version query must never widen capture on a newer system.
-                    if build == 0 {
-                        Err(E_FAIL.into())
-                    } else if app.is_some_and(|app| !everything_instead(input, app)) {
-                        Ok(())
+        let ours = std::process::id();
+        let result = match shared {
+            Shared::Screen if build >= EXCLUDE_MIN_BUILD => exclude_tree(input, Some(started)),
+            Shared::Screen => each_application(input, started, build, None),
+            Shared::Window(Some(app)) if app != ours => {
+                // (One loopback of a tree with RustCord in it would carry the call.)
+                process_tree(Some(app)).and_then(|parents| {
+                    if build >= EXCLUDE_MIN_BUILD && !within_tree(ours, app, &parents) {
+                        include_tree(input, started, app)
                     } else {
-                        log::info!("Go Live: recording the default output and subtracting the call");
-                        crate::screen::whole_output_windows::run(
-                            || input.stopped(),
-                            || (input.epoch(), input.ready.load(Ordering::Acquire)),
-                            |frame, epoch| { input.push_at(frame, epoch); },
-                        )
+                        each_application(input, started, build, Some(app))
                     }
-                }
-                Ok(_) => Ok(()),
-                Err(error) => Err(error),
+                })
+            }
+            // RustCord's own window plays the call; and what isn't known to be the shared
+            // window's isn't shared with it.
+            Shared::Window(_) => {
+                log::info!("Go Live: the shared window goes without sound");
+                let _ = started.try_send(());
+                Ok(())
             }
         };
         unsafe { CoUninitialize() };
         result
     }
 
-    /// Whether an application's process tree has nothing of RustCord's in it: neither started
-    /// the other (File Explorer usually started RustCord).
-    fn apart(app: u32, ours: u32, parents: &HashMap<u32, u32>) -> bool {
-        app != 0 && !within_tree(ours, app, parents) && !within_tree(app, ours, parents)
+    /// The parent of each process. A shared application stands by itself there, whoever
+    /// started it: a link opened in RustCord can have started the browser.
+    fn process_tree(app: Option<u32>) -> Result<HashMap<u32, u32>> {
+        process_parents().map(|parents| on_its_own(app, parents))
+    }
+
+    fn on_its_own(app: Option<u32>, mut parents: HashMap<u32, u32>) -> HashMap<u32, u32> {
+        if let Some(app) = app {
+            parents.remove(&app);
+        }
+        parents
+    }
+
+    /// Whether what `pid` plays is the shared application's: it is in its process tree, and not
+    /// in RustCord's. An application that started RustCord (File Explorer, a browser) may have
+    /// started anything else that plays as well, so there only its own program counts.
+    fn belongs(pid: u32, app: u32, ours: u32, parents: &HashMap<u32, u32>, program: impl Fn(u32) -> Option<String>) -> bool {
+        within_tree(pid, app, parents)
+            && !within_tree(pid, ours, parents)
+            && (!within_tree(ours, app, parents)
+                || program(app).zip(program(pid)).is_some_and(|(one, other)| one.eq_ignore_ascii_case(&other)))
     }
 
     /// Whether everything this PC plays is to be shared in place of an application that can't
     /// be recorded. Only the person can say so: they shared a window, not the rest. Waits for
     /// their word for as long as the share lasts.
     fn everything_instead(input: &Samples, app: u32) -> bool {
-        if !input.notices.everything_for(app) {
-            input.notices.unheard(app);
-        }
+        input.notices.unheard(app);
         while !input.stopped() {
             if input.notices.everything_for(app) {
                 return true;
@@ -839,6 +852,33 @@ mod native {
         Ok(())
     }
 
+    /// One loopback for each application that plays, or for each part of the shared `app` that
+    /// does. If none of them brings anything, everything is recorded at once.
+    fn each_application(input: &Samples, started: SyncSender<()>, build: u32, app: Option<u32>) -> Result<()> {
+        log::info!("Go Live: system audio captured per application (Windows build {build})");
+        match per_application(input, started, app)? {
+            End::WholeOutput if !input.stopped() => {
+                // A failed version query must never widen capture on a newer system.
+                if build == 0 {
+                    return Err(E_FAIL.into());
+                }
+                if app.is_some_and(|app| !everything_instead(input, app)) {
+                    return Ok(());
+                }
+                if build >= EXCLUDE_MIN_BUILD {
+                    return exclude_tree(input, None);
+                }
+                log::info!("Go Live: recording the default output and subtracting the call");
+                crate::screen::whole_output_windows::run(
+                    || input.stopped(),
+                    || (input.epoch(), input.ready.load(Ordering::Acquire)),
+                    |frame, epoch| { input.push_at(frame, epoch); },
+                )
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The mixer and all its lanes have stopped before a new capture can take over.
     enum End {
         Stopped,
@@ -848,7 +888,7 @@ mod native {
     /// Mixes one include-mode loopback per application (Windows 10, before build 20348). There
     /// is no exclude probe first: on these builds it can stall for seconds and leave abandoned
     /// requests queued in the audio service.
-    /// With `app`, only what plays in that application's process tree is captured.
+    /// With `app`, only what belongs to that application is captured (see [`belongs`]).
     fn per_application(input: &Samples, started: SyncSender<()>, app: Option<u32>) -> Result<End> {
         let lanes: Arc<Lanes> = Arc::new(Mutex::new(Vec::new()));
         let halt = Arc::new(AtomicBool::new(false));
@@ -1241,16 +1281,16 @@ mod native {
     /// The applications to capture now, each with whether it is playing audio. RustCord, what
     /// it started and what started it are left out, so its own playback is never captured. Not
     /// learning the sessions or the process tree is an error: capturing without the tree
-    /// could pick up RustCord's own audio. With `app`, only those in its process tree.
+    /// could pick up RustCord's own audio. With `app`, only what belongs to it.
     fn applications(ours: u32, descendants: &mut HashSet<u32>, app: Option<u32>) -> Result<HashMap<u32, bool>> {
         let mut sessions = render_sessions()?;
-        let parents = process_parents()?;
+        let parents = process_tree(app)?;
         let mut engines: HashMap<u32, bool> = HashMap::new();
         sessions.retain(|&(pid, _)| !*engines.entry(pid).or_insert_with(|| is_audio_engine(pid)));
         // What RustCord started stays excluded after its parent exits and orphans it.
         track_descendants(ours, &parents, descendants);
         sessions.retain(|&(pid, _)| !descendants.contains(&pid));
-        sessions.retain(|&(pid, _)| app.is_none_or(|app| within_tree(pid, app, &parents)));
+        sessions.retain(|&(pid, _)| app.is_none_or(|app| belongs(pid, app, ours, &parents, program)));
         let pids: Vec<u32> = sessions.iter().map(|&(pid, _)| pid).collect();
         Ok(select_roots(&pids, ours, &parents)
             .into_iter()
@@ -1265,7 +1305,8 @@ mod native {
     }
 
     /// Process ids that own an audio session on any active output, each with whether that
-    /// session is playing now. Expired sessions are left out. An output that cannot be
+    /// session is playing now (one turned off in the volume mixer is silent on purpose, and
+    /// so isn't). Expired sessions are left out. An output that cannot be
     /// inspected is skipped while another one can, but failing every output is an error: it
     /// would otherwise read as nothing playing. An output with no sessions is inspected fine.
     fn render_sessions() -> Result<Vec<(u32, bool)>> {
@@ -1278,7 +1319,7 @@ mod native {
             match endpoint_sessions(&devices, index) {
                 Ok(found) => {
                     inspected += 1;
-                    sessions.extend(found.into_iter().map(|(pid, active, _)| (pid, active)));
+                    sessions.extend(found.into_iter().map(|(pid, active, session)| (pid, active && !turned_off(&session))));
                 }
                 Err(error) => failure = Some(error),
             }
@@ -1289,10 +1330,17 @@ mod native {
         }
     }
 
-    /// Whether anything in `app`'s process tree makes a sound just now, by the level Windows
-    /// shows for it. (One turned off in the volume mixer is silent on purpose.)
+    /// Whether a session is muted, or as good as, in the volume mixer.
+    fn turned_off(session: &IAudioSessionControl2) -> bool {
+        let volume = session.cast::<ISimpleAudioVolume>();
+        // SAFETY: plain queries of a live session.
+        volume.is_ok_and(|v| unsafe { v.GetMute().is_ok_and(|m| m.as_bool()) || v.GetMasterVolume().is_ok_and(|v| v < 0.01) })
+    }
+
+    /// Whether anything of `app` makes a sound just now, by the level Windows shows for it.
     fn plays(app: u32) -> Result<bool> {
-        let parents = process_parents()?;
+        let ours = std::process::id();
+        let parents = process_tree(Some(app))?;
         let enumerator: IMMDeviceEnumerator =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
         let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)? };
@@ -1303,12 +1351,7 @@ mod native {
                     // SAFETY: a plain query of a live session.
                     meter.and_then(|meter| unsafe { meter.GetPeakValue() }).unwrap_or(0.0)
                 };
-                let turned_off = || {
-                    let volume = session.cast::<ISimpleAudioVolume>();
-                    // SAFETY: plain queries of a live session.
-                    volume.is_ok_and(|v| unsafe { v.GetMute().is_ok_and(|m| m.as_bool()) || v.GetMasterVolume().is_ok_and(|v| v < 0.01) })
-                };
-                if active && within_tree(pid, app, &parents) && level() > 0.001 && !turned_off() {
+                if active && belongs(pid, app, ours, &parents, program) && level() > 0.001 && !turned_off(&session) {
                     return Ok(true);
                 }
             }
@@ -1587,14 +1630,35 @@ mod native {
             assert_eq!(select_roots(&[3], 10, &tree), vec![3]);
         }
 
-        /// A shared window's application is captured alone only if RustCord isn't part of it.
+        /// A shared window brings what its own application plays, whoever started which, and
+        /// never what RustCord does.
         #[test]
-        fn a_shared_application_never_carries_rustcord() {
-            // 1 File Explorer -> 10 RustCord -> 11 helper; 4 game -> 5 its helper.
-            let tree = parents(&[(10, 1), (11, 10), (1, 0), (4, 1), (5, 4)]);
-            assert!(apart(4, 10, &tree) && apart(5, 10, &tree));
-            assert!(!apart(1, 10, &tree), "RustCord plays inside the tree Explorer started");
-            assert!(!apart(10, 10, &tree) && !apart(11, 10, &tree) && !apart(0, 10, &tree));
+        fn a_shared_application_brings_only_its_own_sound() {
+            let names = [
+                (1, "explorer.exe"), (2, "Explorer.exe"), (4, "game.exe"), (5, "helper.exe"), (6, "music.exe"),
+                (10, "rustcord.exe"), (11, "webview.exe"), (12, "browser.exe"), (13, "browser.exe"),
+            ];
+            let program = |pid: u32| names.iter().find(|(id, _)| *id == pid).map(|(_, name)| name.to_string());
+            let all: Vec<u32> = names.iter().map(|&(pid, _)| pid).collect();
+            // What is recorded when `app`'s window is shared.
+            let heard = |app: u32, links: &[(u32, u32)]| {
+                let tree = on_its_own(Some(app), parents(links));
+                let own: Vec<u32> = all.iter().copied().filter(|&pid| belongs(pid, app, 10, &tree, program)).collect();
+                select_roots(&own, 10, &tree)
+            };
+            // File Explorer (1) started a second one, a game with a helper, music, and RustCord
+            // (10) with its helper (11), in which a link opened the browser (12, 13).
+            let desktop = [(1, 0), (2, 1), (4, 1), (5, 4), (6, 1), (10, 1), (11, 10), (12, 10), (13, 12)];
+            assert_eq!(heard(4, &desktop), vec![4]);
+            assert_eq!(heard(6, &desktop), vec![6]);
+            assert_eq!(heard(12, &desktop), vec![12], "whoever started it");
+            assert_eq!(heard(1, &desktop), vec![2], "not the game, the music or RustCord");
+            // The browser started RustCord by a link: its sound comes from a process of its own.
+            let link = [(12, 0), (13, 12), (10, 12), (11, 10), (4, 12)];
+            assert_eq!(heard(12, &link), vec![13]);
+            // Nobody's window, and RustCord's.
+            assert!(heard(99, &desktop).is_empty());
+            assert!(heard(10, &desktop).is_empty());
         }
 
         /// The loudest sample captured in about two seconds from one application alone.

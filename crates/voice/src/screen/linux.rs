@@ -556,7 +556,7 @@ impl Session<'_> {
             Ok(worker) => self.audio = Some(worker),
             Err(error) => {
                 log::warn!("go live: sharing without audio: {error}");
-                shared.preview.stats.sound.tell(crate::stats::SoundNotice::Silent);
+                shared.preview.stats.sound.silent();
             }
         }
     }

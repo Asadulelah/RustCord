@@ -5,7 +5,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -72,47 +72,52 @@ struct Rates {
     kbps: u32,
 }
 
-/// Something about your own stream's sound that you should know.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SoundNotice {
-    /// What this computer plays can't be recorded: the stream has no sound.
-    Silent = 1,
-    /// The shared program can't be recorded: the stream has no sound, unless the person wants
-    /// it to have what every program plays ([`StreamHandle::share_all_sound`]).
-    ///
-    /// [`StreamHandle::share_all_sound`]: crate::StreamHandle::share_all_sound
-    ProgramUnheard,
-}
-
-/// The latest [`SoundNotice`] not told yet, and the person's answer to one.
+/// What there is to say about your own stream's sound, and what you said to it.
 #[derive(Default)]
 pub(crate) struct SoundNotices {
-    latest: AtomicU8,
-    /// The shared program (its process ID) that can't be recorded.
+    silent: AtomicBool,
+    /// The shared program (its process ID) that can't be recorded, until the person has said
+    /// whether everything this computer plays is to be heard in its place.
     unheard: AtomicU32,
-    /// The one for which everything this computer plays is shared instead.
+    /// The program for which it is.
     everything_for: AtomicU32,
 }
 
 impl SoundNotices {
-    pub fn tell(&self, notice: SoundNotice) {
-        self.latest.store(notice as u8, Ordering::Relaxed);
+    /// Something else is shared from here on: what was to be said about the last is over.
+    #[cfg(any(windows, target_os = "macos", test))]
+    pub fn anew(&self) {
+        self.silent.store(false, Ordering::Relaxed);
+        self.unheard.store(0, Ordering::Relaxed);
     }
-    pub fn take(&self) -> Option<SoundNotice> {
-        let told = self.latest.swap(0, Ordering::Relaxed);
-        [SoundNotice::Silent, SoundNotice::ProgramUnheard].into_iter().find(|n| *n as u8 == told)
+    /// What this computer plays can't be recorded: the stream has no sound.
+    pub fn silent(&self) {
+        self.silent.store(true, Ordering::Relaxed);
     }
-    /// The shared program `app` can't be recorded.
+    /// Whether that has yet to be told.
+    pub fn take_silent(&self) -> bool {
+        self.silent.swap(false, Ordering::Relaxed)
+    }
+    /// The shared program `app` can't be recorded: asks what is to be heard, unless that has
+    /// been said for this one.
     #[cfg(any(windows, test))]
     pub fn unheard(&self, app: u32) {
-        self.unheard.store(app, Ordering::Relaxed);
-        self.tell(SoundNotice::ProgramUnheard);
+        if !self.everything_for(app) {
+            self.unheard.store(app, Ordering::Relaxed);
+        }
     }
-    /// The person wants everything to be heard in its place.
-    pub fn share_everything(&self) {
-        self.everything_for.store(self.unheard.load(Ordering::Relaxed), Ordering::Relaxed);
+    /// The program to ask about.
+    pub fn question(&self) -> Option<u32> {
+        Some(self.unheard.load(Ordering::Relaxed)).filter(|&app| app != 0)
     }
-    /// Whether they do for `app`. (Another program shared after it is asked about anew.)
+    /// The answer for `app`, and only for it: another program may be shared by now.
+    pub fn answer(&self, app: u32, everything: bool) {
+        if everything {
+            self.everything_for.store(app, Ordering::Relaxed);
+        }
+        let _ = self.unheard.compare_exchange(app, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
+    /// Whether everything is to be heard in place of `app`.
     #[cfg(any(windows, test))]
     pub fn everything_for(&self, app: u32) -> bool {
         app != 0 && self.everything_for.load(Ordering::Relaxed) == app
@@ -241,12 +246,34 @@ mod tests {
     #[test]
     fn everything_is_shared_only_for_the_program_it_was_agreed_for() {
         let notices = SoundNotices::default();
-        assert!(!notices.everything_for(0) && notices.take().is_none());
+        assert!(!notices.everything_for(0) && notices.question().is_none());
         notices.unheard(7);
-        assert_eq!(notices.take(), Some(SoundNotice::ProgramUnheard));
-        assert!(notices.take().is_none() && !notices.everything_for(7));
-        notices.share_everything();
+        assert_eq!(notices.question(), Some(7));
+        assert!(!notices.everything_for(7));
+        // Another program is shared while the question is open: the answer isn't for that one.
+        notices.anew();
+        assert!(notices.question().is_none());
+        notices.unheard(8);
+        notices.answer(7, true);
+        assert_eq!(notices.question(), Some(8));
         assert!(notices.everything_for(7) && !notices.everything_for(8));
+        notices.answer(8, false);
+        assert!(notices.question().is_none() && !notices.everything_for(8));
+        // Back to the first one, whose answer is known.
+        notices.anew();
+        notices.unheard(7);
+        assert!(notices.question().is_none() && notices.everything_for(7));
+    }
+
+    #[test]
+    fn a_stream_without_sound_is_told_once() {
+        let notices = SoundNotices::default();
+        assert!(!notices.take_silent());
+        notices.silent();
+        assert!(notices.take_silent() && !notices.take_silent());
+        notices.silent();
+        notices.anew();
+        assert!(!notices.take_silent());
     }
 
     #[test]

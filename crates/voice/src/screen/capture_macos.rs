@@ -985,7 +985,7 @@ impl Capture {
                     // The picture goes on without it.
                     Err(kit::ERROR_SOUND) if sound => {
                         log::warn!("go live: the sound can't be captured, sharing without it");
-                        outputs.sound.tell(crate::stats::SoundNotice::Silent);
+                        outputs.sound.silent();
                         sound = false;
                     }
                     started => break started,

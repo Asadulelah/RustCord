@@ -879,6 +879,7 @@ impl Capturing {
         shared: &Shared,
         audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
     ) -> Result<Self, &'static str> {
+        shared.preview.stats.sound.anew();
         let (frames_send, frames) = std::sync::mpsc::sync_channel(1);
         let (recycle, recycled) = std::sync::mpsc::sync_channel::<Vec<u8>>(2);
         let stopped = Arc::new(AtomicBool::new(false));

@@ -305,8 +305,7 @@ pub struct GoLiveUi {
     pub press_closed_menu: bool,
     /// Go Live waits for the desktop's own screen picker.
     pub picking: Option<Picking>,
-    /// Your stream's program can't be recorded: whether everything this PC
-    /// plays is to be heard instead is being asked.
+    /// The demo shows the question of [`App::sound_question_ui`].
     pub sound_question: bool,
     /// Toggle Screen Share looks for the window of the game you're playing:
     /// the call it was pressed in (its `VoiceSession::gen`), and the answer.
@@ -1450,11 +1449,8 @@ impl RustCord {
                 _ => self.golive_ui.pending_watch = None,
             }
         }
-        if let Some(notice) = self.go_live.as_ref().and_then(|g| g.handle.as_ref()).and_then(|h| h.sound_notice()) {
-            match notice {
-                voice::SoundNotice::Silent => self.toast(crate::i18n::tr("Your stream has no sound: RustCord couldn't record what this PC plays. Restarting the PC may help."), true),
-                voice::SoundNotice::ProgramUnheard => self.golive_ui.sound_question = true,
-            }
+        if self.go_live.as_ref().and_then(|g| g.handle.as_ref()).is_some_and(|h| h.without_sound()) {
+            self.toast(crate::i18n::tr("Your stream has no sound: RustCord couldn't record what this PC plays. Restarting the PC may help."), true);
         }
         if self.go_live.is_some() || !self.watching.is_empty() {
             self.ctx.request_repaint_after(Duration::from_millis(500));
@@ -1488,22 +1484,20 @@ impl RustCord {
 
     /// Windows doesn't let RustCord record the program you stream: whether your
     /// viewers are to hear everything this PC plays instead. RustCord doesn't
-    /// decide that by itself: you shared one window, not the rest.
+    /// decide that by itself: you shared one window, not the rest. (The question
+    /// is about this one: it goes away when something else is shared.)
     pub fn sound_question_ui(&mut self, ctx: &egui::Context) {
-        if !self.golive_ui.sound_question {
-            return;
-        }
         let handle = self.go_live.as_ref().and_then(|g| g.handle.as_ref());
-        if handle.is_none() && !self.demo {
-            self.golive_ui.sound_question = false;
-            return;
-        }
+        let asked = handle.and_then(|h| h.unheard_program());
+        let Some(program) = asked.or(self.golive_ui.sound_question.then_some(0)) else { return };
         let text = crate::i18n::tr("Windows doesn't let RustCord record this program. If it runs as administrator, start RustCord as administrator too. Or let your viewers hear everything this PC plays, except the call.");
         let answer = crate::ui::button::Alert::new("stream_sound", crate::i18n::tr("Your stream has no sound"), Button::primary("Share All Sound")).subtitle(text).show(ctx, &self.theme, |_| {});
-        if let (true, Some(handle)) = (answer.confirm, handle) {
-            handle.share_all_sound();
+        if answer.confirm || answer.cancel {
+            if let Some(handle) = handle {
+                handle.share_all_sound(program, answer.confirm);
+            }
+            self.golive_ui.sound_question = false;
         }
-        self.golive_ui.sound_question = !answer.confirm && !answer.cancel;
     }
 
     /// "Show Stream Previews" (Voice & Video): others see a still of your

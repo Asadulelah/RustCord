@@ -641,7 +641,7 @@ impl Capture {
             freshness: Some(freshness.clone()),
             preview: None,
         };
-        let mut app = None;
+        let mut shared = audio::Shared::Screen;
         let (started, target) = match settings.source {
             SourceId::Display(id) => {
                 let monitor = find_monitor(id)?;
@@ -651,7 +651,7 @@ impl Capture {
             SourceId::Window(id) => {
                 let window = find_window(id)?;
                 let target = window.pointer_target();
-                app = audio::app_of(HWND(window.as_raw_hwnd()));
+                shared = audio::Shared::Window(audio::app_of(HWND(window.as_raw_hwnd())));
                 (start_window(window, flags, &cancel)?, target)
             }
             SourceId::Camera(_) => return Err("A camera is not a screen source"),
@@ -662,10 +662,10 @@ impl Capture {
         // System audio is best effort: without it (older Windows, no output device) the
         // video share continues and the transport sends no soundshare packets.
         let audio = audio.and_then(|send| {
-            audio::Audio::start(send, ready, audio_epoch, app, sound.clone())
+            audio::Audio::start(send, ready, audio_epoch, shared, sound.clone())
                 .inspect_err(|error| {
                     log::warn!("Go Live: sharing without system audio ({error})");
-                    sound.tell(crate::stats::SoundNotice::Silent);
+                    sound.silent();
                 })
                 .ok()
         });
