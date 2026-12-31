@@ -42,6 +42,9 @@ mod camera_dshow;
 #[cfg(target_os = "windows")]
 #[path = "screen/capture_windows.rs"]
 mod capture;
+#[cfg(any(target_os = "windows", test))]
+#[path = "screen/whole_output_windows.rs"]
+pub(crate) mod whole_output_windows;
 #[cfg(target_os = "macos")]
 #[path = "screen/capture_macos.rs"]
 mod capture;

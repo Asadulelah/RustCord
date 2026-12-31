@@ -20,8 +20,8 @@ use tokio::sync::mpsc::Sender;
 #[cfg(target_os = "windows")]
 pub(super) use native::process_parents;
 
-/// The sound of one share. A screen's is everything this computer plays except RustCord's
-/// own process tree, so the call is never echoed into the stream. A window's is its own
+/// The sound of one share. A screen normally leaves out RustCord's process tree.
+/// On Windows 10 a last resort subtracts the call itself. A window's is its own
 /// application's, as in Discord: anything else that plays your microphone back (a virtual
 /// mixer, "Listen to this device") would put your voice in the stream, muted or not.
 /// Dropping it stops and joins the worker.
@@ -153,7 +153,7 @@ impl Drop for OneApp {
     }
 }
 
-// Two ways keep RustCord's own playback out of the shared audio:
+// How RustCord keeps the call out of shared audio:
 //
 // * Windows build 20348+ (Windows 11, Server 2022) activates one process loopback that
 //   excludes RustCord's process tree.
@@ -161,7 +161,8 @@ impl Drop for OneApp {
 //   that currently own audio sessions, skips RustCord's tree and anything RustCord descends
 //   from, and runs one include-mode loopback per remaining application, activating them in
 //   parallel and recycling a lane that goes quiet while its application plays. A mixer sums
-//   their lanes into the same 48 kHz stereo stream. The whole output is never captured.
+//   their lanes into the same 48 kHz stereo stream. Only if no lane ever delivers does
+//   RustCord record the default output and subtract the call digitally.
 //
 // WASAPI owns each packet until ReleaseBuffer. COM and capture objects stay on the worker
 // that created them.
@@ -243,8 +244,8 @@ mod native {
     const LANE_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(10);
     /// A playing application whose lane delivered nothing for this long gets a fresh capture.
     const LANE_STALL: Duration = Duration::from_secs(4);
-    /// Applications played for this long and nothing of it was heard: the person is told, while
-    /// RustCord keeps trying (on some Windows 10 PCs no capture ever starts, #665).
+    /// How long applications may play without a single packet before trying the default
+    /// output (on some Windows 10 PCs no process loopback ever starts, #665).
     const UNHEARD: Duration = Duration::from_secs(15);
 
     /// The `OSVERSIONINFOW` layout that `RtlGetVersion` fills.
@@ -634,6 +635,8 @@ mod native {
         input: Samples,
         retired: AtomicBool,
         running: AtomicBool,
+        /// Shared across lane replacements. Starting a client alone proves nothing.
+        delivered: Arc<AtomicBool>,
         /// The error that ended this lane, 0 when it ended normally.
         error: AtomicI32,
         buffer: Mutex<Buffer>,
@@ -654,8 +657,9 @@ mod native {
         /// Appends samples to this lane's bounded buffer for the mixer, returning whether the
         /// lane took them.
         fn push(&self, data: &[f32], epoch: u64) -> bool {
-            // Any native packet proves the capture is alive, even one refused below because the
-            // share is not ready yet, so the stall watchdog never retires a lane that is delivering.
+            // Even a silent packet, or one refused because the share is not ready, proves
+            // process loopback works. Never widen a window share after that.
+            self.delivered.store(true, Ordering::Release);
             self.seen
                 .store(self.born.elapsed().as_millis() as u64, Ordering::Relaxed);
             if self.stopped()
@@ -672,7 +676,7 @@ mod native {
                 .append(data, epoch, LANE_CAP_SAMPLES);
             true
         }
-        /// Marks the lane as delivering, which the supervisor reads as a working capture.
+        /// Starts the stall clock. Only a packet proves that capture works.
         fn running(&self) {
             self.seen
                 .store(self.born.elapsed().as_millis() as u64, Ordering::Relaxed);
@@ -750,7 +754,26 @@ mod native {
             }
         } else {
             log::info!("Go Live: system audio captured per application (Windows build {build})");
-            per_application(input, started, app)
+            match per_application(input, started, app) {
+                Ok(End::WholeOutput) if !input.stopped() => {
+                    // A failed version query must never widen capture on a newer system.
+                    if build == 0 {
+                        Err(E_FAIL.into())
+                    } else {
+                        log::info!("Go Live: no application delivered sound, recording the default output and subtracting the call");
+                        if app.is_some() {
+                            input.notices.tell(SoundNotice::Everything);
+                        }
+                        crate::screen::whole_output_windows::run(
+                            || input.stopped(),
+                            || (input.epoch(), input.ready.load(Ordering::Acquire)),
+                            |frame, epoch| { input.push_at(frame, epoch); },
+                        )
+                    }
+                }
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
+            }
         };
         unsafe { CoUninitialize() };
         result
@@ -803,11 +826,17 @@ mod native {
         Ok(())
     }
 
+    /// The mixer and all its lanes have stopped before a new capture can take over.
+    enum End {
+        Stopped,
+        WholeOutput,
+    }
+
     /// Mixes one include-mode loopback per application (Windows 10, before build 20348). There
     /// is no exclude probe first: on these builds it can stall for seconds and leave abandoned
     /// requests queued in the audio service.
     /// With `app`, only what plays in that application's process tree is captured.
-    pub(super) fn per_application(input: &Samples, started: SyncSender<()>, app: Option<u32>) -> Result<()> {
+    fn per_application(input: &Samples, started: SyncSender<()>, app: Option<u32>) -> Result<End> {
         let lanes: Arc<Lanes> = Arc::new(Mutex::new(Vec::new()));
         let halt = Arc::new(AtomicBool::new(false));
         let (ready_send, ready) = sync_channel(1);
@@ -829,9 +858,9 @@ mod native {
         match supervised {
             // The supervisor's own error names why it failed, so it outranks a generic one.
             Err(error) => Err(error),
-            Ok(()) if listed => Ok(()),
+            Ok(end) if listed => Ok(end),
             // Sessions could not be listed in time, and nothing says why.
-            Ok(()) => Err(E_FAIL.into()),
+            Ok(_) => Err(E_FAIL.into()),
         }
     }
 
@@ -839,7 +868,7 @@ mod native {
     /// supervisor ends. Without the supervisor no lane is ever replaced, so the mixer must not
     /// outlive it and send silence. The person hears when the shared `app` plays and nothing of
     /// it arrives.
-    fn mix(input: &Samples, lanes: &Lanes, supervisor: &std::thread::JoinHandle<Result<()>>, app: Option<u32>) {
+    fn mix(input: &Samples, lanes: &Lanes, supervisor: &std::thread::JoinHandle<Result<End>>, app: Option<u32>) {
         let mut frame = [0.0_f32; TICK_SAMPLES];
         let mut hearing = app.map(Hearing::of);
         let mut next = Instant::now() + MIX_TICK;
@@ -883,7 +912,7 @@ mod native {
         halt: &AtomicBool,
         ready: SyncSender<()>,
         app: Option<u32>,
-    ) -> Result<()> {
+    ) -> Result<End> {
         let result = match unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
             Ok(()) => {
                 let result = supervise(input, lanes, halt, ready, app);
@@ -931,7 +960,7 @@ mod native {
         halt: &AtomicBool,
         ready: SyncSender<()>,
         app: Option<u32>,
-    ) -> Result<()> {
+    ) -> Result<End> {
         let ours = std::process::id();
         let mut ready = Some(ready);
         let mut running: HashMap<u32, Running> = HashMap::new();
@@ -946,14 +975,14 @@ mod native {
         let mut failing_since: Option<Instant> = None;
         // Whether any lane has delivered during this share. After that, a lane that fails is
         // retried for as long as the share lasts instead of closing the stream.
-        let mut delivered = false;
+        let packets = Arc::new(AtomicBool::new(false));
         // How long applications have played without any of it arriving.
         let mut unheard = Duration::ZERO;
         // Since when no lane thread could be created.
         let mut unstartable: Option<Instant> = None;
         // Processes that descend from RustCord, kept across polls so orphans stay excluded.
         let mut descendants: HashSet<u32> = HashSet::new();
-        let result = (|| -> Result<()> {
+        let result = (|| -> Result<End> {
             while !halt.load(Ordering::Acquire) && !input.stopped() {
                 let wanted = match applications(ours, &mut descendants, app) {
                     Ok(wanted) => {
@@ -1000,7 +1029,7 @@ mod native {
                             blamed.entry(pid).or_insert(code);
                         }
                         let streak = if entry.lane.running.load(Ordering::Acquire) {
-                            // It delivered before ending: an application restart, not a failure.
+                            // The client started. Treat this as an application restart.
                             failures.remove(&pid);
                             0
                         } else {
@@ -1032,8 +1061,7 @@ mod native {
                         cooldown.insert(pid, Instant::now() + LANE_RETRY_MIN);
                     }
                 }
-                // Only a lane of a playing application counts as delivering: an idle one has
-                // nothing to capture, so it says nothing about whether playing audio works.
+                // A running client can still be waiting for its very first packet.
                 let healthy = running.iter().any(|(pid, entry)| {
                     wanted.get(pid) == Some(&true) && entry.lane.running.load(Ordering::Acquire)
                 });
@@ -1042,12 +1070,11 @@ mod native {
                 let playing_pending = running.keys().any(|pid| wanted.get(pid) == Some(&true));
                 // An idle application has nothing to capture, so its failure is not one.
                 blamed.retain(|pid, _| wanted.get(pid) == Some(&true));
-                delivered |= healthy;
-                if !delivered && unheard < UNHEARD && wanted.values().any(|&playing| playing) {
+                let delivered = packets.load(Ordering::Acquire);
+                if !delivered && wanted.values().any(|&playing| playing) {
                     unheard += SESSION_POLL;
                     if unheard >= UNHEARD {
-                        log::warn!("Go Live: applications play, and nothing of it can be recorded so far");
-                        input.notices.tell(SoundNotice::Silent);
+                        return Ok(End::WholeOutput);
                     }
                 }
                 if healthy || blamed.is_empty() || delivered {
@@ -1067,13 +1094,7 @@ mod native {
                         ACTIVATION_GRACE
                     };
                     if !playing_pending && since.elapsed() >= grace {
-                        // Playing applications cannot be captured; stop instead of sharing silence.
-                        // Prefer a specific cause over the generic E_FAIL of a timed-out activation.
-                        let code = blamed
-                            .iter()
-                            .min_by_key(|(pid, code)| (**code == E_FAIL.0, **pid))
-                            .map_or(E_FAIL.0, |(_, &code)| code);
-                        return Err(HRESULT(code).into());
+                        return Ok(End::WholeOutput);
                     }
                 }
                 let now = Instant::now();
@@ -1118,6 +1139,7 @@ mod native {
                         input: input.clone(),
                         retired: AtomicBool::new(false),
                         running: AtomicBool::new(false),
+                        delivered: packets.clone(),
                         error: AtomicI32::new(0),
                         buffer: Mutex::new(Buffer::new()),
                         born: Instant::now(),
@@ -1161,7 +1183,7 @@ mod native {
                 }
                 nap(halt);
             }
-            Ok(())
+            Ok(End::Stopped)
         })();
         for (_, entry) in running.drain() {
             retire(&entry, lanes);

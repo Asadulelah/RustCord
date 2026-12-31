@@ -1420,7 +1420,10 @@ fn output_stream<T>(
 ) -> Result<cpal::Stream, &'static str>
 where
     T: cpal::SizedSample + cpal::FromSample<f32>,
+    f32: cpal::FromSample<T>,
 {
+    #[cfg(target_os = "windows")]
+    let mut tap = crate::screen::whole_output_windows::Tap::new(config.sample_rate, device.id().ok());
     let channels = usize::from(config.channels);
     let failure = gate.clone();
     device
@@ -1432,6 +1435,8 @@ where
                 gate.played_revision.store(revision, Ordering::Release);
                 output.asked(data.len() / channels, Instant::now());
                 output.render(data, channels, &gate);
+                #[cfg(target_os = "windows")]
+                tap.played(data, channels);
             },
             move |error| {
                 if is_fatal_error(&error) {
