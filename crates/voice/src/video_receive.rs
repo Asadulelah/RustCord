@@ -146,13 +146,22 @@ pub(crate) struct DecoderCounters {
     pub decode_us: AtomicU64,
 }
 
-/// A cleartext Annex-B access unit handed to the decoder thread.
+/// Video codec carried by an incoming stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum VideoCodec {
+    #[default]
+    H264,
+    Vp8,
+}
+
+/// A cleartext access unit (Annex-B for H.264, raw frame for VP8) handed to the decoder thread.
 pub(crate) struct Encoded {
     pub user: u64,
     pub data: Vec<u8>,
     pub keyframe: bool,
     /// Quarter turns clockwise to show the picture upright.
     pub rotation: u8,
+    pub codec: VideoCodec,
 }
 
 enum Decode {
@@ -315,10 +324,122 @@ impl Assembler {
     }
 }
 
+/// Strip the RFC 7741 VP8 RTP payload descriptor, returning `(start_of_partition_0, payload)`.
+fn strip_vp8_descriptor(payload: &[u8]) -> Option<(bool, &[u8])> {
+    let &b0 = payload.first()?;
+    let ext = b0 & 0x80 != 0;
+    let start = (b0 & 0x10 != 0) && (b0 & 0x07 == 0);
+    let mut i = 1usize;
+    if ext {
+        let &x = payload.get(i)?;
+        i += 1;
+        if x & 0x80 != 0 {
+            let &p = payload.get(i)?;
+            i += if p & 0x80 != 0 { 2 } else { 1 };
+        }
+        if x & 0x40 != 0 {
+            i += 1;
+        }
+        if x & 0x20 != 0 || x & 0x10 != 0 {
+            i += 1;
+        }
+    }
+    (i <= payload.len()).then(|| (start, &payload[i..]))
+}
+
+/// Reassembles RFC 7741 VP8 RTP payloads of one SSRC into raw VP8 frames.
+#[derive(Default)]
+pub(crate) struct Vp8Assembler {
+    timestamp: u32,
+    next_sequence: Option<u16>,
+    frame: Vec<u8>,
+    broken: bool,
+    started: bool,
+    lost: bool,
+}
+impl Vp8Assembler {
+    fn push(
+        &mut self,
+        sequence: u16,
+        timestamp: u32,
+        marker: bool,
+        payload: &[u8],
+    ) -> Option<Vec<u8>> {
+        if payload.is_empty() {
+            if self
+                .next_sequence
+                .is_some_and(|expected| expected != sequence)
+            {
+                self.broken = true;
+                self.lost = true;
+            }
+            self.next_sequence = Some(sequence.wrapping_add(1));
+            return None;
+        }
+        let Some((start, body)) = strip_vp8_descriptor(payload) else {
+            self.broken = true;
+            self.lost = true;
+            self.next_sequence = Some(sequence.wrapping_add(1));
+            if marker {
+                self.reset_frame();
+                self.started = false;
+            }
+            return None;
+        };
+        if self.started && timestamp != self.timestamp {
+            self.lost = true;
+            self.reset_frame();
+            self.timestamp = timestamp;
+            self.started = false;
+        }
+        if !self.started {
+            if !start {
+                self.broken = true;
+                self.lost = true;
+            }
+            self.started = true;
+            self.timestamp = timestamp;
+        }
+        if self
+            .next_sequence
+            .is_some_and(|expected| expected != sequence)
+        {
+            self.broken = true;
+        }
+        self.next_sequence = Some(sequence.wrapping_add(1));
+        if !self.broken {
+            if self.frame.len() + body.len() > MAX_FRAME_BYTES {
+                self.broken = true;
+            } else {
+                self.frame.extend_from_slice(body);
+            }
+        }
+        self.lost |= self.broken;
+        if !marker {
+            return None;
+        }
+        let complete = (!self.broken && !self.frame.is_empty())
+            .then(|| std::mem::take(&mut self.frame));
+        self.lost |= complete.is_none();
+        self.reset_frame();
+        self.started = false;
+        complete
+    }
+    fn reset_frame(&mut self) {
+        self.frame.clear();
+        if self.frame.capacity() > 256 * 1024 {
+            self.frame = Vec::new();
+        }
+        self.broken = false;
+    }
+}
+
 /// Remote video SSRC ownership and per-source reassembly for one media transport.
 #[derive(Default)]
 struct Source {
+    codec: VideoCodec,
     assembler: Assembler,
+    vp8_assembler: Vp8Assembler,
     window: reorder::Window,
     /// When video last came for it. Duplicates and repairs don't count: they must not
     /// steal another layer's recovery.
@@ -379,6 +500,7 @@ pub(crate) struct Received {
     pub source: u32,
     pub timestamp: u32,
     pub rotation: u8,
+    pub codec: VideoCodec,
     pub data: Vec<u8>,
 }
 impl Receivers {
@@ -612,6 +734,11 @@ impl Receivers {
             return None;
         };
         let now = Instant::now();
+        source.codec = if rtp.payload_type == crate::crypto::VP8_PAYLOAD_TYPE {
+            VideoCodec::Vp8
+        } else {
+            VideoCodec::H264
+        };
         let picture = !rtp.payload.is_empty();
         self.stats.padding_packets += u64::from(!picture);
         let recovered = rtp.recovered;
@@ -631,6 +758,10 @@ impl Receivers {
                 source.assembler = Assembler {
                     lost: true,
                     ..Assembler::default()
+                };
+                source.vp8_assembler = Vp8Assembler {
+                    lost: true,
+                    ..Vp8Assembler::default()
                 };
             }
         }
@@ -659,31 +790,57 @@ impl Receivers {
             let ssrc = *ssrc;
             let user = *user;
             let mut frame = None;
+            let codec = source.codec;
             loop {
                 let (packet, expired) = source.window.pop(now);
                 if expired {
-                    source.assembler = Assembler {
-                        lost: true,
-                        ..Assembler::default()
-                    };
+                    if codec == VideoCodec::Vp8 {
+                        source.vp8_assembler = Vp8Assembler {
+                            lost: true,
+                            ..Vp8Assembler::default()
+                        };
+                    } else {
+                        source.assembler = Assembler {
+                            lost: true,
+                            ..Assembler::default()
+                        };
+                    }
                 }
                 let Some(packet) = packet else {
                     break;
                 };
                 // Senders repeat it on keyframes and changes only: it holds until the next.
                 source.rotation = packet.rotation.unwrap_or(source.rotation);
-                frame = source.assembler.push(
-                    packet.sequence,
-                    packet.timestamp,
-                    packet.marker,
-                    &packet.payload,
-                );
+                frame = if codec == VideoCodec::Vp8 {
+                    source.vp8_assembler.push(
+                        packet.sequence,
+                        packet.timestamp,
+                        packet.marker,
+                        &packet.payload,
+                    )
+                } else {
+                    source.assembler.push(
+                        packet.sequence,
+                        packet.timestamp,
+                        packet.marker,
+                        &packet.payload,
+                    )
+                };
                 if frame.is_some() {
                     break;
                 }
             }
-            let lost = std::mem::take(&mut source.assembler.lost);
-            let timestamp = source.assembler.timestamp;
+            let (lost, timestamp) = if codec == VideoCodec::Vp8 {
+                (
+                    std::mem::take(&mut source.vp8_assembler.lost),
+                    source.vp8_assembler.timestamp,
+                )
+            } else {
+                (
+                    std::mem::take(&mut source.assembler.lost),
+                    source.assembler.timestamp,
+                )
+            };
             let rotation = source.rotation;
             let frozen = source.window.held_back(now) >= FROZEN;
             self.stats.repaired += std::mem::take(&mut source.window.repaired);
@@ -702,6 +859,7 @@ impl Receivers {
                     source: ssrc,
                     timestamp,
                     rotation,
+                    codec,
                     data: frame,
                 });
             }
@@ -1033,6 +1191,7 @@ enum Tier {
     /// Media Foundation without a GPU device (Windows).
     MediaFoundation,
     OpenH264,
+    Vp8,
 }
 impl Tier {
     /// Where a new decoder starts: on the GPU unless Video Hardware Acceleration is off.
@@ -1049,7 +1208,7 @@ impl Tier {
         match self {
             Self::Hardware => Some(Self::MediaFoundation),
             Self::MediaFoundation => Some(Self::OpenH264),
-            Self::OpenH264 => None,
+            Self::OpenH264 | Self::Vp8 => None,
         }
     }
 }
@@ -1059,6 +1218,7 @@ enum Backend {
     #[cfg(target_os = "windows")]
     MediaFoundation(crate::video_decode_windows::Decoder),
     OpenH264(openh264::decoder::Decoder),
+    Vp8(vp8_decoder::Decoder),
 }
 impl Backend {
     fn new(tier: Tier) -> Result<Self, &'static str> {
@@ -1073,6 +1233,7 @@ impl Backend {
             Tier::OpenH264 => openh264::decoder::Decoder::new()
                 .map(Self::OpenH264)
                 .map_err(|_| "OpenH264 decoder is unavailable"),
+            Tier::Vp8 => Ok(Self::Vp8(vp8_decoder::Decoder::new())),
         }
     }
     fn engine(&self) -> Engine {
@@ -1084,6 +1245,7 @@ impl Backend {
             #[cfg(target_os = "windows")]
             Self::MediaFoundation(_) => Engine::MediaFoundation,
             Self::OpenH264(_) => Engine::OpenH264,
+            Self::Vp8(_) => Engine::Vp8,
         }
     }
     /// Decode one access unit, handing each released picture to `deliver`.
@@ -1120,6 +1282,25 @@ impl Backend {
                     Err(_) => Err("OpenH264 could not decode the picture"),
                 }
             }
+            Self::Vp8(decoder) => {
+                let _ = keyframe;
+                match decoder.decode(data) {
+                    Ok(Some(picture)) => deliver(&Planes {
+                        width: picture.width as usize,
+                        height: picture.height as usize,
+                        y: picture.y,
+                        y_stride: picture.y_stride,
+                        chroma: Chroma::Planar {
+                            u: picture.u,
+                            v: picture.v,
+                            u_stride: picture.uv_stride,
+                            v_stride: picture.uv_stride,
+                        },
+                    }),
+                    Ok(None) => Ok(()),
+                    Err(_) => Err("VP8 decoder could not decode the picture"),
+                }
+            }
         }
     }
 }
@@ -1152,6 +1333,51 @@ fn decode_frame(
     deliver: &mut dyn FnMut(&Planes<'_>) -> Result<(), &'static str>,
 ) -> Result<Option<Engine>, ()> {
     let user = frame.user;
+    if frame.codec == VideoCodec::Vp8 {
+        if decoders
+            .get(&user)
+            .is_some_and(|decoding| decoding.tier != Tier::Vp8)
+        {
+            decoders.remove(&user);
+        }
+        if !decoders.contains_key(&user) {
+            if decoders.len() >= MAX_DECODERS {
+                return Ok(None);
+            }
+            decoders.insert(
+                user,
+                Decoding {
+                    backend: Backend::new(Tier::Vp8).map_err(|_| ())?,
+                    tier: Tier::Vp8,
+                    decoded: false,
+                    silent: 0,
+                },
+            );
+        }
+        let decoding = decoders.get_mut(&user).expect("VP8 decoder inserted");
+        let mut pictures = 0;
+        let result = decoding
+            .backend
+            .decode(&frame.data, frame.keyframe, &mut |planes| {
+                pictures += 1;
+                deliver(planes)
+            });
+        if result.is_ok() {
+            if pictures > 0 {
+                decoding.decoded = true;
+            }
+            return Ok(Some(decoding.backend.engine()));
+        }
+        counters.errors.fetch_add(1, Ordering::Relaxed);
+        decoders.remove(&user);
+        return Err(());
+    }
+    if decoders
+        .get(&user)
+        .is_some_and(|decoding| decoding.tier == Tier::Vp8)
+    {
+        decoders.remove(&user);
+    }
     let now = Instant::now();
     if frame.keyframe
         && tiers
@@ -1821,6 +2047,7 @@ mod tests {
                         data: data.clone(),
                         keyframe: true,
                         rotation: 0,
+                        codec: VideoCodec::H264,
                     },
                 )
                 .unwrap()
@@ -1846,6 +2073,7 @@ mod tests {
                     data: vec![0, 0, 0, 1, 0x65, 1, 2, 3],
                     keyframe: true,
                     rotation: 0,
+                    codec: VideoCodec::H264,
                 },
             )
             .unwrap()
@@ -1901,7 +2129,7 @@ mod tests {
             // Windows' decoder can hand a picture over late, with the next one: the same one is
             // sent again until it shows, as often as a decoder may stay silent.
             for _ in 0..SILENT_LIMIT {
-                assert!(offer(&queue, Encoded { user: 1, data: data.clone(), keyframe: true, rotation }).unwrap());
+                assert!(offer(&queue, Encoded { user: 1, data: data.clone(), keyframe: true, rotation, codec: VideoCodec::H264 }).unwrap());
                 sync(&queue);
                 if sink.latest().is_some_and(|frame| (frame.width, frame.height) == size) {
                     break;
@@ -1962,6 +2190,7 @@ mod tests {
                         data: data.clone(),
                         keyframe: is_keyframe(data),
                         rotation: 0,
+                        codec: VideoCodec::H264,
                     },
                     permit,
                     Instant::now() - waited,
