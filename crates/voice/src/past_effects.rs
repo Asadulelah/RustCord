@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 const SILENT: Duration = Duration::from_secs(2);
 /// Below this (-80 dBFS) a sample counts as silence: some effects leave a trace of the sound.
 const TRACE: f32 = 1e-4;
+/// Below this (-140 dBFS) a microphone gives nothing at all, as while it starts or is muted:
+/// no room is that quiet, so it says nothing about the background.
+const NOTHING: f32 = 1e-7;
 /// Somebody talking or a noise nearby (-36 dBFS), not the room.
 const LOUD: f32 = 0.016;
 /// A loud 10 ms piece must also sit this far above the raw microphone's steady background
@@ -105,6 +108,11 @@ impl Watch {
         Self { opened: Instant::now(), heard, second: None, done: !cfg!(windows) }
     }
 
+    /// The microphone is closed: so is the second one.
+    pub fn stop(&mut self) {
+        (self.second, self.done) = (None, true);
+    }
+
     /// Looks after the open microphone (`find` gives it again). True once it turned out that
     /// its effects swallow its sound: opened again, it comes without them.
     pub fn check(&mut self, find: impl FnOnce() -> Option<cpal::Device>) -> bool {
@@ -112,7 +120,7 @@ impl Watch {
             return false;
         }
         if self.heard.anything() {
-            (self.second, self.done) = (None, true);
+            self.stop();
             return false;
         }
         let Some(second) = &self.second else {
@@ -126,7 +134,7 @@ impl Watch {
         if !second.loud.load(Ordering::Relaxed) {
             return false;
         }
-        (self.second, self.done) = (None, true);
+        self.stop();
         let Some(id) = find().and_then(|device| device.id().ok()) else { return false };
         WITHOUT.lock().unwrap_or_else(PoisonError::into_inner).push(id.to_string());
         true
@@ -244,7 +252,9 @@ impl Meter {
         } else {
             (0.0, 0.0)
         };
-        let above = if rms <= TRACE {
+        let above = if rms <= NOTHING {
+            false
+        } else if rms <= TRACE {
             self.silent = self.silent.saturating_add(1);
             if self.silent >= SILENT_PIECES {
                 self.floor = Some(rms);
@@ -330,13 +340,13 @@ mod tests {
             // Loud raw laptop fan (~-28 dBFS, peaks well above LOUD = -36 dBFS).
             0.045 * (0.6 * w + 1.8 * lp + 0.4 * p.sin())
         };
-        // Zero-padded startup (40 ms), then 5 s of steady fan with +/- 3 dB wobble and a
-        // 40 ms mid-stream zero dropout: a working noise-suppression APO stays untouched.
-        for _ in 0..4 {
+        // Zeros while it starts (half a second), then 5 s of steady fan with +/- 3 dB wobble
+        // and 200 ms of zeros in between: a working noise-suppression APO stays untouched.
+        for _ in 0..50 {
             meter.listen(&[0.0f32; 480]);
         }
         for n in 0..500 {
-            let chunk: [f32; 480] = if (200..204).contains(&n) {
+            let chunk: [f32; 480] = if (200..220).contains(&n) {
                 [0.0; 480]
             } else {
                 let wobble = 10f32.powf((3.0 * (std::f32::consts::TAU * 0.6 * n as f32 * 0.01).sin()) / 20.0);

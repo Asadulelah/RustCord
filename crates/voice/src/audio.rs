@@ -171,6 +171,12 @@ impl Gate {
         self.input_failed_revision
             .fetch_max(revision, Ordering::AcqRel);
     }
+    /// The microphone `id` is the call's from now on.
+    fn uses_microphone(&self, id: Option<&str>) {
+        if let Some(call) = &self.microphone {
+            call.uses(id);
+        }
+    }
     fn microphone_problem(&self) -> MicrophoneProblem {
         MicrophoneProblem::from_code(self.input_problem.load(Ordering::Acquire))
             .unwrap_or(MicrophoneProblem::Failed)
@@ -375,7 +381,7 @@ fn worker(
                 }
                 if active.input_wanted != input {
                     active.input_wanted = input;
-                    active.input_stream = None;
+                    active.close_input();
                     active.input_id = None;
                     next_input_retry = Instant::now();
                 }
@@ -532,7 +538,7 @@ fn worker(
             && active.input_stream.is_some()
         {
             log::warn!("voice audio: microphone stream lost; reopening it every 2 s");
-            active.input_stream = None;
+            active.close_input();
             active.input_id = None;
             next_input_retry = Instant::now() + Duration::from_secs(2);
         }
@@ -540,7 +546,7 @@ fn worker(
             let (host, id) = (&active.host, active.input_id.as_deref());
             if active.watch.check(|| id.and_then(|id| chosen_device(host, id, true))) {
                 log::warn!("voice audio: this microphone's sound gets lost in Windows' sound effects; using it without them");
-                active.input_stream = None;
+                active.close_input();
                 next_input_retry = Instant::now();
             }
         }
@@ -817,6 +823,9 @@ impl Streams {
             .stream
             .play()
             .map_err(|_| "Could not start speaker playback")?;
+        if input.stream.is_some() {
+            gate.uses_microphone(input.id.as_deref());
+        }
         Ok(Self {
             host,
             send_gate: crate::activity::InputGate::default(),
@@ -837,11 +846,16 @@ impl Streams {
             input_error,
         })
     }
+    fn close_input(&mut self) {
+        self.input_stream = None;
+        self.watch.stop();
+    }
     /// What came of opening the microphone again. True if one is open now.
     fn take_input(&mut self, opened: Opened, gate: &Gate) -> bool {
         self.input_wanted = opened.wanted;
         match opened.input {
             Ok(input) => {
+                gate.uses_microphone(input.id.as_deref());
                 gate.input_problem.store(0, Ordering::Release);
                 self.input_stream = input.stream;
                 self.watch = crate::past_effects::Watch::new(input.heard);
@@ -1104,9 +1118,6 @@ fn open_input_stream(
 }
 fn open_input_on(input: cpal::Device, gate: &Arc<Gate>, revision: u64) -> Result<Input, InputError> {
     let id = input.id().ok().map(|id| id.to_string());
-    if let Some(call) = &gate.microphone {
-        call.uses(id.as_deref());
-    }
     let input = crate::past_effects::microphone(input);
     let opened = first_that_opens(&input, |config| open_input_as(&input, config, gate, revision))?;
     Ok(Input { id, ..opened })
