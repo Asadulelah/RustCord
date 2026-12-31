@@ -739,7 +739,7 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::Notifications, 2, &["Let Calls Ring", "Quiet Hours"]),
     (SettingsTab::Notifications, 3, &["Enable Unread Message Badge"]),
     (SettingsTab::VoiceVideo, 0, &["Microphone Volume", "Speaker Volume", "Microphone Boost", "Input Sensitivity", "Input Profile"]),
-    (SettingsTab::VoiceVideo, 0, &["Noise Suppression", "Echo Cancellation", "Automatic Gain Control", "Input Mode", "Push-to-Talk Release Delay", "Speaking Ring"]),
+    (SettingsTab::VoiceVideo, 0, &["Noise Suppression", "Echo Cancellation", "Automatic Gain Control", "Input Mode", "Push to Talk Release Delay", "Speaking Ring"]),
     (SettingsTab::VoiceVideo, 1, &["Always preview video", "Mirror my own camera"]),
     (SettingsTab::VoiceVideo, 2, &["Show Stream Previews", "Stream Info Overlay", "Click for Grid View", "Double-Click for Full Screen", "Switch Voice Channel Warning"]),
     (SettingsTab::VoiceVideo, 3, &["Voice chimes"]),
@@ -4172,7 +4172,7 @@ impl RustCord {
         const SPAN: f32 = (RELEASE_MAX_MS - RELEASE_MIN_MS) as f32;
         // (Whole tens of ms: a pixel of the slider is about five.)
         let ms = |v: f32| ((v + MIN) / 10.0).round() * 10.0;
-        field_label(ui, t, "Push-to-Talk Release Delay");
+        field_label(ui, t, "Push to Talk Release Delay");
         let (track, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 24.0), Sense::hover());
         let mut v = (self.voice_ui.prefs.ptt_release_ms as f32 - MIN).clamp(0.0, SPAN);
         let (changed, done) = super::voice_menu::paint_slider_fmt(ui, t, egui::Id::new("settings_ptt_release"), track, &mut v, SPAN, |v| format!("{:.0} ms", ms(v)));
