@@ -1709,6 +1709,12 @@ impl RustCord {
         // waiting for Discord would be sent as the next account.
         self.uploads.clear();
         self.compose = Default::default();
+        // (Nor a message that waits for "Send Anyway", a sticker's GIF being
+        // made, a voice message, or following what a friend listens to.)
+        self.fake_nitro_ask = None;
+        self.fake_nitro_gif = None;
+        self.voice_messages = Default::default();
+        self.listen_along = None;
         // Its notification (with its sender's avatar) goes too, those on
         // their way never show, and clicking one opens nothing.
         crate::tray::clear_notifications();
@@ -2163,6 +2169,10 @@ impl RustCord {
         self.manage_accounts = None;
         self.switcher = None;
         self.friend_menu = None;
+        self.friend_list_menu = None;
+        self.guild_pages = Default::default();
+        // (Its Adopt Tag would be the next account's.)
+        self.tag_adopt = None;
         self.dm_menu = None;
         self.group_invite = None;
         self.group_leave = None;
@@ -2364,6 +2374,8 @@ impl RustCord {
         self.relationship_busy.clear();
         self.relationship_undo.clear();
         self.poll_undo.clear();
+        self.notify_undo.clear();
+        self.unconfirmed.clear();
         self.reopening.clear();
         // (A join Discord stopped was this account's, and so was the rest.)
         self.invites.stopped_at = None;
