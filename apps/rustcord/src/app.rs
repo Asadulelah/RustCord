@@ -3376,7 +3376,7 @@ impl RustCord {
                 } else if self.reading(channel) {
                     self.send_read_mark(channel, false);
                 } else if pings {
-                    self.store.read_states.entry(channel).or_default().mentions += 1;
+                    self.store.pinged(channel, new_id);
                 }
                 if let Some(notification) = alert {
                     self.message_alert(author, notification, suppress_sound);
