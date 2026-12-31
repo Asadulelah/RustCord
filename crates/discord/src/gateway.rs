@@ -264,8 +264,9 @@ struct SessionState {
     /// When the current session came up (READY or RESUMED). One that stays
     /// up a while ends a run of 4003s, however it ends.
     up_since: Option<Instant>,
-    /// When the last [`SESSIONS_AN_HOUR`] sessions were started (IDENTIFY).
-    started: std::collections::VecDeque<Instant>,
+    /// When the last [`SESSIONS_AN_HOUR`] sessions were started (IDENTIFY), by
+    /// the PC's clock: time it slept counts.
+    started: std::collections::VecDeque<SystemTime>,
     /// Payloads to send as soon as a session is up (see [`MAX_PENDING`]).
     pending: Vec<Value>,
     /// What the app sent last (op, size, start of it), to name the culprit
@@ -308,13 +309,16 @@ impl SessionState {
     /// happening, each waits longer: Discord isn't asked over and over.
     fn pause(&self) -> u64 {
         let brief = if self.brief < 2 { 0 } else { (1u64 << (self.brief - 1).min(6)).min(60) };
-        let slow = self.session_id.is_none() && self.many();
-        self.backoff.max(brief).max(if slow { SLOW_SESSIONS } else { 0 })
+        self.backoff.max(brief).max(if self.session_id.is_none() { self.slowed() } else { 0 })
     }
 
-    /// So many sessions were started that the next new one waits.
-    fn many(&self) -> bool {
-        self.started.len() >= SESSIONS_AN_HOUR && self.started.front().is_some_and(|t| t.elapsed() < Duration::from_secs(3600))
+    /// Seconds until a new session may start: after so many within an hour,
+    /// [`SLOW_SESSIONS`] lie between one and the next.
+    fn slowed(&self) -> u64 {
+        // (One in the future: the clock was set back since.)
+        let ago = |t: &SystemTime| t.elapsed().map_or(u64::MAX, |t| t.as_secs());
+        let many = self.started.len() >= SESSIONS_AN_HOUR && self.started.front().is_some_and(|t| ago(t) < 3600);
+        self.started.back().filter(|_| many).map_or(0, |t| SLOW_SESSIONS.saturating_sub(ago(t)))
     }
 
     /// IDENTIFY, and whether its READY has to be in the compact form.
@@ -322,7 +326,7 @@ impl SessionState {
         if self.started.len() >= SESSIONS_AN_HOUR {
             self.started.pop_front();
         }
-        self.started.push_back(Instant::now());
+        self.started.push_back(SystemTime::now());
         let capabilities = capabilities(self.classic);
         (identify(&self.token, &self.presence.local, capabilities), capabilities.is_some())
     }
@@ -412,7 +416,7 @@ where
         // Back off, keeping whatever the app asks for meanwhile (member list
         // subscriptions, voice state…) for the next session.
         let pause = state.pause();
-        if pause >= SLOW_SESSIONS {
+        if state.session_id.is_none() && state.slowed() > 0 {
             log::warn!("gateway: {SESSIONS_AN_HOUR} sessions started within an hour; the next one in {pause} s");
         }
         let deadline = Instant::now() + Duration::from_secs(pause);
@@ -869,7 +873,7 @@ where
     if st.session_id.is_some() && st.heard.is_some_and(|at| at.elapsed().is_ok_and(|t| t > RESUMABLE)) {
         log::info!("gateway: the session was last heard from minutes ago; starting a new one");
         st.forget();
-        if st.many() {
+        if st.slowed() > 0 {
             return SessionEnd::Reconnect("too many new sessions".into());
         }
     }
@@ -1061,7 +1065,7 @@ where
                             // The old session is over: web starts a new one right
                             // away, over the same connection. (After too many of
                             // them it waits like any other.)
-                            if std::mem::take(&mut resuming) && !again && !st.many() {
+                            if std::mem::take(&mut resuming) && !again && st.slowed() == 0 {
                                 log::info!("gateway: the old session is over; starting a new one");
                                 let (text, asks) = st.identify();
                                 compact = asks;
@@ -1360,11 +1364,11 @@ mod tests {
             let (url, server) = answering_gateway(&[&[HELLO, r#"{"op":9,"d":false}"#], &[NEW_SESSION]]).await;
             let mut st = resumable();
             st.heard = heard;
-            st.started = vec![Instant::now(); SESSIONS_AN_HOUR].into();
+            st.started = vec![SystemTime::now(); SESSIONS_AN_HOUR].into();
             let (_keep, mut cmds) = tokio::sync::mpsc::unbounded_channel();
             assert!(matches!(session(&url, &mut st, &mut cmds, &|_| {}).await, SessionEnd::Reconnect(_)));
             assert!(server.await.unwrap().iter().all(|sent| !sent.starts_with(r#"{"op":2"#)));
-            assert_eq!((st.session_id.as_deref(), st.pause()), (None, SLOW_SESSIONS));
+            assert!(st.session_id.is_none() && (SLOW_SESSIONS - 10..=SLOW_SESSIONS).contains(&st.pause()));
         }
     }
 
@@ -1454,11 +1458,15 @@ mod tests {
         st.session_id = Some("s0".into());
         assert_eq!(st.pause(), 0);
         // An hour later there is room again.
+        let ago = |s: u64| SystemTime::now() - Duration::from_secs(s);
         st.session_id = None;
-        if let Some(earlier) = Instant::now().checked_sub(Duration::from_secs(3601)) {
-            st.started[0] = earlier;
-            assert_eq!(st.pause(), 0);
-        }
+        st.started[0] = ago(3601);
+        assert_eq!(st.pause(), 0);
+        // Five minutes count from the last one, and those the PC slept through too.
+        st.started = vec![ago(100); SESSIONS_AN_HOUR].into();
+        assert!((SLOW_SESSIONS - 101..=SLOW_SESSIONS - 100).contains(&st.pause()));
+        st.started = vec![ago(SLOW_SESSIONS); SESSIONS_AN_HOUR].into();
+        assert_eq!(st.pause(), 0);
     }
 
     #[test]
