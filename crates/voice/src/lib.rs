@@ -105,6 +105,7 @@ pub use ogg_opus::{OPUS_RATE, OggOpus};
 pub use regions::{RegionLatency, RegionServers, rank_regions};
 pub use voice_message::{Recorder as VoiceMessageRecorder, Recording as VoiceMessage, Source as VoiceMessageSource, Status as VoiceMessageStatus};
 pub(crate) use presentation::{PlaybackFrame, Presentation};
+pub use stats::SoundNotice;
 pub use settings::{
     AudioDevice, AudioDevices, AudioSettings, MicTest, MicTestProblem, audio_devices, audio_settings,
     set_audio_settings, set_fullscreen_fix, set_held_mute, set_macos_cameras, set_push_to_talk,
@@ -1182,10 +1183,9 @@ impl StreamHandle {
     pub fn stats(&self) -> StreamStats {
         self.inner.preview.stats.snapshot()
     }
-    /// True once for each time it turned out that what this computer plays can't be recorded,
-    /// so the stream has no sound though it was asked for.
-    pub fn lost_sound(&self) -> bool {
-        self.inner.preview.stats.no_sound.swap(false, Ordering::Relaxed)
+    /// Something to say about the stream's sound, once each time it turns up.
+    pub fn sound_notice(&self) -> Option<SoundNotice> {
+        self.inner.preview.stats.sound.take()
     }
 }
 impl Drop for StreamHandle {

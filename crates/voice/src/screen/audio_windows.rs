@@ -6,9 +6,11 @@
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
 // RustCord changes: diagnostics removed; a failed capture ends only the shared audio, and
-// its cause goes to the log; a shared window brings its own application's sound only; one
+// its cause goes to the log; a shared window brings its own application's sound only, or
+// everything's when Windows keeps that one's from RustCord ([`native::Hearing`]); one
 // application by name for the MicSoundboard plugin ([`OneApp`]).
 use crate::screen::{AudioChunk, MAX_AUDIO_SAMPLES};
+use crate::stats::{SoundNotice, SoundNotices};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -36,7 +38,7 @@ impl Audio {
         ready: Arc<AtomicBool>,
         audio_epoch: Arc<AtomicU64>,
         app: Option<u32>,
-        no_sound: Arc<AtomicBool>,
+        notices: Arc<SoundNotices>,
     ) -> Result<Self, &'static str> {
         // The loopback has its own stop flag: a failed loopback ends only the shared audio.
         let own_stop = Arc::new(AtomicBool::new(false));
@@ -46,7 +48,7 @@ impl Audio {
             ready,
             epoch: audio_epoch,
             failed: Arc::new(AtomicBool::new(false)),
-            no_sound,
+            notices,
         };
         let (started, result) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
@@ -58,7 +60,7 @@ impl Audio {
                     let ended = input.stop.load(Ordering::Acquire) || input.send.is_closed();
                     if input.failed.load(Ordering::Acquire) || !ended {
                         log::warn!("Go Live: system audio stopped ({error})");
-                        input.no_sound.store(true, Ordering::Relaxed);
+                        input.notices.tell(SoundNotice::Silent);
                     }
                     native::abort(&input);
                 }
@@ -131,7 +133,7 @@ impl OneApp {
         ready: Arc<AtomicBool>,
         epoch: Arc<AtomicU64>,
     ) -> Result<Self, &'static str> {
-        let input = Samples { send, stop: stop.clone(), ready, epoch, failed: Arc::default(), no_sound: Arc::default() };
+        let input = Samples { send, stop: stop.clone(), ready, epoch, failed: Arc::default(), notices: Arc::default() };
         let app = app.to_string();
         let thread = std::thread::Builder::new()
             .name("rustcord-app-sound".into())
@@ -168,6 +170,7 @@ impl Drop for OneApp {
 mod native {
     use super::*;
     use std::{
+        cell::Cell,
         collections::{HashMap, HashSet, VecDeque},
         mem::{ManuallyDrop, size_of},
         os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -183,7 +186,7 @@ mod native {
             Foundation::{
                 E_ACCESSDENIED, E_FAIL, ERROR_NO_MORE_FILES, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
             },
-            Media::Audio::*,
+            Media::Audio::{Endpoints::IAudioMeterInformation, *},
             System::{
                 Com::{
                     BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -211,6 +214,9 @@ mod native {
     const EXCLUDE_MIN_BUILD: u32 = 20348;
     /// How long the one loopback that excludes RustCord may take to activate.
     const EXCLUDE_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(3);
+    /// Seconds a shared application plays without being heard before its own loopback is
+    /// given up.
+    const DEAF_AFTER: u32 = 3;
     /// The mixer emits 10 ms of 48 kHz stereo per tick, like a WASAPI shared-mode period.
     const MIX_TICK: Duration = Duration::from_millis(10);
     /// Interleaved stereo samples in one mixer tick.
@@ -429,6 +435,66 @@ mod native {
         /// Sends samples straight to the stream.
         fn push(&self, data: &[f32], epoch: u64) -> bool {
             self.push_at(data, epoch)
+        }
+        fn activation_timeout(&self) -> Duration {
+            EXCLUDE_ACTIVATION_TIMEOUT
+        }
+    }
+
+    /// Whether the loopback of a shared application hears it. One of an application run as
+    /// administrator can open without an error and stay silent for good, while the level
+    /// Windows shows for it in the volume mixer moves.
+    struct Hearing {
+        app: u32,
+        heard: Cell<bool>,
+        looked: Cell<Instant>,
+        /// Looks in a row at which it played and nothing had been heard yet.
+        unheard: Cell<u32>,
+    }
+
+    impl Hearing {
+        fn of(app: u32) -> Self {
+            Self { app, heard: Cell::new(false), looked: Cell::new(Instant::now()), unheard: Cell::new(0) }
+        }
+
+        /// What the loopback brought.
+        fn note(&self, data: &[f32]) {
+            if !self.heard.get() && data.iter().any(|sample| sample.abs() > 1e-6) {
+                self.heard.set(true);
+            }
+        }
+
+        /// Whether the application has been playing for a while and nothing of it came. Looks
+        /// once a second, until something was heard.
+        fn deaf(&self) -> bool {
+            if self.heard.get() {
+                return false;
+            }
+            if self.unheard.get() < DEAF_AFTER && self.looked.get().elapsed() >= Duration::from_secs(1) {
+                self.looked.set(Instant::now());
+                let plays = plays(self.app).unwrap_or(false);
+                self.unheard.set(if plays { self.unheard.get() + 1 } else { 0 });
+            }
+            self.unheard.get() >= DEAF_AFTER
+        }
+    }
+
+    /// The loopback of a shared application, which ends when it turns out to be deaf.
+    struct OneTree<'a> {
+        input: &'a Samples,
+        hearing: Hearing,
+    }
+
+    impl Sink for OneTree<'_> {
+        fn stopped(&self) -> bool {
+            self.input.stopped() || self.hearing.deaf()
+        }
+        fn epoch(&self) -> u64 {
+            self.input.epoch()
+        }
+        fn push(&self, data: &[f32], epoch: u64) -> bool {
+            self.hearing.note(data);
+            self.input.push_at(data, epoch)
         }
         fn activation_timeout(&self) -> Duration {
             EXCLUDE_ACTIVATION_TIMEOUT
@@ -697,16 +763,25 @@ mod native {
     }
 
     /// One loopback of the shared window's application and what it started (a browser plays
-    /// from a child process). One that refuses before anything was heard, such as a game run
-    /// as administrator, is shared with everything else that plays instead of silently.
+    /// from a child process). One that refuses before anything was heard, or stays silent
+    /// while the application plays, such as a game's run as administrator, is shared with
+    /// everything else that plays instead of silently.
     fn include_tree(input: &Samples, started: SyncSender<()>, app: u32) -> Result<()> {
         let mut started = Some(started);
+        let one = OneTree { input, hearing: Hearing::of(app) };
         while !input.stopped() {
-            let result = capture(input, app, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, &mut started);
+            let result = capture(&one, app, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, &mut started);
+            let deaf = one.hearing.deaf() && !input.stopped();
             match result {
+                _ if deaf => {
+                    log::warn!("Go Live: the shared application plays, but Windows keeps its sound from RustCord, so every application is heard");
+                    input.notices.tell(SoundNotice::Everything);
+                    return exclude_tree(input, started);
+                }
                 Ok(()) => {}
                 Err(error) if started.is_some() && !input.stopped() => {
                     log::warn!("Go Live: the shared application's sound can't be captured alone ({error}), so every application is heard");
+                    input.notices.tell(SoundNotice::Everything);
                     return exclude_tree(input, started);
                 }
                 Err(error) => return Err(error),
@@ -747,7 +822,7 @@ mod native {
         let listed = ready.recv_timeout(Duration::from_secs(10)).is_ok();
         if listed {
             let _ = started.try_send(());
-            mix(input, &lanes, &supervisor);
+            mix(input, &lanes, &supervisor, app);
         }
         halt.store(true, Ordering::Release);
         let supervised = supervisor.join().unwrap_or_else(|_| Err(E_FAIL.into()));
@@ -762,9 +837,11 @@ mod native {
 
     /// Sums every lane into one stream on a steady 10 ms clock until the share stops or the
     /// supervisor ends. Without the supervisor no lane is ever replaced, so the mixer must not
-    /// outlive it and send silence.
-    fn mix(input: &Samples, lanes: &Lanes, supervisor: &std::thread::JoinHandle<Result<()>>) {
+    /// outlive it and send silence. The person hears when the shared `app` plays and nothing of
+    /// it arrives.
+    fn mix(input: &Samples, lanes: &Lanes, supervisor: &std::thread::JoinHandle<Result<()>>, app: Option<u32>) {
         let mut frame = [0.0_f32; TICK_SAMPLES];
+        let mut hearing = app.map(Hearing::of);
         let mut next = Instant::now() + MIX_TICK;
         while !input.stopped() && !supervisor.is_finished() {
             let now = Instant::now();
@@ -784,6 +861,14 @@ mod native {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .mix_into(&mut frame, epoch, LANE_PRIME_SAMPLES);
+            }
+            if let Some(h) = &hearing {
+                h.note(&frame);
+                if h.deaf() {
+                    log::warn!("Go Live: the shared application plays, but Windows keeps its sound from RustCord");
+                    input.notices.tell(SoundNotice::ProgramUnheard);
+                    hearing = None;
+                }
             }
             // Silence is sent too, so the stream keeps its cadence between sounds.
             input.push_at(&frame, epoch);
@@ -962,7 +1047,7 @@ mod native {
                     unheard += SESSION_POLL;
                     if unheard >= UNHEARD {
                         log::warn!("Go Live: applications play, and nothing of it can be recorded so far");
-                        input.no_sound.store(true, Ordering::Relaxed);
+                        input.notices.tell(SoundNotice::Silent);
                     }
                 }
                 if healthy || blamed.is_empty() || delivered {
@@ -1151,7 +1236,7 @@ mod native {
             match endpoint_sessions(&devices, index) {
                 Ok(found) => {
                     inspected += 1;
-                    sessions.extend(found);
+                    sessions.extend(found.into_iter().map(|(pid, active, _)| (pid, active)));
                 }
                 Err(error) => failure = Some(error),
             }
@@ -1162,8 +1247,30 @@ mod native {
         }
     }
 
-    /// The sessions of one output as process id and whether the session is playing now.
-    fn endpoint_sessions(devices: &IMMDeviceCollection, index: u32) -> Result<Vec<(u32, bool)>> {
+    /// Whether anything in `app`'s process tree makes a sound just now, by the level Windows
+    /// shows for it.
+    fn plays(app: u32) -> Result<bool> {
+        let parents = process_parents()?;
+        let enumerator: IMMDeviceEnumerator =
+            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
+        let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)? };
+        for index in 0..unsafe { devices.GetCount()? } {
+            for (pid, active, session) in endpoint_sessions(&devices, index).unwrap_or_default() {
+                let level = || {
+                    let meter = session.cast::<IAudioMeterInformation>();
+                    // SAFETY: a plain query of a live session.
+                    meter.and_then(|meter| unsafe { meter.GetPeakValue() }).unwrap_or(0.0)
+                };
+                if active && within_tree(pid, app, &parents) && level() > 0.001 {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// The sessions of one output: process id, whether it is playing now, and the session.
+    fn endpoint_sessions(devices: &IMMDeviceCollection, index: u32) -> Result<Vec<(u32, bool, IAudioSessionControl2)>> {
         let device = unsafe { devices.Item(index)? };
         let manager = unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)? };
         let sessions = unsafe { manager.GetSessionEnumerator()? };
@@ -1185,7 +1292,7 @@ mod native {
                 continue;
             }
             if let Ok(pid) = unsafe { control.GetProcessId() } {
-                found.push((pid, state == Some(AudioSessionStateActive)));
+                found.push((pid, state == Some(AudioSessionStateActive), control));
             }
         }
         Ok(found)
@@ -1452,7 +1559,7 @@ mod native {
                 ready: Arc::new(AtomicBool::new(true)),
                 epoch: Arc::new(AtomicU64::new(0)),
                 failed: Arc::new(AtomicBool::new(false)),
-                no_sound: Arc::default(),
+                notices: Arc::default(),
             };
             let (started, start) = sync_channel(1);
             let worker = {
@@ -1600,8 +1707,8 @@ struct Samples {
     ready: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
-    /// `Counters::no_sound`: the person is told.
-    no_sound: Arc<AtomicBool>,
+    /// What the person is told about the sound.
+    notices: Arc<SoundNotices>,
 }
 
 impl Samples {
@@ -1666,7 +1773,7 @@ mod tests {
             ready: Arc::new(AtomicBool::new(false)),
             epoch: Arc::new(AtomicU64::new(7)),
             failed: Arc::new(AtomicBool::new(false)),
-            no_sound: Arc::default(),
+            notices: Arc::default(),
         };
         assert!(!samples.push_at(&[0.25, -0.25], 7));
         assert!(receive.try_recv().is_err());

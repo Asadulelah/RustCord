@@ -5,7 +5,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -72,6 +72,32 @@ struct Rates {
     kbps: u32,
 }
 
+/// Something about your own stream's sound that you should know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundNotice {
+    /// What this computer plays can't be recorded: the stream has no sound.
+    Silent = 1,
+    /// The shared program can't be recorded: the stream has no sound.
+    ProgramUnheard,
+    /// The shared program can't be recorded by itself: the stream has what every program plays.
+    Everything,
+}
+
+/// The latest [`SoundNotice`] not told yet.
+#[derive(Default)]
+pub(crate) struct SoundNotices(AtomicU8);
+
+impl SoundNotices {
+    pub fn tell(&self, notice: SoundNotice) {
+        self.0.store(notice as u8, Ordering::Relaxed);
+    }
+    pub fn take(&self) -> Option<SoundNotice> {
+        let all = [SoundNotice::Silent, SoundNotice::ProgramUnheard, SoundNotice::Everything];
+        let told = self.0.swap(0, Ordering::Relaxed);
+        all.into_iter().find(|n| *n as u8 == told)
+    }
+}
+
 /// One stream's counters. Writers only touch atomics; `snapshot` takes a short lock.
 #[derive(Default)]
 pub(crate) struct Counters {
@@ -83,8 +109,8 @@ pub(crate) struct Counters {
     dropped: AtomicU64,
     late: AtomicU64,
     keyframe_requests: AtomicU64,
-    /// The share was to have sound, and it can't be recorded.
-    pub no_sound: Arc<AtomicBool>,
+    /// What came of the share's sound, for the person to know.
+    pub sound: Arc<SoundNotices>,
     rates: Mutex<Rates>,
 }
 

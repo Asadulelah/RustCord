@@ -927,7 +927,7 @@ impl Capturing {
                         stop: stopped.clone(),
                         ready: shared.ready.clone(),
                         audio_epoch: shared.audio_epoch.clone(),
-                        no_sound: shared.preview.stats.no_sound.clone(),
+                        sound: shared.preview.stats.sound.clone(),
                         pending: pending.clone(),
                         cancel: shared.stop.clone(),
                     },
@@ -950,7 +950,7 @@ impl Capturing {
                         refused: Arc::clone(&refused),
                         ready: shared.ready.clone(),
                         audio_epoch: shared.audio_epoch.clone(),
-                        no_sound: shared.preview.stats.no_sound.clone(),
+                        sound: shared.preview.stats.sound.clone(),
                     },
                 )?;
                 window = capture.take_window();
