@@ -19,6 +19,18 @@ const SILENT: Duration = Duration::from_secs(2);
 const TRACE: f32 = 1e-4;
 /// Somebody talking or a noise nearby (-36 dBFS), not the room.
 const LOUD: f32 = 0.016;
+/// A loud 10 ms piece must also sit this far above the raw microphone's steady background
+/// floor (+8 dB), so a constant fan that a working noise-suppression effect (such as
+/// Equalizer APO with RNNoise) silenced isn't mistaken for lost speech.
+const ABOVE_FLOOR: f32 = 2.5;
+/// How fast the raw background floor rises per 10 ms piece (about 7 dB/s in background,
+/// 1.7 dB/s while above it): tracks a ramping or wobbling fan without catching up to a
+/// half-second burst of speech.
+const FLOOR_RISE: f32 = 1.008;
+const FLOOR_RISE_LOUD: f32 = 1.002;
+/// Consecutive near-silent 10 ms pieces (100 ms) required before lowering the floor to
+/// silence, so brief zero-padded startup buffers or dropouts don't pin it to zero.
+const SILENT_PIECES: u8 = 10;
 /// How loud it has to get, where 10 ms of loud sound add two and 10 ms of quiet take one
 /// back: half a second on end, or a sentence. A keyboard or a door never gets there.
 const ENOUGH: u32 = 100;
@@ -147,19 +159,38 @@ fn listen_without_effects(device: &cpal::Device) -> Option<Second> {
     }
 }
 
-/// Hears whether it gets loud, 10 ms at a time.
+/// Hears whether it gets loud above its own steady background, 10 ms at a time.
 struct Meter {
     /// So many samples are 10 ms.
     piece: usize,
-    peak: f32,
+    min: f32,
+    max: f32,
+    sum: f64,
+    sum_sq: f64,
+    finite: usize,
     seen: usize,
+    /// Running AC RMS of the raw microphone's steady background.
+    floor: Option<f32>,
+    silent: u8,
     level: u32,
     loud: Arc<AtomicBool>,
 }
 
 impl Meter {
     fn new(piece: usize, loud: Arc<AtomicBool>) -> Self {
-        Self { piece, peak: 0.0, seen: 0, level: 0, loud }
+        Self {
+            piece,
+            min: 0.0,
+            max: 0.0,
+            sum: 0.0,
+            sum_sq: 0.0,
+            finite: 0,
+            seen: 0,
+            floor: None,
+            silent: 0,
+            level: 0,
+            loud,
+        }
     }
 
     fn listen<T: cpal::SizedSample>(&mut self, data: &[T])
@@ -167,17 +198,63 @@ impl Meter {
         f32: cpal::FromSample<T>,
     {
         for sample in data {
-            self.peak = self.peak.max(sample.to_sample::<f32>().abs());
+            let value = sample.to_sample::<f32>();
+            if value.is_finite() {
+                let value = value.clamp(-1.0, 1.0);
+                if self.finite == 0 {
+                    self.min = value;
+                    self.max = value;
+                } else {
+                    self.min = self.min.min(value);
+                    self.max = self.max.max(value);
+                }
+                let v = f64::from(value);
+                self.sum += v;
+                self.sum_sq += v * v;
+                self.finite += 1;
+            }
             self.seen += 1;
             if self.seen >= self.piece {
-                self.level = if self.peak >= LOUD { self.level + 2 } else { self.level.saturating_sub(1) };
-                if self.level >= ENOUGH {
-                    self.level = 0;
-                    self.loud.store(true, Ordering::Relaxed);
-                }
-                (self.peak, self.seen) = (0.0, 0);
+                self.finish_piece();
             }
         }
+    }
+
+    fn finish_piece(&mut self) {
+        let (rms, ac_peak) = if self.finite > 0 {
+            let n = self.finite as f64;
+            let mean = self.sum / n;
+            let rms = (self.sum_sq / n - mean * mean).max(0.0).sqrt() as f32;
+            let mean = mean as f32;
+            let ac_peak = (self.max - mean).abs().max((self.min - mean).abs());
+            (rms, ac_peak)
+        } else {
+            (0.0, 0.0)
+        };
+        let above = if rms <= TRACE {
+            self.silent = self.silent.saturating_add(1);
+            if self.silent >= SILENT_PIECES {
+                self.floor = Some(rms);
+            }
+            false
+        } else {
+            self.silent = 0;
+            let above = self.floor.is_some_and(|floor| rms >= floor * ABOVE_FLOOR);
+            let rise = if above { FLOOR_RISE_LOUD } else { FLOOR_RISE };
+            self.floor = Some(self.floor.map_or(rms, |prev| rms.min(prev * rise)));
+            above
+        };
+        self.level = if ac_peak >= LOUD && above { self.level + 2 } else { self.level.saturating_sub(1) };
+        if self.level >= ENOUGH {
+            self.level = 0;
+            self.loud.store(true, Ordering::Relaxed);
+        }
+        self.min = 0.0;
+        self.max = 0.0;
+        self.sum = 0.0;
+        self.sum_sq = 0.0;
+        self.finite = 0;
+        self.seen = 0;
     }
 
     fn stream<T: cpal::SizedSample>(mut self, device: &cpal::Device, config: cpal::StreamConfig) -> Result<cpal::Stream, cpal::Error>
@@ -224,6 +301,47 @@ mod tests {
             meter.listen(piece);
         }
         assert!(loud.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_steady_loud_fan_or_dc_bias_does_not_bypass_effects_until_speech() {
+        let loud = Arc::new(AtomicBool::new(false));
+        let mut meter = Meter::new(480, loud.clone());
+        let mut seed = 1u32;
+        let mut lp = 0.0f32;
+        let mut fan_sample = |i: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let w = seed as i32 as f32 / i32::MAX as f32;
+            lp += 0.05 * (w - lp);
+            let p = std::f32::consts::TAU * 220.0 * i as f32 / 48_000.0;
+            // Loud raw laptop fan (~-28 dBFS, peaks well above LOUD = -36 dBFS).
+            0.045 * (0.6 * w + 1.8 * lp + 0.4 * p.sin())
+        };
+        // Zero-padded startup (40 ms), then 5 s of steady fan with +/- 3 dB wobble and a
+        // 40 ms mid-stream zero dropout: a working noise-suppression APO stays untouched.
+        for _ in 0..4 {
+            meter.listen(&[0.0f32; 480]);
+        }
+        for n in 0..500 {
+            let chunk: [f32; 480] = if (200..204).contains(&n) {
+                [0.0; 480]
+            } else {
+                let wobble = 10f32.powf((3.0 * (std::f32::consts::TAU * 0.6 * n as f32 * 0.01).sin()) / 20.0);
+                std::array::from_fn(|i| (fan_sample(n * 480 + i) * wobble + 0.08).clamp(-1.0, 1.0))
+            };
+            meter.listen(&chunk);
+        }
+        assert!(!loud.load(Ordering::Relaxed), "steady loud fan + DC bias must not trigger raw bypass");
+        // Actually talking over that same fan (+12 dB above it) still catches broken effects.
+        for n in 500..560 {
+            let chunk: [f32; 480] = std::array::from_fn(|i| {
+                let idx = n * 480 + i;
+                let voice = 0.25 * (std::f32::consts::TAU * 180.0 * idx as f32 / 48_000.0).sin();
+                (fan_sample(idx) + voice + 0.08).clamp(-1.0, 1.0)
+            });
+            meter.listen(&chunk);
+        }
+        assert!(loud.load(Ordering::Relaxed), "speech over a loud fan must still trigger");
     }
 
     #[test]
