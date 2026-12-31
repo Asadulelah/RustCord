@@ -1193,6 +1193,11 @@ impl StreamHandle {
     pub fn sound_notice(&self) -> Option<SoundNotice> {
         self.inner.preview.stats.sound.take()
     }
+    /// After [`SoundNotice::ProgramUnheard`]: the viewers hear everything this computer plays,
+    /// except the call.
+    pub fn share_all_sound(&self) {
+        self.inner.preview.stats.sound.share_everything();
+    }
 }
 impl Drop for StreamHandle {
     fn drop(&mut self) {

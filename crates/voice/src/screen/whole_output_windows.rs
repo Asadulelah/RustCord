@@ -14,6 +14,12 @@ const MAX_DELAY: usize = RATE * 2 / 5;
 const TAPS: usize = 32;
 const HISTORY: usize = MAX_DELAY + SEARCH + TAPS;
 const QUIET: f32 = 1e-10;
+/// Everything is compared with its low tones turned down so far (a first difference): games,
+/// music and voices are loudest there, and any two of them look alike for 40 ms.
+const FLAT: f32 = 0.97;
+/// The copy is looked for anew when more blocks than this look wrong in a row (or more than every
+/// third one for a while). Each of them stays silent.
+const DOUBTS: u8 = 3;
 
 /// Independent partial sums let the compiler vectorise the correlations.
 fn dot(a: &[f32], b: &[f32]) -> f32 {
@@ -54,22 +60,29 @@ fn peak(reference: &[f32], mix: &[f32], from: usize, to: usize) -> Option<usize>
 
 /// Search first at 6 kHz, then at individual samples near that peak. A full
 /// search runs at most five times a second and stops as soon as playback is found.
-fn delay(reference: &[f32], mix: &[f32]) -> Option<usize> {
+/// (Each pair is a sound as it was and the same one flattened.)
+fn delay(reference: (&[f32], &[f32]), mix: (&[f32], &[f32])) -> Option<usize> {
     let mut x = [0.0; (MAX_DELAY + SEARCH) / 8];
     let mut y = [0.0; SEARCH / 8];
-    for (out, input) in x.iter_mut().zip(reference[TAPS..].chunks_exact(8)) {
-        *out = input.iter().sum::<f32>() / 8.0;
-    }
-    for (out, input) in y.iter_mut().zip(mix.chunks_exact(8)) {
-        *out = input.iter().sum::<f32>() / 8.0;
-    }
+    coarser(&reference.0[TAPS..], &mut x);
+    coarser(mix.0, &mut y);
     let coarse = peak(&x, &y, 0, MAX_DELAY / 8)? * 8;
     peak(
-        reference,
-        mix,
+        reference.1,
+        mix.1,
         coarse.saturating_sub(8),
         (coarse + 8).min(MAX_DELAY),
     )
+}
+
+/// One sample for every eight, flattened as far as is right for so few of them.
+fn coarser(sound: &[f32], out: &mut [f32]) {
+    let mut before = 0.0;
+    for (out, input) in out.iter_mut().zip(sound.chunks_exact(8)) {
+        let mean = input.iter().sum::<f32>() / 8.0;
+        *out = mean - 0.8 * before;
+        before = mean;
+    }
 }
 
 /// Exponentially weighted normal equations for one side of the device. The
@@ -85,6 +98,8 @@ struct Filter {
     bias: f32,
     weight: f32,
     background: f32,
+    /// It has held on sound loud enough to tell (see [`Filter::holds`]).
+    proven: bool,
 }
 
 impl Filter {
@@ -98,6 +113,7 @@ impl Filter {
             bias: 0.0,
             weight: 0.0,
             background: 0.0,
+            proven: false,
         }
     }
 
@@ -174,53 +190,67 @@ impl Filter {
         gain > 0.001 && self.taps.iter().all(|h| h.is_finite() && h.abs() < 4.0)
     }
 
-    /// Only a linear subtraction reaches the listener. Check on fresh data
-    /// before adding it to the fit, so the fit cannot confirm itself.
-    fn subtract(&mut self, x: &[f32], y: &[f32], out: &mut [f32]) -> bool {
-        let mut predicted = [0.0; BLOCK];
+    /// `y` without the copy of `x` in it, and that copy.
+    fn split(&self, x: &[f32], y: &[f32]) -> ([f32; BLOCK], [f32; BLOCK]) {
+        let mut copy = [0.0; BLOCK];
         for (i, &gain) in self.taps.iter().enumerate() {
             if gain != 0.0 {
                 let start = TAPS - 1 - i;
-                for (v, &sample) in predicted.iter_mut().zip(&x[start..start + BLOCK]) {
+                for (v, &sample) in copy.iter_mut().zip(&x[start..start + BLOCK]) {
                     *v += sample * gain;
                 }
             }
         }
-        for ((v, &mix), &own) in out.iter_mut().zip(y).zip(&predicted) {
-            *v = mix - own;
-        }
+        (std::array::from_fn(|i| y[i] - copy[i]), copy)
+    }
+
+    /// Check on fresh data (flattened, see [`FLAT`]) before adding it to the
+    /// fit, so the fit cannot confirm itself. `None` if it no longer holds,
+    /// else whether there is something to learn from here.
+    fn holds(&mut self, x: &[f32], y: &[f32]) -> Option<bool> {
+        let (out, predicted) = self.split(x, y);
         let power = dot(&predicted, &predicted);
-        let rest = dot(out, out);
+        let rest = dot(&out, &out);
         // A level step or a slipped clock leaves a copy of the prediction in
         // the residual (inverted if too much was taken out). Allow for chance
         // correlation with unrelated sound, but require a measurable copy.
-        let residual = dot(&predicted, out);
+        let residual = dot(&predicted, &out);
         self.bias = 0.8 * self.bias + residual;
         self.weight = 0.8 * self.weight + power;
         self.background = 0.64 * self.background + power * rest;
-        if power <= 0.04 * rest
+        // A call far below everything else (14 dB) can't show that this is the right copy. Once
+        // that has been seen it needn't: what a small change leaves of it is lower still.
+        let clear = power > 0.04 * rest;
+        if !(clear || self.proven)
             || residual.abs() > 0.025 * power + 0.10 * (power * rest).sqrt()
             || self.bias.abs() > 0.025 * self.weight + 0.10 * self.background.sqrt()
         {
-            return false;
+            return None;
         }
         // A change partway through the block can disappear in the average.
-        predicted
+        let holds = predicted
             .chunks_exact(BLOCK / 4)
             .zip(out.chunks_exact(BLOCK / 4))
             .all(|(p, r)| {
                 let power = dot(p, p);
                 dot(p, r).abs() <= 0.025 * power + 0.22 * (power * dot(r, r)).sqrt()
-            })
+            });
+        self.proven |= holds && clear;
+        holds.then_some(clear)
     }
 }
 
 struct Removal {
     reference: [Vec<f32>; 2],
     mix: [Vec<f32>; 2],
+    /// Both once more, flattened (see [`FLAT`]).
+    flat_reference: [Vec<f32>; 2],
+    flat_mix: [Vec<f32>; 2],
     filters: [Filter; 2],
     lag: Option<usize>,
     locked: bool,
+    /// Two for each block that looked wrong, less one for each that was right.
+    doubts: u8,
     collected: usize,
 }
 
@@ -229,9 +259,12 @@ impl Removal {
         Self {
             reference: std::array::from_fn(|_| vec![0.0; HISTORY]),
             mix: std::array::from_fn(|_| vec![0.0; SEARCH]),
+            flat_reference: std::array::from_fn(|_| vec![0.0; HISTORY]),
+            flat_mix: std::array::from_fn(|_| vec![0.0; SEARCH]),
             filters: std::array::from_fn(|_| Filter::new()),
             lag: None,
             locked: false,
+            doubts: 0,
             collected: 0,
         }
     }
@@ -242,13 +275,15 @@ impl Removal {
         }
         self.locked = false;
         self.lag = None;
+        self.doubts = 0;
         self.collected = 0;
     }
 
     /// A discontinuity invalidates even the recent history used for acquisition.
     fn reset(&mut self) {
         self.lose();
-        for channel in self.reference.iter_mut().chain(&mut self.mix) {
+        let flat = self.flat_reference.iter_mut().chain(&mut self.flat_mix);
+        for channel in self.reference.iter_mut().chain(&mut self.mix).chain(flat) {
             channel.fill(0.0);
         }
     }
@@ -264,11 +299,23 @@ impl Removal {
                 x[HISTORY - BLOCK + i] = reference[i][side];
                 y[SEARCH - BLOCK + i] = mix[i][side];
             }
+            for (flat, new) in [(&mut self.flat_reference[side], &*x), (&mut self.flat_mix[side], &*y)] {
+                flat.copy_within(BLOCK.., 0);
+                for i in new.len() - BLOCK..new.len() {
+                    flat[i] = new[i] - FLAT * new[i - 1];
+                }
+            }
         }
         if let Some(lag) = self.lag {
-            if !self.remove(lag, mix) {
+            if self.remove(lag, mix) {
+                self.doubts = self.doubts.saturating_sub(1);
+                return;
+            }
+            // It can look wrong by chance, so a copy that was found isn't dropped at once.
+            mix.fill([0.0; 2]);
+            self.doubts += 2;
+            if !self.locked || self.doubts > 2 * DOUBTS {
                 self.lose();
-                mix.fill([0.0; 2]);
             }
             return;
         }
@@ -281,12 +328,13 @@ impl Removal {
         mix.fill([0.0; 2]);
         if self.collected >= SEARCH {
             self.collected = 0;
-            if let Some(lag) = delay(&self.reference[side], &self.mix[side]) {
+            let reference = (&self.reference[side][..], &self.flat_reference[side][..]);
+            if let Some(lag) = delay(reference, (&self.mix[side], &self.flat_mix[side])) {
                 let main = lag.min(TAPS / 2 - 1);
                 for channel in 0..2 {
-                    let x = window(&self.reference[channel], lag - main, SEARCH);
+                    let x = window(&self.flat_reference[channel], lag - main, SEARCH);
                     self.filters[channel] = Filter::new();
-                    if !self.filters[channel].learn(x, &self.mix[channel], main) && channel == side
+                    if !self.filters[channel].learn(x, &self.flat_mix[channel], main) && channel == side
                     {
                         return;
                     }
@@ -313,9 +361,11 @@ impl Removal {
             {
                 continue;
             }
-            let y = &self.mix[side][SEARCH - BLOCK..];
-            let mut out = [0.0; BLOCK];
-            if !filter.subtract(x, y, &mut out) || !filter.learn(x, y, main) {
+            // (The taps are the same for both.)
+            let (out, _) = filter.split(x, &self.mix[side][SEARCH - BLOCK..]);
+            let flat = (window(&self.flat_reference[side], lag - main, BLOCK), &self.flat_mix[side][SEARCH - BLOCK..]);
+            let Some(clear) = filter.holds(flat.0, flat.1) else { return false };
+            if clear && !filter.learn(flat.0, flat.1, main) {
                 return false;
             }
             for (frame, v) in mix.iter_mut().zip(out) {
@@ -1053,6 +1103,51 @@ mod tests {
         }
     }
 
+    /// Somebody speaks softly while the game is loud: the game goes on, and what is left of the
+    /// voice stays 30 dB below it.
+    #[test]
+    fn a_call_far_below_the_game_does_not_cut_the_sound() {
+        let mut s = Scene::new();
+        s.play(960, &[0.5], speaking, 0.1, 50);
+        assert!(s.removal.locked);
+        for (volume, blocks) in [(0.05, 100), (0.01, 1500), (0.4, 100)] {
+            let (game, _) = s.play(960, &[0.5], |_, x| x * volume, 0.4, blocks);
+            assert!(s.removal.locked, "lost at {volume}");
+            assert!(game < 0.001, "game changed at {volume}: {game}");
+        }
+    }
+
+    /// The bass of a game and the low tones of a voice look alike for 40 ms. That doesn't cut the
+    /// game either.
+    #[test]
+    fn a_game_with_bass_goes_on_while_people_talk() {
+        const LAG: usize = 967;
+        let mut removal = Removal::new();
+        let mut voice = vec![0.0; LAG + BLOCK];
+        let (mut seed, mut tone, mut rumble) = (99, 0.0, [0.0; 2]);
+        let mut cut = 0;
+        for block in 0..500 {
+            voice.copy_within(BLOCK.., 0);
+            let mut mix = vec![[0.0; 2]; BLOCK];
+            for i in 0..BLOCK {
+                let t = (block * BLOCK + i) as f32 / RATE as f32;
+                // A throat's 125 pulses a second, dulled, in syllables.
+                tone = 0.93 * tone + f32::from((block * BLOCK + i) % 384 == 0) + 0.01 * noise(&mut seed);
+                voice[LAG + i] = 0.2 * tone * (t * 12.0).sin().max(0.0);
+                for side in 0..2 {
+                    rumble[side] = 0.995 * rumble[side] + 0.05 * noise(&mut seed);
+                    let beat = (-6.0 * (t * 2.0).fract()).exp();
+                    let bass = 0.5 * beat * (std::f32::consts::TAU * 55.0 * t).sin();
+                    mix[i][side] = 0.1 * (rumble[side] + bass) + 0.6 * voice[i];
+                }
+            }
+            let reference: Vec<Frame> = voice[LAG..].iter().map(|&v| [v; 2]).collect();
+            removal.process(&reference, &mut mix);
+            cut += usize::from(mix.iter().all(|f| *f == [0.0; 2]));
+        }
+        assert!(cut < 15, "{cut} of 500 blocks are silent");
+    }
+
     #[test]
     fn filtered_playback() {
         let mut s = Scene::new();
@@ -1071,7 +1166,6 @@ mod tests {
         for (lag, gain) in [(713, 0.8), (713, 0.16), (10004, 0.16), (17, 0.7)] {
             let first = s.play(lag, &[gain], speaking, 0.02, 1);
             assert!((first.0 - 1.0).abs() < 1e-6, "unverified audio got through");
-            assert!(!s.removal.locked);
             s.play(lag, &[gain], speaking, 0.02, 23);
             let error = s.play(lag, &[gain], speaking, 0.02, 20);
             s.check(error);
@@ -1095,7 +1189,6 @@ mod tests {
         }
         s.removal.process(&reference, &mut mix);
         assert!(mix.iter().all(|f| *f == [0.0; 2]));
-        assert!(!s.removal.locked);
     }
 
     #[test]

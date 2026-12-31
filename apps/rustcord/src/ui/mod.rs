@@ -749,6 +749,7 @@ impl RustCord {
         self.result_menu_ui(ctx);
         self.stranger_confirm_ui(ctx);
         self.call_refused_ui(ctx);
+        self.sound_question_ui(ctx);
         self.message_too_long_ui(ctx);
         self.channel_topic_ui(ctx);
         self.follow_ui(ctx);

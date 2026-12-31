@@ -77,24 +77,45 @@ struct Rates {
 pub enum SoundNotice {
     /// What this computer plays can't be recorded: the stream has no sound.
     Silent = 1,
-    /// The shared program can't be recorded: the stream has no sound.
+    /// The shared program can't be recorded: the stream has no sound, unless the person wants
+    /// it to have what every program plays ([`StreamHandle::share_all_sound`]).
+    ///
+    /// [`StreamHandle::share_all_sound`]: crate::StreamHandle::share_all_sound
     ProgramUnheard,
-    /// The shared program can't be recorded by itself: the stream has what every program plays.
-    Everything,
 }
 
-/// The latest [`SoundNotice`] not told yet.
+/// The latest [`SoundNotice`] not told yet, and the person's answer to one.
 #[derive(Default)]
-pub(crate) struct SoundNotices(AtomicU8);
+pub(crate) struct SoundNotices {
+    latest: AtomicU8,
+    /// The shared program (its process ID) that can't be recorded.
+    unheard: AtomicU32,
+    /// The one for which everything this computer plays is shared instead.
+    everything_for: AtomicU32,
+}
 
 impl SoundNotices {
     pub fn tell(&self, notice: SoundNotice) {
-        self.0.store(notice as u8, Ordering::Relaxed);
+        self.latest.store(notice as u8, Ordering::Relaxed);
     }
     pub fn take(&self) -> Option<SoundNotice> {
-        let all = [SoundNotice::Silent, SoundNotice::ProgramUnheard, SoundNotice::Everything];
-        let told = self.0.swap(0, Ordering::Relaxed);
-        all.into_iter().find(|n| *n as u8 == told)
+        let told = self.latest.swap(0, Ordering::Relaxed);
+        [SoundNotice::Silent, SoundNotice::ProgramUnheard].into_iter().find(|n| *n as u8 == told)
+    }
+    /// The shared program `app` can't be recorded.
+    #[cfg(any(windows, test))]
+    pub fn unheard(&self, app: u32) {
+        self.unheard.store(app, Ordering::Relaxed);
+        self.tell(SoundNotice::ProgramUnheard);
+    }
+    /// The person wants everything to be heard in its place.
+    pub fn share_everything(&self) {
+        self.everything_for.store(self.unheard.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+    /// Whether they do for `app`. (Another program shared after it is asked about anew.)
+    #[cfg(any(windows, test))]
+    pub fn everything_for(&self, app: u32) -> bool {
+        app != 0 && self.everything_for.load(Ordering::Relaxed) == app
     }
 }
 
@@ -216,6 +237,17 @@ impl Rates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn everything_is_shared_only_for_the_program_it_was_agreed_for() {
+        let notices = SoundNotices::default();
+        assert!(!notices.everything_for(0) && notices.take().is_none());
+        notices.unheard(7);
+        assert_eq!(notices.take(), Some(SoundNotice::ProgramUnheard));
+        assert!(notices.take().is_none() && !notices.everything_for(7));
+        notices.share_everything();
+        assert!(notices.everything_for(7) && !notices.everything_for(8));
+    }
 
     #[test]
     fn rates_average_about_a_second_and_decay_when_the_stream_stops() {

@@ -3992,6 +3992,11 @@ impl RustCord {
                 self.stranger_confirm = self.store.me_id();
                 return;
             }
+            // Your stream's program can't be recorded; an answer changes nothing.
+            "stream-sound" => {
+                self.golive_ui.sound_question = true;
+                return;
+            }
             // "Briefly leave voice?" before an update; confirming only shows a toast.
             "update-confirm" => {
                 self.update_confirm = true;

@@ -7,8 +7,8 @@
 //
 // RustCord changes: diagnostics removed; a failed capture ends only the shared audio, and
 // its cause goes to the log; a shared window brings its own application's sound only, or
-// everything's when Windows keeps that one's from RustCord ([`native::Hearing`]); one
-// application by name for the MicSoundboard plugin ([`OneApp`]).
+// everything's if the person asks for that because Windows keeps that one's from RustCord
+// ([`native::Hearing`]); one application by name for the MicSoundboard plugin ([`OneApp`]).
 use crate::screen::{AudioChunk, MAX_AUDIO_SAMPLES};
 use crate::stats::{SoundNotice, SoundNotices};
 use std::sync::{
@@ -759,11 +759,10 @@ mod native {
                     // A failed version query must never widen capture on a newer system.
                     if build == 0 {
                         Err(E_FAIL.into())
+                    } else if app.is_some_and(|app| !everything_instead(input, app)) {
+                        Ok(())
                     } else {
-                        log::info!("Go Live: no application delivered sound, recording the default output and subtracting the call");
-                        if app.is_some() {
-                            input.notices.tell(SoundNotice::Everything);
-                        }
+                        log::info!("Go Live: recording the default output and subtracting the call");
                         crate::screen::whole_output_windows::run(
                             || input.stopped(),
                             || (input.epoch(), input.ready.load(Ordering::Acquire)),
@@ -785,10 +784,25 @@ mod native {
         app != 0 && !within_tree(ours, app, parents) && !within_tree(app, ours, parents)
     }
 
+    /// Whether everything this PC plays is to be shared in place of an application that can't
+    /// be recorded. Only the person can say so: they shared a window, not the rest. Waits for
+    /// their word for as long as the share lasts.
+    fn everything_instead(input: &Samples, app: u32) -> bool {
+        if !input.notices.everything_for(app) {
+            input.notices.unheard(app);
+        }
+        while !input.stopped() {
+            if input.notices.everything_for(app) {
+                return true;
+            }
+            nap(&input.stop);
+        }
+        false
+    }
+
     /// One loopback of the shared window's application and what it started (a browser plays
-    /// from a child process). One that refuses before anything was heard, or stays silent
-    /// while the application plays, such as a game's run as administrator, is shared with
-    /// everything else that plays instead of silently.
+    /// from a child process). It can refuse, or stay silent while the application plays, such
+    /// as a game's run as administrator: see [`everything_instead`].
     fn include_tree(input: &Samples, started: SyncSender<()>, app: u32) -> Result<()> {
         let mut started = Some(started);
         let one = OneTree { input, hearing: Hearing::of(app) };
@@ -796,19 +810,18 @@ mod native {
             let result = capture(&one, app, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, &mut started);
             let deaf = one.hearing.deaf() && !input.stopped();
             match result {
-                _ if deaf => {
-                    log::warn!("Go Live: the shared application plays, but Windows keeps its sound from RustCord, so every application is heard");
-                    input.notices.tell(SoundNotice::Everything);
-                    return exclude_tree(input, started);
-                }
-                Ok(()) => {}
+                _ if deaf => log::warn!("Go Live: the shared application plays, but Windows keeps its sound from RustCord"),
+                Ok(()) => continue,
                 Err(error) if started.is_some() && !input.stopped() => {
-                    log::warn!("Go Live: the shared application's sound can't be captured alone ({error}), so every application is heard");
-                    input.notices.tell(SoundNotice::Everything);
-                    return exclude_tree(input, started);
+                    log::warn!("Go Live: the shared application's sound can't be captured ({error})");
                 }
                 Err(error) => return Err(error),
             }
+            // (The pictures don't wait for the person's answer.)
+            if let Some(started) = started.take() {
+                let _ = started.try_send(());
+            }
+            return if everything_instead(input, app) { exclude_tree(input, None) } else { Ok(()) };
         }
         Ok(())
     }
@@ -849,30 +862,35 @@ mod native {
         };
         // The share is usable once audio sessions can be listed, even if nothing is playing yet.
         let listed = ready.recv_timeout(Duration::from_secs(10)).is_ok();
+        let mut mixed = End::Stopped;
         if listed {
             let _ = started.try_send(());
-            mix(input, &lanes, &supervisor, app);
+            mixed = mix(input, &lanes, &supervisor, app);
         }
         halt.store(true, Ordering::Release);
         let supervised = supervisor.join().unwrap_or_else(|_| Err(E_FAIL.into()));
-        match supervised {
+        match (supervised, mixed) {
             // The supervisor's own error names why it failed, so it outranks a generic one.
-            Err(error) => Err(error),
-            Ok(end) if listed => Ok(end),
+            (Err(error), _) => Err(error),
+            (Ok(_), End::WholeOutput) => Ok(End::WholeOutput),
+            (Ok(end), End::Stopped) if listed => Ok(end),
             // Sessions could not be listed in time, and nothing says why.
-            Ok(_) => Err(E_FAIL.into()),
+            (Ok(_), _) => Err(E_FAIL.into()),
         }
     }
 
     /// Sums every lane into one stream on a steady 10 ms clock until the share stops or the
     /// supervisor ends. Without the supervisor no lane is ever replaced, so the mixer must not
-    /// outlive it and send silence. The person hears when the shared `app` plays and nothing of
-    /// it arrives.
-    fn mix(input: &Samples, lanes: &Lanes, supervisor: &std::thread::JoinHandle<Result<End>>, app: Option<u32>) {
+    /// outlive it and send silence. The person is told when the shared `app` plays and nothing
+    /// of it arrives; if they want everything else in its place, that ends the mixer too.
+    fn mix(input: &Samples, lanes: &Lanes, supervisor: &std::thread::JoinHandle<Result<End>>, app: Option<u32>) -> End {
         let mut frame = [0.0_f32; TICK_SAMPLES];
         let mut hearing = app.map(Hearing::of);
         let mut next = Instant::now() + MIX_TICK;
         while !input.stopped() && !supervisor.is_finished() {
+            if app.is_some_and(|app| input.notices.everything_for(app)) {
+                return End::WholeOutput;
+            }
             let now = Instant::now();
             if now < next {
                 std::thread::sleep(next - now);
@@ -891,17 +909,19 @@ mod native {
                     .unwrap_or_else(PoisonError::into_inner)
                     .mix_into(&mut frame, epoch, LANE_PRIME_SAMPLES);
             }
-            if let Some(h) = &hearing {
+            // (The lanes take nothing before the stream is ready.)
+            if let Some(h) = hearing.as_ref().filter(|_| input.ready.load(Ordering::Acquire)) {
                 h.note(&frame);
                 if h.deaf() {
                     log::warn!("Go Live: the shared application plays, but Windows keeps its sound from RustCord");
-                    input.notices.tell(SoundNotice::ProgramUnheard);
+                    input.notices.unheard(h.app);
                     hearing = None;
                 }
             }
             // Silence is sent too, so the stream keeps its cadence between sounds.
             input.push_at(&frame, epoch);
         }
+        End::Stopped
     }
 
     /// Runs the session supervisor in its own COM apartment. Any failure stops the share's
@@ -1270,7 +1290,7 @@ mod native {
     }
 
     /// Whether anything in `app`'s process tree makes a sound just now, by the level Windows
-    /// shows for it.
+    /// shows for it. (One turned off in the volume mixer is silent on purpose.)
     fn plays(app: u32) -> Result<bool> {
         let parents = process_parents()?;
         let enumerator: IMMDeviceEnumerator =
@@ -1283,7 +1303,12 @@ mod native {
                     // SAFETY: a plain query of a live session.
                     meter.and_then(|meter| unsafe { meter.GetPeakValue() }).unwrap_or(0.0)
                 };
-                if active && within_tree(pid, app, &parents) && level() > 0.001 {
+                let turned_off = || {
+                    let volume = session.cast::<ISimpleAudioVolume>();
+                    // SAFETY: plain queries of a live session.
+                    volume.is_ok_and(|v| unsafe { v.GetMute().is_ok_and(|m| m.as_bool()) || v.GetMasterVolume().is_ok_and(|v| v < 0.01) })
+                };
+                if active && within_tree(pid, app, &parents) && level() > 0.001 && !turned_off() {
                     return Ok(true);
                 }
             }
