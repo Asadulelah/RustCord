@@ -11,6 +11,7 @@ use crate::{guard, reqlog};
 use anyhow::{anyhow, Result};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 use wreq::cookie::{CookieStore, Jar};
@@ -985,7 +986,7 @@ fn sends_origin(method: &Method) -> bool {
 /// A request on a [`Line`] with `headers` (the identity's, and whatever the
 /// caller adds), the user agent, for a write the origin, and what a browser
 /// says about the connection or the request's urgency.
-fn identified((client, wire): &(wreq::Client, Wire), method: Method, url: &str, headers: reqwest::header::HeaderMap) -> wreq::RequestBuilder {
+fn identified((client, wire): &On, method: Method, url: &str, headers: reqwest::header::HeaderMap) -> wreq::RequestBuilder {
     let origin = sends_origin(&method);
     let mut req = client.request(method, url).headers(headers).header("user-agent", crate::fingerprint::user_agent());
     if origin {
@@ -1043,6 +1044,9 @@ pub(crate) enum Wire {
     Http2,
 }
 
+/// What a request goes out on, and how it is written there.
+pub(crate) type On = (wreq::Client, Wire);
+
 /// The connection to discord.com: over HTTP/2, as every browser's is, until
 /// Discord's edge turns that away; from then on over HTTP/1.1.
 ///
@@ -1055,37 +1059,56 @@ pub(crate) struct Line {
     make: fn(Wire) -> wreq::Client,
     http2: wreq::Client,
     http1: OnceLock<wreq::Client>,
+    /// HTTP/2 is turned away and HTTP/1.1 isn't.
+    over_http1: AtomicBool,
+    /// When a request was last turned away over both.
+    over_neither: std::sync::Mutex<Option<Instant>>,
 }
 
 impl Line {
     fn new(make: fn(Wire) -> wreq::Client) -> Self {
-        Self { make, http2: make(Wire::Http2), http1: OnceLock::new() }
+        Self { make, http2: make(Wire::Http2), http1: OnceLock::new(), over_http1: AtomicBool::new(false), over_neither: Default::default() }
     }
 
-    /// What the next request goes out on, and how it is written there.
-    pub(crate) fn now(&self) -> (wreq::Client, Wire) {
-        match self.http1.get() {
-            Some(client) => (client.clone(), Wire::Http1),
-            None => (self.http2.clone(), Wire::Http2),
+    fn http1(&self) -> On {
+        (self.http1.get_or_init(|| (self.make)(Wire::Http1)).clone(), Wire::Http1)
+    }
+
+    /// What the next request goes out on.
+    pub(crate) fn now(&self) -> On {
+        if self.over_http1.load(Relaxed) {
+            self.http1()
+        } else {
+            (self.http2.clone(), Wire::Http2)
         }
     }
 
-    /// Whether this answer means that the edge turned the request away over
-    /// HTTP/2, before Discord saw it: ask again, it then goes over HTTP/1.1.
-    /// (Discord's own refusals are JSON with another code.)
-    pub(crate) fn turned_away(&self, wire: Wire, status: StatusCode, answer: &str) -> bool {
+    /// Looks at the answer to a request sent on `wire`. If the edge turned it
+    /// away over HTTP/2, before Discord saw it, this is what to send it on
+    /// again. Only when that brings a better answer does everything else
+    /// follow: a request can be turned away for what is in it, and HTTP/1.1
+    /// is what no browser speaks to discord.com.
+    pub(crate) fn turned_away(&self, wire: Wire, status: StatusCode, answer: &str) -> Option<On> {
         const INTERNAL_NETWORK_ERROR: u64 = 40333;
-        if wire != Wire::Http2 || status != StatusCode::FORBIDDEN || answer.is_empty() {
-            return false;
+        /// How long after both were turned away HTTP/2 is all that is tried.
+        const PAUSE: Duration = Duration::from_secs(600);
+        // (Nearly always.)
+        if self.over_http1.load(Relaxed) && wire == Wire::Http1 || wire == Wire::Http2 && status != StatusCode::FORBIDDEN {
+            return None;
         }
-        let edges = serde_json::from_str::<Value>(answer).map_or(true, |v| v["code"] == INTERNAL_NETWORK_ERROR);
-        if edges {
-            self.http1.get_or_init(|| {
-                log::warn!("http: Discord's edge turned the HTTP/2 connection away; using HTTP/1.1 until RustCord is started again");
-                (self.make)(Wire::Http1)
-            });
+        let said = serde_json::from_str::<Value>(answer).ok();
+        // (Discord's own refusals are JSON with another code.)
+        let edges = status == StatusCode::FORBIDDEN && !answer.is_empty() && said.as_ref().is_none_or(|v| v["code"] == INTERNAL_NETWORK_ERROR);
+        let mut over_neither = self.over_neither.lock().unwrap_or_else(|e| e.into_inner());
+        match wire {
+            Wire::Http2 if edges && over_neither.is_none_or(|at| at.elapsed() > PAUSE) => return Some(self.http1()),
+            Wire::Http1 if edges => *over_neither = Some(Instant::now()),
+            Wire::Http1 if (status.is_success() || said.is_some()) && !self.over_http1.swap(true, Relaxed) => {
+                log::warn!("http: Discord's edge turns HTTP/2 away; using HTTP/1.1 until RustCord is started again");
+            }
+            _ => {}
         }
-        edges
+        None
     }
 }
 
@@ -1362,16 +1385,17 @@ pub async fn page_request(req: &PageRequest) -> Result<PageAnswer> {
         return Err(anyhow!("the page sent a login of its own"));
     }
     let _connection = connection().await;
+    let mut on = discord_line().now();
     loop {
-        let on = discord_line().now();
         let answer = page_request_once(req, &method, &url, &on).await?;
-        if !StatusCode::from_u16(answer.status).is_ok_and(|status| discord_line().turned_away(on.1, status, &answer.body)) {
-            return Ok(answer);
+        match StatusCode::from_u16(answer.status).ok().and_then(|status| discord_line().turned_away(on.1, status, &answer.body)) {
+            Some(other) => on = other,
+            None => return Ok(answer),
         }
     }
 }
 
-async fn page_request_once(req: &PageRequest, method: &Method, url: &reqwest::Url, on: &(wreq::Client, Wire)) -> Result<PageAnswer> {
+async fn page_request_once(req: &PageRequest, method: &Method, url: &reqwest::Url, on: &On) -> Result<PageAnswer> {
     let path = url.path();
     let mut trace = Sent::start(method, &path_shape(path), Duration::ZERO);
     let started = Instant::now();
@@ -1565,7 +1589,7 @@ impl Http {
 
     /// A request to Discord's API, with the web client's headers and those a
     /// browser adds for it.
-    fn discord_request(&self, on: &(wreq::Client, Wire), method: Method, url: &str) -> wreq::RequestBuilder {
+    fn discord_request(&self, on: &On, method: Method, url: &str) -> wreq::RequestBuilder {
         identified(on, method, url, discord_headers())
     }
 
@@ -1600,13 +1624,13 @@ impl Http {
         let url = format!("{}{path}", self.base);
         let route = ratelimit::route_key(method, path);
         let mut unreached = 0;
+        let mut on = self.line.now();
         for attempt in 0..5 {
             let waiting = Instant::now();
             let connection = turn(&self.limits, &route).await?;
             let (token, live) = self.authorization()?;
             let mut trace = Sent::start(method, path, held + waiting.elapsed());
             held = Duration::ZERO;
-            let on = self.line.now();
             let mut req = self.discord_request(&on, method.clone(), &url);
             if let Some(token) = &token {
                 req = req.header("Authorization", token);
@@ -1660,7 +1684,8 @@ impl Http {
                 }
             };
             Sent::done(&mut trace, Some(status.as_u16()), text.len(), None);
-            if self.line.turned_away(on.1, status, &text) {
+            if let Some(other) = self.line.turned_away(on.1, status, &text) {
+                on = other;
                 continue;
             }
             if !status.is_success() {
@@ -1700,6 +1725,7 @@ impl Http {
         use wreq::multipart::{Form, Part};
         let url = format!("{}{path}", self.base);
         let route = ratelimit::route_key(&Method::POST, path);
+        let mut on = self.line.now();
         for _ in 0..3 {
             let waiting = Instant::now();
             let _connection = turn(&self.limits, &route).await?;
@@ -1711,7 +1737,6 @@ impl Http {
             let (name, bytes, mime) = file;
             form = form.part("file", Part::bytes(bytes.clone()).file_name(name.clone()).mime_str(mime)?);
             let (token, live) = self.authorization()?;
-            let on = self.line.now();
             let mut req = self.discord_request(&on, Method::POST, &url).multipart(form).timeout(Duration::from_secs(120));
             if let Some(token) = &token {
                 req = req.header("Authorization", token);
@@ -1723,7 +1748,8 @@ impl Http {
                 Some(answer) => answer,
                 None => continue,
             };
-            if self.line.turned_away(on.1, status, &text) {
+            if let Some(other) = self.line.turned_away(on.1, status, &text) {
+                on = other;
                 continue;
             }
             if !status.is_success() {
@@ -1780,8 +1806,8 @@ impl Http {
         let url = format!("{}{path}", self.base);
         let route = ratelimit::route_key(method, path);
         let _connection = connection().await;
+        let mut on = self.line.now();
         loop {
-            let on = self.line.now();
             let mut req = self.discord_request(&on, method.clone(), &url);
             if let Some(token) = &token {
                 req = req.header("Authorization", token);
@@ -1798,7 +1824,8 @@ impl Http {
             let Some((status, text)) = answer(&self.limits, req, &route, &mut trace).await? else {
                 return Ok(too_soon(self.limits.held(&route)));
             };
-            if self.line.turned_away(on.1, status, &text) {
+            if let Some(other) = self.line.turned_away(on.1, status, &text) {
+                on = other;
                 continue;
             }
             let body = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -2955,11 +2982,26 @@ mod tests {
         if !cfg!(target_os = "macos") {
             assert_eq!((old(&first), old(&second), old(&third)), (false, true, true));
         }
-        // A page of Cloudflare's says the same; another refusal over HTTP/1.1 is one.
-        let line = Line::new(|wire| browser_client(wire).no_proxy().build().unwrap());
-        assert!(!line.turned_away(Wire::Http2, StatusCode::FORBIDDEN, "") && !line.turned_away(Wire::Http2, StatusCode::BAD_GATEWAY, "<html>"));
-        assert!(!line.turned_away(Wire::Http1, StatusCode::FORBIDDEN, "<html>") && line.now().1 == Wire::Http2);
-        assert!(line.turned_away(Wire::Http2, StatusCode::FORBIDDEN, "<html>") && line.now().1 == Wire::Http1);
+        // A page of Cloudflare's says the same.
+        let new = || Line::new(|wire| browser_client(wire).no_proxy().build().unwrap());
+        let over = |line: &Line, wire, status, text: &str| line.turned_away(wire, status, text).map(|on| on.1);
+        let line = new();
+        assert_eq!(over(&line, Wire::Http2, StatusCode::FORBIDDEN, ""), None);
+        assert_eq!(over(&line, Wire::Http2, StatusCode::BAD_GATEWAY, "<html>"), None);
+        assert_eq!(over(&line, Wire::Http2, StatusCode::FORBIDDEN, "<html>"), Some(Wire::Http1));
+        assert_eq!(over(&line, Wire::Http1, StatusCode::BAD_GATEWAY, "<html>"), None);
+        assert_eq!(line.now().1, Wire::Http2, "until HTTP/1.1 is known to be better");
+        assert_eq!(over(&line, Wire::Http1, StatusCode::NOT_FOUND, "{}"), None);
+        assert_eq!(line.now().1, Wire::Http1);
+        assert_eq!(over(&line, Wire::Http2, StatusCode::FORBIDDEN, "<html>"), Some(Wire::Http1), "one that was still on its way");
+        assert_eq!(over(&line, Wire::Http1, StatusCode::FORBIDDEN, "<html>"), None);
+        assert_eq!(line.now().1, Wire::Http1);
+        // What is turned away over both is turned away for something else.
+        let line = new();
+        assert_eq!(over(&line, Wire::Http2, StatusCode::FORBIDDEN, "<html>"), Some(Wire::Http1));
+        assert_eq!(over(&line, Wire::Http1, StatusCode::FORBIDDEN, "<html>"), None);
+        assert_eq!(line.now().1, Wire::Http2);
+        assert_eq!(over(&line, Wire::Http2, StatusCode::FORBIDDEN, "<html>"), None, "not every time");
     }
 
     /// So are the page and the script of it that the build number is looked up in.

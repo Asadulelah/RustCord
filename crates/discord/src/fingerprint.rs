@@ -584,12 +584,13 @@ pub async fn fetch_client_build_number() -> anyhow::Result<u64> {
     let line = crate::http::discord_line();
     let get = |url: String, of: Option<&'static str>| async move {
         let _connection = crate::http::connection().await;
+        let mut on = line.now();
         loop {
-            let on = line.now();
             let answer = page_load(&on, &url, of).timeout(Duration::from_secs(20)).send().await?;
             let status = answer.status();
             let text = answer.text().await?;
-            if line.turned_away(on.1, status, &text) {
+            if let Some(other) = line.turned_away(on.1, status, &text) {
+                on = other;
                 continue;
             }
             anyhow::ensure!(status.is_success(), "{url} answered {status}");
