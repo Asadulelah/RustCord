@@ -907,7 +907,7 @@ impl Fetcher {
 
 /// The client pictures are downloaded with.
 fn image_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    discord::trust::client()
         .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30))
         .pool_max_idle_per_host(MAX_CONCURRENT)

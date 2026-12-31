@@ -119,6 +119,12 @@ pub fn set_user_agent(user_agent: String) {
     let _ = transport::USER_AGENT.set(user_agent);
 }
 
+/// The certificate authorities this PC trusts besides the public ones, for the
+/// voice sockets (set once at startup, like the user agent).
+pub fn trust(certificates: &'static [rustls::pki_types::CertificateDer<'static>]) {
+    let _ = transport::TRUSTED.set(certificates);
+}
+
 /// Microphone level (dBFS) above which audio is sent and you show as speaking.
 pub const SPEAKING_THRESHOLD_DB: f32 = audio::SEND_THRESHOLD_DB as f32;
 

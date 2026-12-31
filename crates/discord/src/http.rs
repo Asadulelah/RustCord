@@ -1158,6 +1158,9 @@ fn browser_client(wire: Wire) -> wreq::ClientBuilder {
     if wire == Wire::Http1 {
         builder = builder.http1_only();
     }
+    if let Some(store) = crate::trust::store() {
+        builder = builder.tls_cert_store(store);
+    }
     builder
         // (As before: a request that is redirected isn't followed.)
         .redirect(wreq::redirect::Policy::none())
@@ -1426,7 +1429,7 @@ async fn page_request_once(req: &PageRequest, method: &Method, url: &reqwest::Ur
 
 impl Http {
     pub fn new(token: Option<String>) -> Self {
-        let plain = reqwest::Client::builder()
+        let plain = crate::trust::client()
             .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(60))
             .redirect(https_only_redirects())

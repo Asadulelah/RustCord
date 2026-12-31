@@ -712,7 +712,7 @@ fn download_to_file(url: &str, stop: &AtomicBool) -> Result<String, DownloadErro
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     // (Errors without the address: attachment links are signed.)
     rt.block_on(async {
-        let r = reqwest::get(url).await.map_err(|e| e.without_url().to_string())?;
+        let r = discord::trust::get(url).await.map_err(|e| e.without_url().to_string())?;
         if matches!(r.status(), reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
             return Err(DownloadError::Gone);
         }

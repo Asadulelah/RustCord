@@ -806,7 +806,10 @@ where
     // the headers in the browser's order, not a bare handshake that no
     // browser makes.
     // (A WebSocket is always over HTTP/1.1.)
-    let builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation(crate::http::Wire::Http1));
+    let mut builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation(crate::http::Wire::Http1));
+    if let Some(store) = crate::trust::store() {
+        builder = builder.tls_cert_store(store);
+    }
     // Local test gateways must never send their fake login to a configured proxy.
     #[cfg(test)]
     let builder = builder.no_proxy();

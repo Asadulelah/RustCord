@@ -1081,6 +1081,7 @@ fn load_client_identity() {
     match wry::webview_version() {
         Ok(v) => discord::fingerprint::set_chrome_version(&v),
         Err(e) => log::info!("identity: no WebView2 version ({e}); using the built-in Chrome version"),
+    voice::trust(discord::trust::local());
     }
     voice::set_user_agent(discord::fingerprint::user_agent());
     crate::browser_locale::load();
