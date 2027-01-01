@@ -5910,7 +5910,7 @@
   "You're in demo mode: codes aren't checked.": "В демо режим си: кодовете не се проверяват.",
   "You're in demo mode: nothing is sent to Discord.": "В демо режим си: нищо не се изпраща към Discord.",
   "You're muted. Unmute to play sounds through your mic.": "Микрофонът ти е заглушен. Включи го, за да пускаш звуци през него.",
-  "You're not on the leaderboard": "Не си в класацията",
+  "This PC isn't on the leaderboard": "Този компютър не е в класацията",
   "You're on the list within a few minutes.": "До няколко минути ще си в списъка.",
   "You're server muted, so sounds can't play through your mic.": "Микрофонът ти е заглушен в сървъра, затова звуците не могат да се пуснат през него.",
   "You've already adopted this server's tag": "Ти вече прие тага на този сървър",

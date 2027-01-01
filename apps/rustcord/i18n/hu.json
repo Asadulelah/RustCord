@@ -5902,7 +5902,7 @@
   "You're in demo mode: codes aren't checked.": "Demó módban vagy: a kódok nincsenek ellenőrizve.",
   "You're in demo mode: nothing is sent to Discord.": "Demó módban vagy: semmi sem kerül elküldésre a Discordnak.",
   "You're muted. Unmute to play sounds through your mic.": "Le vagy némítva. Oldd fel a némítást, hogy hangokat játszhass le a mikrofonodon keresztül.",
-  "You're not on the leaderboard": "Nem vagy rajta a ranglistán",
+  "This PC isn't on the leaderboard": "Ez a számítógép nincs rajta a ranglistán",
   "You're on the list within a few minutes.": "Néhány percen belül felkerülsz a listára.",
   "You're server muted, so sounds can't play through your mic.": "A szerveren le vagy némítva, ezért a hangok nem szólhatnak a mikrofonodon keresztül.",
   "You've already adopted this server's tag": "Már használatba vetted ennek a szervernek a címkéjét",

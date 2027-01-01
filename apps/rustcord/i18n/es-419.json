@@ -5896,7 +5896,7 @@
   "You're in demo mode: codes aren't checked.": "Estás en modo demostración: los códigos no se comprueban.",
   "You're in demo mode: nothing is sent to Discord.": "Estás en modo demostración: no se envía nada a Discord.",
   "You're muted. Unmute to play sounds through your mic.": "Tu micrófono está silenciado. Desactiva el silencio para reproducir sonidos por el micrófono.",
-  "You're not on the leaderboard": "No estás en el ranking",
+  "This PC isn't on the leaderboard": "Esta PC no está en el ranking",
   "You're on the list within a few minutes.": "En unos minutos estarás en la lista.",
   "You're server muted, so sounds can't play through your mic.": "Tu micrófono está silenciado en el servidor, así que los sonidos no pueden reproducirse por él.",
   "You've already adopted this server's tag": "Ya adoptaste la etiqueta de este servidor",

@@ -5908,7 +5908,7 @@
   "You're in demo mode: codes aren't checked.": "Демо-режим: коди не перевіряються.",
   "You're in demo mode: nothing is sent to Discord.": "Демо-режим: нічого не надсилається в Discord.",
   "You're muted. Unmute to play sounds through your mic.": "Ваш мікрофон вимкнено. Увімкніть його, щоб відтворювати звуки через мікрофон.",
-  "You're not on the leaderboard": "Вас немає в рейтингу",
+  "This PC isn't on the leaderboard": "Цього комп'ютера немає в рейтингу",
   "You're on the list within a few minutes.": "Ви з'явитеся в списку протягом кількох хвилин.",
   "You're server muted, so sounds can't play through your mic.": "Ваш мікрофон заглушено на сервері, тому звуки не можна відтворити через нього.",
   "You've already adopted this server's tag": "Ви вже прийняли тег цього серверу",

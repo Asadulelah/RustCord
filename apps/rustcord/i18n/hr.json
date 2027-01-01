@@ -5882,7 +5882,7 @@
   "You're in demo mode: codes aren't checked.": "U demo si načinu: kodovi se ne provjeravaju.",
   "You're in demo mode: nothing is sent to Discord.": "U demo si načinu: ništa se ne šalje Discordu.",
   "You're muted. Unmute to play sounds through your mic.": "Mikrofon ti je utišan. Ukini utišavanje za reprodukciju zvukova kroz mikrofon.",
-  "You're not on the leaderboard": "Nisi na ljestvici",
+  "This PC isn't on the leaderboard": "Ovo računalo nije na ljestvici",
   "You're on the list within a few minutes.": "Za nekoliko minuta bit ćeš na popisu.",
   "You're server muted, so sounds can't play through your mic.": "Mikrofon ti je utišan na serveru, pa se zvukovi ne mogu reproducirati kroz njega.",
   "You've already adopted this server's tag": "Već si usvojio/la ovaj tag servera",

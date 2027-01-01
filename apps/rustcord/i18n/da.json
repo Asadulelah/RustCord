@@ -5868,7 +5868,7 @@
   "You're in demo mode: codes aren't checked.": "Du er i demotilstand: koder tjekkes ikke.",
   "You're in demo mode: nothing is sent to Discord.": "Du er i demotilstand: der sendes intet til Discord.",
   "You're muted. Unmute to play sounds through your mic.": "Du er gjort stum. Ophæv stumhed for at afspille lyde gennem din mikrofon.",
-  "You're not on the leaderboard": "Du er ikke på ranglisten",
+  "This PC isn't on the leaderboard": "Denne pc er ikke på ranglisten",
   "You're on the list within a few minutes.": "Du kommer på listen i løbet af få minutter.",
   "You're server muted, so sounds can't play through your mic.": "Du er gjort stum på serveren, så lyde kan ikke afspilles gennem din mikrofon.",
   "You've already adopted this server's tag": "Du bruger allerede denne servers tag",

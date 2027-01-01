@@ -5901,7 +5901,7 @@
   "You're in demo mode: codes aren't checked.": "Olet demotilassa: koodeja ei tarkisteta.",
   "You're in demo mode: nothing is sent to Discord.": "Olet demotilassa: mitään ei lähetetä Discordiin.",
   "You're muted. Unmute to play sounds through your mic.": "Olet mykistetty. Poista mykistys soittaaksesi ääniä mikrofonisi kautta.",
-  "You're not on the leaderboard": "Et ole tulostaulukossa",
+  "This PC isn't on the leaderboard": "Tämä tietokone ei ole tulostaulukossa",
   "You're on the list within a few minutes.": "Pääset listalle muutaman minuutin kuluessa.",
   "You're server muted, so sounds can't play through your mic.": "Sinut on mykistetty palvelimella, joten ääniä ei voi soittaa mikrofonisi kautta.",
   "You've already adopted this server's tag": "Olet jo ottanut tämän palvelimen tunnisteen käyttöön",

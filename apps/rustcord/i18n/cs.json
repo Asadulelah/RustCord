@@ -5899,7 +5899,7 @@
   "You're in demo mode: codes aren't checked.": "Jsi v demo režimu: kódy se nekontrolují.",
   "You're in demo mode: nothing is sent to Discord.": "Jsi v demo režimu: nic se neodesílá do Discordu.",
   "You're muted. Unmute to play sounds through your mic.": "Máš ztlumený mikrofon. Pro přehrávání zvuků přes mikrofon zruš ztlumení.",
-  "You're not on the leaderboard": "Nejsi v žebříčku",
+  "This PC isn't on the leaderboard": "Tento počítač není v žebříčku",
   "You're on the list within a few minutes.": "Do pár minut budeš v seznamu.",
   "You're server muted, so sounds can't play through your mic.": "Na serveru máš ztlumený mikrofon, takže přes něj zvuky přehrát nejdou.",
   "You've already adopted this server's tag": "Štítek tohoto serveru už používáš",

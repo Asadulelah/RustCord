@@ -5903,7 +5903,7 @@
   "You're in demo mode: codes aren't checked.": "Esi demonstraciniame režime: kodai netikrinami.",
   "You're in demo mode: nothing is sent to Discord.": "Esi demonstraciniame režime: nieko nesiunčiama Discord.",
   "You're muted. Unmute to play sounds through your mic.": "Tavo mikrofonas nutildytas. Atšauk nutildymą, kad galėtum leisti garsus per mikrofoną.",
-  "You're not on the leaderboard": "Tavęs nėra lyderių lentelėje",
+  "This PC isn't on the leaderboard": "Šio kompiuterio nėra lyderių lentelėje",
   "You're on the list within a few minutes.": "Sąraše atsirasi per kelias minutes.",
   "You're server muted, so sounds can't play through your mic.": "Serveryje tavo mikrofonas nutildytas, todėl garsų per jį leisti negalima.",
   "You've already adopted this server's tag": "Jau užsidėjai šio serverio žymę",

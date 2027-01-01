@@ -5897,7 +5897,7 @@
   "You're in demo mode: codes aren't checked.": "Bạn đang ở chế độ demo: mã không được kiểm tra.",
   "You're in demo mode: nothing is sent to Discord.": "Bạn đang ở chế độ demo: không có gì được gửi đến Discord.",
   "You're muted. Unmute to play sounds through your mic.": "Bạn đang tắt micro. Hãy bật lại để phát âm thanh qua micro.",
-  "You're not on the leaderboard": "Bạn không có tên trong bảng xếp hạng",
+  "This PC isn't on the leaderboard": "PC này không có tên trong bảng xếp hạng",
   "You're on the list within a few minutes.": "Bạn sẽ có tên trong danh sách trong vài phút nữa.",
   "You're server muted, so sounds can't play through your mic.": "Bạn bị tắt âm trong máy chủ, nên không thể phát âm thanh qua micro.",
   "You've already adopted this server's tag": "Bạn đã áp dụng số nhận diện của máy chủ này",

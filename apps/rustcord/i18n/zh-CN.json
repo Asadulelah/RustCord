@@ -5905,7 +5905,7 @@
   "You're in demo mode: codes aren't checked.": "你处于演示模式：不会检查代码。",
   "You're in demo mode: nothing is sent to Discord.": "你处于演示模式：不会向 Discord 发送任何内容。",
   "You're muted. Unmute to play sounds through your mic.": "你已静音。取消静音后才能通过麦克风播放声音。",
-  "You're not on the leaderboard": "你不在排行榜上",
+  "This PC isn't on the leaderboard": "这台 PC 不在排行榜上",
   "You're on the list within a few minutes.": "你会在几分钟内上榜。",
   "You're server muted, so sounds can't play through your mic.": "你已被服务器静音，因此无法通过麦克风播放声音。",
   "You've already adopted this server's tag": "您已经认领了这个服务器标签",

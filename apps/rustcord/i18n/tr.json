@@ -5896,7 +5896,7 @@
   "You're in demo mode: codes aren't checked.": "Demo modundasın: kodlar kontrol edilmez.",
   "You're in demo mode: nothing is sent to Discord.": "Demo modundasın: Discord'a hiçbir şey gönderilmez.",
   "You're muted. Unmute to play sounds through your mic.": "Susturuldun. Mikrofonundan ses çalmak için susturmayı kaldır.",
-  "You're not on the leaderboard": "Liderlik tablosunda değilsin",
+  "This PC isn't on the leaderboard": "Bu bilgisayar liderlik tablosunda değil",
   "You're on the list within a few minutes.": "Birkaç dakika içinde listede olacaksın.",
   "You're server muted, so sounds can't play through your mic.": "Sunucuda susturuldun, bu yüzden sesler mikrofonundan çalınamaz.",
   "You've already adopted this server's tag": "Bu sunucunun etiketini zaten kullanıyorsun",

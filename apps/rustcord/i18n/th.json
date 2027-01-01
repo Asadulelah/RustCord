@@ -5904,7 +5904,7 @@
   "You're in demo mode: codes aren't checked.": "คุณอยู่ในโหมดเดโม: ไม่มีการตรวจสอบรหัส",
   "You're in demo mode: nothing is sent to Discord.": "คุณอยู่ในโหมดเดโม: ไม่มีอะไรถูกส่งไปยัง Discord",
   "You're muted. Unmute to play sounds through your mic.": "คุณปิดไมค์อยู่ เปิดไมค์เพื่อเล่นเสียงผ่านไมค์ของคุณ",
-  "You're not on the leaderboard": "คุณไม่ได้อยู่ในลีดเดอร์บอร์ด",
+  "This PC isn't on the leaderboard": "PC เครื่องนี้ไม่ได้อยู่ในลีดเดอร์บอร์ด",
   "You're on the list within a few minutes.": "คุณจะอยู่ในรายชื่อภายในไม่กี่นาที",
   "You're server muted, so sounds can't play through your mic.": "คุณถูกปิดเสียงในเซิร์ฟเวอร์ จึงเล่นเสียงผ่านไมค์ของคุณไม่ได้",
   "You've already adopted this server's tag": "คุณได้ใช้แท็กของเซิร์ฟเวอร์นี้แล้ว",
