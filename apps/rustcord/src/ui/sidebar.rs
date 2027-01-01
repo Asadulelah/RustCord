@@ -2194,7 +2194,7 @@ impl RustCord {
         // (behind the panel) with 16 px of padding after the last row, so no
         // channel ever shows beside or below the panel.
         let list_gap = self.lists_bottom_gap() + 4.0;
-        let (new_scroll_y, list_rect) = CentralPanel::default()
+        let (new_scroll_y, list_rect, held) = CentralPanel::default()
             .frame(Frame::none().fill(if banner.is_some() { Color32::TRANSPARENT } else { t.page(t.bg_secondary) }))
             .show_inside(ui, |ui| {
                 let mut area = crate::ui::scroll::vertical()
@@ -2235,7 +2235,7 @@ impl RustCord {
                     }
                     ui.add_space(16.0);
                 });
-                (super::steady::hold(ui.ctx(), &out, pushed), out.inner_rect)
+                (super::steady::hold(ui.ctx(), &out, pushed), out.inner_rect, pushed != 0.0)
             })
             .inner;
         if let Some(y) = restore_y {
@@ -2251,7 +2251,10 @@ impl RustCord {
         // The new place is kept, unless it's only the saved one not reached yet.
         if (new_scroll_y - saved_y).abs() > 0.5 && self.channel_scroll_pending.is_none_or(|p| p.0 != list_of) {
             self.channel_scroll.insert(list_of, new_scroll_y);
-            self.nav_dirty.set(Some(std::time::Instant::now()));
+            // (Written to disk once you scroll, not for everybody who joins a call.)
+            if !held {
+                self.nav_dirty.set(Some(std::time::Instant::now()));
+            }
         }
         if (new_scroll_y - scroll_y).abs() > 0.5 {
             ui.ctx().data_mut(|d| d.insert_temp(scroll_key, new_scroll_y));
@@ -2621,8 +2624,8 @@ impl RustCord {
         let folds = |store: &Store, thread: Id| selected != Some(thread) && store.mentions(thread) == 0;
         let (mut room, mut fold_threads) = (f32::INFINITY, None);
         let mut listed = before.iter().chain(extra.iter().map(|(_, row)| row)).chain(after).peekable();
-        let count = rows.len() + usize::from(extra.is_some());
-        let mut steady = super::steady::Steady::new(ui, egui::Id::new(("channel_list_steady", gid)), viewport, count, !restoring);
+        let hold = !restoring && self.channel_drag.is_none();
+        let mut steady = super::steady::Steady::new(ui, egui::Id::new(("channel_list_steady", gid)), viewport, hold);
         while let Some(row) = listed.next() {
             let (id, parent) = match *row {
                 ChannelRow::Channel { id, parent, .. } => (id, parent),
@@ -2634,7 +2637,12 @@ impl RustCord {
                 ChannelRow::VoicePart { .. } => (Id(2), None),
                 ChannelRow::VoiceButton { .. } => (Id(3), None),
             };
-            steady.row(ui, (std::mem::discriminant(row), id));
+            let own = matches!(row, ChannelRow::Channel { own: true, .. });
+            steady.row(ui, (std::mem::discriminant(row), id, own), || {
+                // (A thread's place goes by its last message.)
+                let thread = |c: &discord::model::Channel| channel_kind::is_thread(c.kind);
+                self.store.channels.get(&id).map(|c| (c.position, c.parent_id, c.last_message_id.filter(|_| thread(c))))
+            });
             let folded = parent.is_some_and(|p| self.collapsed.contains(&p));
             let chosen = selected == Some(id);
             let voice = matches!(row, ChannelRow::Channel { kind, .. } if channel_kind::is_voice(*kind));
