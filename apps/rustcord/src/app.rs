@@ -6187,8 +6187,9 @@ impl RustCord {
     /// Notifications → Badges): your mentions and DMs counted, else a dot for
     /// unread messages. Looked at once a second.
     fn update_badge(&mut self) {
-        // (Windows needs the window's handle for it; the Dock doesn't.)
-        let window_known = self.hwnd != 0 || cfg!(target_os = "macos");
+        // (Only Windows needs the window's handle for it. The tray icon's dot
+        // follows this too, on Linux as well.)
+        let window_known = self.hwnd != 0 || !cfg!(windows);
         if !window_known || self.badge_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
             return;
         }
