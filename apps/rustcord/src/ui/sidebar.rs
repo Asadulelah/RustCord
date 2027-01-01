@@ -4189,6 +4189,8 @@ mod rail_tests {
     fn channel_layout_follows_folded_thread_state() {
         let mut store = Store::default();
         let id = Id(12);
+        // (A thread is listed under its channel, or not at all.)
+        store.upsert_channel(&serde_json::json!({"id":"11", "guild_id":"500", "type":0, "parent_id":"10"}));
         store.upsert_channel(&serde_json::json!({"id":"12", "guild_id":"500", "type":11, "parent_id":"11", "last_message_id":"99"}));
         store.joined_threads.insert(id);
         let thread = ChannelRow::Thread { id, name: "post".into(), category: Some(Id(10)) };

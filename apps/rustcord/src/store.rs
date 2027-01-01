@@ -621,6 +621,9 @@ pub struct Store {
     pub users: BoxMap<Id, User>,
     pub typing: HashMap<Id, Vec<Typist>>,
     pub read_states: HashMap<Id, ReadState>,
+    /// The messages that pinged you since you connected, in channels you
+    /// haven't read since: which of a channel's mentions an ack leaves.
+    fresh_pings: HashMap<Id, Vec<Id>>,
     pub muted_guilds: HashSet<Id>,
     pub muted_channels: HashSet<Id>,
     /// When a timed channel mute ends (RFC 3339), for "Muted until …".
@@ -1227,6 +1230,7 @@ impl Store {
         // Read states: unread markers and mention counts. Only channels'
         // (type 0); the others are for events, the inbox, onboarding…
         self.read_states.clear();
+        self.fresh_pings.clear();
         for e in entries(&d["read_state"]) {
             if e["read_state_type"].as_u64().or_else(|| e["type"].as_u64()).unwrap_or(0) != 0 {
                 continue;
@@ -1714,6 +1718,7 @@ impl Store {
         self.pinned_dms.remove(&id);
         self.dm_flags.remove(&id);
         self.read_states.remove(&id);
+        self.fresh_pings.remove(&id);
         self.typing.remove(&id);
         self.voice.remove(&id);
         self.voice_at.forget(id);
@@ -2298,6 +2303,11 @@ impl Store {
         new
     }
 
+    /// A thread its server's channel list shows: one you're in that isn't archived.
+    fn thread_listed(&self, t: &Channel) -> bool {
+        !t.archived() && self.joined_threads.contains(&t.id) && t.parent_id.is_some_and(|p| self.channels.contains_key(&p))
+    }
+
     /// Filter before comparing. Permission changes matter when they change
     /// which channels are visible or whether an empty category is shown.
     ///
@@ -2392,7 +2402,7 @@ impl Store {
         });
         let threads = self.joined_threads.iter().filter_map(move |id| {
             let t = self.channels.get(id)?;
-            if t.guild_id != Some(gid) || t.archived() || t.parent_id.is_none() {
+            if t.guild_id != Some(gid) || !self.thread_listed(t) {
                 return None;
             }
             // (Muted ones go with "Hide Muted Channels" too.)
@@ -2446,6 +2456,13 @@ impl Store {
         });
         for list in threads.values_mut() {
             list.sort_by_key(|t| std::cmp::Reverse(t.shape.thread_order));
+        }
+        // In a category that isn't listed (deleted, or one Discord doesn't let
+        // you see): with those in none, as in Discord.
+        let listed: HashSet<Id> = cats.iter().map(|c| c.shape.id).collect();
+        let astray: Vec<Id> = children.keys().copied().filter(|id| !listed.contains(id)).collect();
+        for id in astray {
+            top.extend(children.remove(&id).into_iter().flatten());
         }
         let mut rows = Vec::with_capacity(inputs.len());
         let append = |rows: &mut Vec<ChannelRow>, mut group: Vec<&CachedChannel>| {
@@ -2641,9 +2658,10 @@ impl Store {
         if !channel_kind::is_text(c.kind) && !forum {
             return false;
         }
-        // A thread you never joined isn't yours to read: as in Discord, it
-        // doesn't light up its server (the list doesn't even show it).
-        if channel_kind::is_thread(c.kind) && !self.joined_threads.contains(&c.id) {
+        // A thread you never joined isn't yours to read, nor is one archived:
+        // as in Discord, it doesn't light up its server (the list doesn't
+        // even show it).
+        if channel_kind::is_thread(c.kind) && !self.thread_listed(c) {
             return false;
         }
         match self.read_states.get(&c.id) {
@@ -2838,8 +2856,10 @@ impl Store {
     /// A channel's mentions as Discord's red numbers count them (web's
     /// GuildReadStateStore): none from a server's resource channel, or from a
     /// server channel you can't open (View Channel, and Connect for a voice
-    /// channel). Muting a channel or server, and "Show All Channels", leave out
-    /// only channels without mentions, so neither hides any here.
+    /// channel), nor from a thread you aren't in or an archived one. Muting a
+    /// channel or server, and "Show All Channels", leave out only channels
+    /// without mentions, so neither hides any here. What counts has a row in
+    /// its server's list, so that you can find it.
     /// (`base`: the server-wide permissions, from `base_perms`.)
     fn countable_mentions(&self, c: &Channel, base: Option<u64>) -> u32 {
         const GUILD_RESOURCE_CHANNEL: u32 = 1 << 7;
@@ -2849,6 +2869,10 @@ impl Store {
         }
         if c.guild_id.is_none() {
             return n;
+        }
+        let listed = if channel_kind::is_thread(c.kind) { self.thread_listed(c) } else { channel_kind::is_listed(c.kind) && c.flags & Channel::FLAG_OBFUSCATED == 0 };
+        if !listed {
+            return 0;
         }
         let needed = if channel_kind::is_voice(c.kind) { permissions::VIEW_CHANNEL | permissions::CONNECT } else { permissions::VIEW_CHANNEL };
         let allowed = base.and_then(|b| self.channel_perms_from(c, b)).is_none_or(|p| p & needed == needed);
@@ -2958,6 +2982,7 @@ impl Store {
         let mark = ReadMark { msg: last, mentioned: rs.mentions > 0, viewed: rs.viewed, flags: Some(kind).filter(|k| rs.flags != Some(*k)) };
         rs.last_read = Some(last);
         rs.mentions = 0;
+        self.fresh_pings.remove(&ch);
         self.version += u64::from(self.version != 0);
         Some(mark)
     }
@@ -2977,6 +3002,7 @@ impl Store {
         let mark = ReadMark { msg: now, mentioned: rs.mentions > 0, viewed: rs.viewed, flags: Some(1).filter(|k| rs.flags != Some(*k)) };
         rs.last_read = Some(now.max(rs.last_read.unwrap_or(now)));
         rs.mentions = 0;
+        self.fresh_pings.remove(&forum);
         self.version += u64::from(self.version != 0);
         Some(mark)
     }
@@ -3005,6 +3031,12 @@ impl Store {
         let rs = self.read_states.entry(ch).or_default();
         rs.last_read = Some(Id(msg.0.saturating_sub(1)));
         self.version += u64::from(self.version != 0);
+    }
+
+    /// `msg` pinged you in `ch`: one more on its red number.
+    pub fn pinged(&mut self, ch: Id, msg: Id) {
+        self.read_states.entry(ch).or_default().mentions += 1;
+        self.fresh_pings.entry(ch).or_default().push(msg);
     }
 
     /// Does `m` ping you, as Discord counts it (the red badge, "Only
@@ -3100,7 +3132,17 @@ impl Store {
             return;
         }
         rs.last_read = id.or(rs.last_read);
-        rs.mentions = v["mention_count"].as_u64().unwrap_or(0) as u32;
+        // What pinged you after the message acked still counts. (You are told
+        // of your own acks too, up to seconds after you read the channel.)
+        let pings = self.fresh_pings.entry(ch).or_default();
+        pings.retain(|p| id.is_some_and(|id| *p > id));
+        rs.mentions = match v["mention_count"].as_u64().filter(|_| manual) {
+            Some(n) => n as u32,
+            None => pings.len() as u32,
+        };
+        if pings.is_empty() {
+            self.fresh_pings.remove(&ch);
+        }
     }
 
     pub fn apply_guild_settings(&mut self, s: &Value) {
@@ -6403,6 +6445,105 @@ mod tests {
         // Picking its category puts it there.
         store.channel_flags.insert(Id(30), GuildNotify::CHANNEL_OPT_IN);
         assert_eq!(rows(&store, gid), ["[Social]", "general", "pets", "hang out", "<Show All>"]);
+    }
+
+    /// A server with a ping in every kind of place its list may leave out.
+    fn pinged_server() -> (Store, Id) {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), ..Default::default() });
+        let thread = |id: &str, name: &str, parent: &str, archived: bool| json!({
+            "id": id, "type": 11, "name": name, "parent_id": parent, "last_message_id": "90", "thread_metadata": { "archived": archived }
+        });
+        let gid = store.upsert_guild(&json!({
+            "id": "500", "name": "Server", "owner_id": "2",
+            "roles": [{ "id": "500", "name": "@everyone", "permissions": (permissions::VIEW_CHANNEL | permissions::CONNECT).to_string(), "position": 0 }],
+            "channels": [
+                { "id": "30", "type": 4, "name": "Topics", "position": 1 },
+                { "id": "10", "type": 0, "name": "general" },
+                { "id": "11", "type": 0, "name": "memes", "parent_id": "30" },
+                { "id": "12", "type": 0, "name": "art", "parent_id": "30" }
+            ],
+            "threads": [thread("20", "joined", "12", false), thread("21", "not joined", "12", false), thread("22", "archived", "10", true)]
+        })).unwrap();
+        store.my_roles.insert(gid, vec![]);
+        store.joined_threads.extend([Id(20), Id(22)]);
+        (store, gid)
+    }
+
+    fn ping(store: &mut Store, id: u64, mentions: u32) {
+        store.read_states.entry(Id(id)).or_default().mentions = mentions;
+    }
+
+    /// The server's red number, and the numbers on its list's rows: together
+    /// they always say the same, or you can't find what pinged you.
+    fn red_numbers(store: &Store, gid: Id) -> (u32, u32) {
+        let rows = store.channel_rows(gid);
+        let total = rows.iter().map(|r| if let ChannelRow::Channel { id, .. } | ChannelRow::Thread { id, .. } = r { store.mentions(*id) } else { 0 }).sum();
+        assert_eq!(store.mentions_by_guild().get(&gid).copied().unwrap_or(0), store.guild_mentions(gid));
+        assert_eq!(store.badge_mentions(), store.guild_mentions(gid));
+        (store.guild_mentions(gid), total)
+    }
+
+    /// A ping (an @everyone) in a thread you never joined, or one archived
+    /// since, has no row to show it: it doesn't count, as in Discord.
+    #[test]
+    fn pings_in_threads_that_are_not_listed_do_not_count() {
+        let (mut store, gid) = pinged_server();
+        ping(&mut store, 21, 3);
+        ping(&mut store, 22, 4);
+        assert_eq!(red_numbers(&store, gid), (0, 0));
+        assert!(!store.is_unread(Id(22)), "nor does an archived one light up the server");
+        store.joined_threads.insert(Id(21));
+        assert_eq!(red_numbers(&store, gid), (3, 3));
+        // Nor one whose channel isn't known, or a kind the list doesn't show.
+        store.upsert_channel(&json!({ "id": "23", "guild_id": "500", "type": 11, "name": "lost", "parent_id": "77", "member": {} }));
+        store.upsert_channel(&json!({ "id": "14", "guild_id": "500", "type": 99, "name": "new kind" }));
+        ping(&mut store, 23, 5);
+        ping(&mut store, 14, 6);
+        assert_eq!(red_numbers(&store, gid), (3, 3));
+    }
+
+    /// A channel in a category that is gone, or that Discord hides from you,
+    /// was listed nowhere.
+    #[test]
+    fn a_channel_whose_category_is_not_listed_shows_on_top() {
+        let (mut store, gid) = pinged_server();
+        store.joined_threads.clear();
+        ping(&mut store, 11, 1);
+        assert_eq!(rows(&store, gid), ["general", "[Topics]", "memes", "art"]);
+        store.channels.get_mut(&Id(30)).unwrap().flags = Channel::FLAG_OBFUSCATED;
+        assert_eq!(rows(&store, gid), ["general", "memes", "art"]);
+        assert_eq!(red_numbers(&store, gid), (1, 1));
+        store.remove_channel_by_id(Id(30));
+        assert_eq!(rows(&store, gid), ["general", "memes", "art"]);
+    }
+
+    /// You read a channel and leave it; Discord is told moments later, and
+    /// answers. A ping that came in between lost its red number to that answer.
+    #[test]
+    fn a_ping_after_reading_outlives_the_answer_to_the_ack() {
+        let (mut store, gid) = pinged_server();
+        let ch = Id(10);
+        let ack = |id: &str| json!({ "channel_id": "10", "message_id": id });
+        store.channels.get_mut(&ch).unwrap().last_message_id = Some(Id(100));
+        assert_eq!(store.mark_read(ch).map(|m| m.msg), Some(Id(100)));
+        store.channels.get_mut(&ch).unwrap().last_message_id = Some(Id(102));
+        store.pinged(ch, Id(101));
+        store.pinged(ch, Id(102));
+        store.message_ack(&ack("100"));
+        assert_eq!(red_numbers(&store, gid), (2, 2));
+        // Read as far as the first of them on another device, then to the end.
+        store.message_ack(&ack("101"));
+        assert_eq!(red_numbers(&store, gid), (1, 1));
+        store.message_ack(&ack("102"));
+        assert_eq!(red_numbers(&store, gid), (0, 0));
+        assert!(!store.is_unread(ch) && store.fresh_pings.is_empty());
+        // Read here: an ack from before doesn't bring any of them back.
+        store.pinged(ch, Id(103));
+        store.channels.get_mut(&ch).unwrap().last_message_id = Some(Id(103));
+        store.mark_read(ch);
+        store.message_ack(&ack("103"));
+        assert_eq!(store.mentions(ch), 0);
     }
 
     /// A muted category only dims its name: the channels in it keep their
