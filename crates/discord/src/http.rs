@@ -1051,7 +1051,7 @@ fn connection_died(e: &wreq::Error) -> bool {
             // (The library tells these two only in words.)
             || matches!(e.to_string().as_str(), "keep-alive timed out" | "connection closed before message completed")
     };
-    !e.is_connect() && std::iter::successors(e.source(), |e| e.source()).any(died)
+    !e.is_connect() && std::iter::successors(e.source(), |&e| e.source()).any(died)
 }
 
 /// The page of Discord you have open, as its address on discord.com ("" until
