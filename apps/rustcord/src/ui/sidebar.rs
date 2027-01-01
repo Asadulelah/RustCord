@@ -2204,6 +2204,7 @@ impl RustCord {
                 if let Some(y) = restore_y {
                     area = area.vertical_scroll_offset(y);
                 }
+                let mut pushed = 0.0;
                 let out = area.show_viewport(ui, |ui, viewport| {
                     match self.current_guild {
                         Some(crate::app::FAVORITES) => self.favorites_list(ui, &t),
@@ -2221,7 +2222,7 @@ impl RustCord {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             // Banner, Boost Goal, Events / Server Shop / Members / Server Boosts.
                             self.guild_list_header(ui, g, &t, banner.as_deref());
-                            self.guild_channels(ui, g, &t, viewport, restore_y.is_some())
+                            pushed = self.guild_channels(ui, g, &t, viewport, restore_y.is_some());
                         }
                         None if self.discover.is_some() => {
                             ui.add_space(8.0);
@@ -2234,7 +2235,7 @@ impl RustCord {
                     }
                     ui.add_space(16.0);
                 });
-                (out.state.offset.y, out.inner_rect)
+                (super::steady::hold(ui.ctx(), &out, pushed), out.inner_rect)
             })
             .inner;
         if let Some(y) = restore_y {
@@ -2517,7 +2518,9 @@ impl RustCord {
         self.nav_dirty.set(Some(std::time::Instant::now()));
     }
 
-    fn guild_channels(&mut self, ui: &mut Ui, gid: Id, t: &Theme, viewport: Rect, restoring: bool) {
+    /// A server's channels. Gives how far those in sight have been pushed by what came and went
+    /// further up, for [`super::steady::hold`].
+    fn guild_channels(&mut self, ui: &mut Ui, gid: Id, t: &Theme, viewport: Rect, restoring: bool) -> f32 {
         match self.api_take("chan-reorder") {
             Some(Err(e)) => {
                 for (id, pos, parent) in std::mem::take(&mut self.guild_pages.reorder_undo) {
@@ -2618,6 +2621,8 @@ impl RustCord {
         let folds = |store: &Store, thread: Id| selected != Some(thread) && store.mentions(thread) == 0;
         let (mut room, mut fold_threads) = (f32::INFINITY, None);
         let mut listed = before.iter().chain(extra.iter().map(|(_, row)| row)).chain(after).peekable();
+        let count = rows.len() + usize::from(extra.is_some());
+        let mut steady = super::steady::Steady::new(ui, egui::Id::new(("channel_list_steady", gid)), viewport, count, !restoring);
         while let Some(row) = listed.next() {
             let (id, parent) = match *row {
                 ChannelRow::Channel { id, parent, .. } => (id, parent),
@@ -2629,6 +2634,7 @@ impl RustCord {
                 ChannelRow::VoicePart { .. } => (Id(2), None),
                 ChannelRow::VoiceButton { .. } => (Id(3), None),
             };
+            steady.row(ui, (std::mem::discriminant(row), id));
             let folded = parent.is_some_and(|p| self.collapsed.contains(&p));
             let chosen = selected == Some(id);
             let voice = matches!(row, ChannelRow::Channel { kind, .. } if channel_kind::is_voice(*kind));
@@ -3114,6 +3120,7 @@ impl RustCord {
             }
             debug_assert!((ui.cursor().top() - top - layout.height).abs() < 0.1);
         }
+        let pushed = steady.end(ui);
         if place_given_up {
             self.channel_scroll_pending = None;
         }
@@ -3224,6 +3231,7 @@ impl RustCord {
         if let Some(cat) = create_in {
             self.server_dialog = Some(crate::features::ServerDialog::CreateChannel { guild: gid, parent: Some(cat), name: String::new(), kind: 0, private: false, category: false, clone: None });
         }
+        pushed
     }
 
     /// Home: Friends + the DM list. The "+" opens the New Message dialog;

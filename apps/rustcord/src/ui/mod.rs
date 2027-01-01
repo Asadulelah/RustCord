@@ -162,6 +162,7 @@ pub mod user_guild_settings;
 pub mod group_dm;
 pub mod autoscroll;
 pub mod scroll;
+pub mod steady;
 pub mod selection;
 mod slider_keys;
 pub mod add_server;
