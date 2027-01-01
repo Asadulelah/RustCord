@@ -14,7 +14,10 @@
 //! gateway, sharing the call's DAVE identity. Discord's stream signaling is unofficial.
 use crate::{
     PlaybackFrame,
-    crypto::{Dave, Encryption, H264_PAYLOAD_TYPE, Identity, MAX_PACKET, MODE, RTX_PAYLOAD_TYPE},
+    crypto::{
+        Dave, Encryption, H264_PAYLOAD_TYPE, Identity, MAX_PACKET, MODE, RTX_PAYLOAD_TYPE,
+        VP8_PAYLOAD_TYPE, VP8_RTX_PAYLOAD_TYPE,
+    },
     transport::{
         PEER_GRACE, UdpFailures, UdpPing, acknowledges, discovery, discovery_request, id, json_send,
         negotiation_timeout, number, open_socket, public_ip, send, tls_connector,
@@ -246,15 +249,19 @@ fn soundshare_announcement(audio: &mut Option<StreamAudio>, ssrc: u32) -> Option
 
 /// Unofficial Go Live codec signaling; payload assignments are chosen by this client.
 fn stream_codecs(sending: bool, receiving: bool) -> Vec<Value> {
-    vec![
+    let mut codecs = vec![
         json!({"name":"opus","type":"audio","priority":1000,"payload_type":120}),
         json!({"name":"H264","type":"video","priority":1000,"payload_type":101,"rtx_payload_type":102,"encode":sending,"decode":receiving}),
-    ]
+    ];
+    if receiving {
+        codecs.push(json!({"name":"VP8","type":"video","priority":2000,"payload_type":VP8_PAYLOAD_TYPE,"rtx_payload_type":VP8_RTX_PAYLOAD_TYPE,"encode":false,"decode":true}));
+    }
+    codecs
 }
 fn h264_selected(data: &Value) -> bool {
-    data["video_codec"]
-        .as_str()
-        .is_some_and(|codec| codec.eq_ignore_ascii_case("H264"))
+    data["video_codec"].as_str().is_some_and(|codec| {
+        codec.eq_ignore_ascii_case("H264") || codec.eq_ignore_ascii_case("VP8")
+    })
 }
 
 /// Route authenticated video by RustCord's advertised receive payload assignments; RTX restores
@@ -264,12 +271,19 @@ pub(crate) fn stream_video_packet(
     mut rtp: crate::crypto::Rtp,
 ) -> Option<crate::crypto::Rtp> {
     match rtp.payload_type {
-        H264_PAYLOAD_TYPE => {}
+        H264_PAYLOAD_TYPE | VP8_PAYLOAD_TYPE => {}
         RTX_PAYLOAD_TYPE => {
             let (media, sequence) = receivers.restore_rtx(rtp.ssrc, &mut rtp.payload)?;
             rtp.ssrc = media;
             rtp.sequence = sequence;
             rtp.payload_type = H264_PAYLOAD_TYPE;
+            rtp.recovered = true;
+        }
+        VP8_RTX_PAYLOAD_TYPE => {
+            let (media, sequence) = receivers.restore_rtx(rtp.ssrc, &mut rtp.payload)?;
+            rtp.ssrc = media;
+            rtp.sequence = sequence;
+            rtp.payload_type = VP8_PAYLOAD_TYPE;
             rtp.recovered = true;
         }
         _ => return None,
@@ -400,7 +414,10 @@ pub(crate) fn decrypt_video(
         receivers.require_keyframe(user);
         return None;
     };
-    let keyframe = crate::video_codec::is_keyframe(&data);
+    let keyframe = match received.codec {
+        crate::video_receive::VideoCodec::H264 => crate::video_codec::is_keyframe(&data),
+        crate::video_receive::VideoCodec::Vp8 => data.first().is_some_and(|b| b & 1 == 0),
+    };
     if !receivers.accept(user, keyframe) && !allow_prediction_during_recovery {
         return None;
     }
@@ -409,6 +426,7 @@ pub(crate) fn decrypt_video(
         data,
         keyframe,
         rotation: received.rotation,
+        codec: received.codec,
     })
 }
 
@@ -1113,7 +1131,16 @@ pub(crate) async fn run_stream(
                     continue;
                 }
                 let Some(rtp) = crypto.open(&packet[..length]) else {
-                    if decoder.is_some() && length >= 12 && matches!(packet[1] & 0x7f, H264_PAYLOAD_TYPE | RTX_PAYLOAD_TYPE) {
+                    if decoder.is_some()
+                        && length >= 12
+                        && matches!(
+                            packet[1] & 0x7f,
+                            H264_PAYLOAD_TYPE
+                                | RTX_PAYLOAD_TYPE
+                                | VP8_PAYLOAD_TYPE
+                                | VP8_RTX_PAYLOAD_TYPE
+                        )
+                    {
                         rejected_video += 1;
                     }
                     continue;

@@ -45,6 +45,8 @@ sonora = "=0.3.0"
 # the encoder fallback when Media Foundation has no hardware H.264 encoder. Built from the
 # bundled Cisco sources.
 openh264 = { version = "=0.9.8", default-features = false, features = ["source"] }
+# Go Live: pure-Rust VP8 decoder (RFC 6386) for streams sent as VP8 (e.g. Linux clients).
+vp8-decoder = "=0.1.3"
 # (Its own, for the option that changes a running encoder's bitrate.)
 openh264-sys2 = { version = "=0.9.8", default-features = false, features = ["source"] }
 # Go Live: decoded pictures are converted to RGBA in parallel row bands. Already in the

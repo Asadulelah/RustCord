@@ -24,6 +24,8 @@ pub(crate) enum Engine {
     VaApi = 5,
     /// A Mac's video hardware.
     VideoToolbox = 6,
+    /// Pure-Rust VP8 software decoder (RFC 6386).
+    Vp8 = 7,
 }
 impl Engine {
     pub fn name(self) -> &'static str {
@@ -35,6 +37,7 @@ impl Engine {
             Self::Nvenc => "NVENC (hardware)",
             Self::VaApi => "VA-API (hardware)",
             Self::VideoToolbox => "VideoToolbox (hardware)",
+            Self::Vp8 => "VP8 (software)",
         }
     }
     fn from_u8(value: u8) -> Self {
@@ -45,6 +48,7 @@ impl Engine {
             4 => Self::Nvenc,
             5 => Self::VaApi,
             6 => Self::VideoToolbox,
+            7 => Self::Vp8,
             _ => Self::Unknown,
         }
     }

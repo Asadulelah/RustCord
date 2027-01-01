@@ -33,6 +33,9 @@ pub(crate) const OPUS_PAYLOAD_TYPE: u8 = 120;
 /// Go Live H.264 and its RFC 4588 retransmissions, as this client advertises them.
 pub(crate) const H264_PAYLOAD_TYPE: u8 = 101;
 pub(crate) const RTX_PAYLOAD_TYPE: u8 = 102;
+/// Go Live VP8 (receive-only) and its RFC 4588 retransmissions.
+pub(crate) const VP8_PAYLOAD_TYPE: u8 = 107;
+pub(crate) const VP8_RTX_PAYLOAD_TYPE: u8 = 108;
 /// Authenticated media-server bandwidth probes; never decoded.
 pub(crate) const PROBE_PAYLOAD_TYPE: u8 = 96;
 
@@ -384,7 +387,12 @@ impl Encryption {
             || packet[0] >> 6 != 2
             || !matches!(
                 packet[1] & 0x7f,
-                PROBE_PAYLOAD_TYPE | OPUS_PAYLOAD_TYPE | H264_PAYLOAD_TYPE | RTX_PAYLOAD_TYPE
+                PROBE_PAYLOAD_TYPE
+                    | OPUS_PAYLOAD_TYPE
+                    | H264_PAYLOAD_TYPE
+                    | RTX_PAYLOAD_TYPE
+                    | VP8_PAYLOAD_TYPE
+                    | VP8_RTX_PAYLOAD_TYPE
             )
         {
             return None;
