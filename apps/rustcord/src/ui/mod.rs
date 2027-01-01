@@ -212,6 +212,13 @@ fn split_grip_id() -> egui::Id {
     egui::Id::new("thread_split_grip")
 }
 
+/// How wide a thread beside its channel is when `wanted` is asked for, in the
+/// `room` beside the channel list. As in Discord: 450 px at least, and the
+/// channel keeps 315.
+fn split_width(wanted: f32, room: f32) -> f32 {
+    wanted.min(room - 315.0).max(450.0).min(room)
+}
+
 /// The channel list's grip.
 fn sidebar_grip_id() -> egui::Id {
     egui::Id::new("channel_sidebar_grip")
@@ -647,18 +654,16 @@ impl RustCord {
                     self.new_thread_panel(ui)
                 });
         } else if let Some(th) = self.split_thread().filter(|_| !guild_page) {
-            // "Open threads in split view": the thread beside its channel, as
-            // in Discord: 450 px at least, leaving the channel 315.
-            let most = (ctx.screen_rect().width() - 315.0).max(450.0);
+            // "Open threads in split view": the thread beside its channel.
             // Its edge is dragged with a grip of RustCord's own, placed over
             // the channel (see `edge_grip`); its last drag is read here so
             // that the panel follows the pointer in the same frame.
-            let right = ctx.available_rect().right();
+            let room = ctx.available_rect();
             let mut width = ctx.data(|d| d.get_temp::<f32>(split_grip_id())).unwrap_or(450.0);
             if let Some(p) = ctx.read_response(split_grip_id()).filter(|r| r.dragged()).and_then(|r| r.interact_pointer_pos()) {
-                width = right - p.x;
+                width = room.right() - p.x;
             }
-            let width = width.clamp(450.0, most);
+            let width = split_width(width, room.width());
             ctx.data_mut(|d| d.insert_temp(split_grip_id(), width));
             let panel = SidePanel::right("thread_split")
                 .exact_width(width)
@@ -3538,6 +3543,21 @@ mod animation_url_tests {
             anim_if("https://example.com/a.gif", false),
             "https://example.com/a.gif?#still"
         );
+    }
+}
+
+#[cfg(test)]
+mod split_width_tests {
+    #[test]
+    fn a_thread_beside_its_channel_stays_in_the_window() {
+        use super::split_width;
+        assert_eq!(split_width(700.0, 1400.0), 700.0);
+        // Dragged over the channel list, or nearly shut.
+        assert_eq!(split_width(1600.0, 1400.0), 1085.0);
+        assert_eq!(split_width(0.0, 1400.0), 450.0);
+        // (Small windows.)
+        assert_eq!(split_width(600.0, 630.0), 450.0);
+        assert_eq!(split_width(600.0, 400.0), 400.0);
     }
 }
 
