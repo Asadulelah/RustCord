@@ -610,9 +610,9 @@ pub struct Store {
     notes: HashMap<Id, Vec<Message>>,
     /// Your own role ids per guild, for permission checks.
     pub my_roles: HashMap<Id, Vec<Id>>,
-    /// "View Server As Role": (server, role) while previewing. Permissions
-    /// there are worked out as for someone holding only that role.
-    pub view_as: Option<(Id, Id)>,
+    /// "View Server As Role": the servers you look at as someone who has only
+    /// these roles (and @everyone). Permissions there are worked out for them.
+    view_as: HashMap<Id, Vec<Id>>,
     /// Servers you're in only as a lurker (Discover's preview mode). As in
     /// Discord's client, there you may only see channels and read history.
     pub lurking: HashSet<Id>,
@@ -1182,7 +1182,6 @@ impl Store {
         self.events.clear();
         self.event_counts.clear();
         self.events_version += 1;
-        self.view_as = None;
         self.lurking.clear();
         // Before the servers: their threads carry your membership (`member`).
         self.joined_threads.clear();
@@ -1514,6 +1513,7 @@ impl Store {
         }
         self.guild_order.retain(|g| *g != id);
         self.my_roles.remove(&id);
+        self.view_as.remove(&id);
         self.my_member.remove(&id);
         self.join_requests.remove(&id);
         self.voice_status.remove(&id);
@@ -1882,18 +1882,32 @@ impl Store {
 
     // ---- permissions ----------------------------------------------------
 
-    /// The role being previewed in this server, if any.
-    fn viewed_role(&self, gid: Id) -> Option<&Id> {
-        self.view_as.as_ref().filter(|(g, _)| *g == gid).map(|(_, r)| r)
+    /// The roles you view this server as (besides @everyone), while you do.
+    pub fn viewed_roles(&self, gid: Id) -> Option<&[Id]> {
+        self.view_as.get(&gid).map(Vec::as_slice)
     }
 
-    /// The roles permissions are worked out from: yours, or the previewed one.
-    fn perm_roles(&self, gid: Id) -> Option<&[Id]> {
-        match self.viewed_role(gid) {
-            Some(r) => Some(std::slice::from_ref(r)),
-            // (A lurker has no member, so no roles: @everyone's alone.)
-            None => self.my_roles.get(&gid).map(Vec::as_slice).or_else(|| self.lurking.contains(&gid).then_some(&[][..])),
+    /// View a server as someone with only these roles, or as yourself again.
+    pub fn set_view_as(&mut self, gid: Id, roles: Option<Vec<Id>>) {
+        match roles {
+            Some(roles) => drop(self.view_as.insert(gid, roles)),
+            None => drop(self.view_as.remove(&gid)),
         }
+        // (The channels to choose from change at once, not next frame.)
+        self.version += u64::from(self.version != 0);
+    }
+
+    /// Someone you view a server as loses a role that is gone.
+    pub(crate) fn drop_viewed_role(&mut self, gid: Id, role: Id) {
+        if let Some(roles) = self.view_as.get_mut(&gid) {
+            roles.retain(|r| *r != role);
+        }
+    }
+
+    /// The roles permissions are worked out from: yours, or the viewed ones.
+    fn perm_roles(&self, gid: Id) -> Option<&[Id]> {
+        // (A lurker has no member, so no roles: @everyone's alone.)
+        self.viewed_roles(gid).or_else(|| self.my_roles.get(&gid).map(Vec::as_slice)).or_else(|| self.lurking.contains(&gid).then_some(&[][..]))
     }
 
     /// Whether `channel` (or thread) is in a server you only preview. Discord's
@@ -1910,7 +1924,7 @@ impl Store {
         const READ_MESSAGE_HISTORY: u64 = 1 << 16;
         if self.lurking.contains(&gid) {
             perms & (permissions::VIEW_CHANNEL | READ_MESSAGE_HISTORY)
-        } else if perms & permissions::ADMINISTRATOR == 0 && self.viewed_role(gid).is_none() && self.my_timeout(gid).is_some() {
+        } else if perms & permissions::ADMINISTRATOR == 0 && self.viewed_roles(gid).is_none() && self.my_timeout(gid).is_some() {
             // Timed out: nothing but looking (and your nickname), as in
             // Discord's client.
             perms & (permissions::VIEW_CHANNEL | READ_MESSAGE_HISTORY | permissions::CHANGE_NICKNAME)
@@ -1963,7 +1977,7 @@ impl Store {
     /// Your server-wide permissions (all of them for the owner / admins).
     pub fn guild_perms(&self, gid: Id) -> u64 {
         let (Some(g), Some(me)) = (self.guilds.get(&gid), self.me_id()) else { return 0 };
-        if g.guild.owner_id == Some(me) && self.viewed_role(gid).is_none() {
+        if g.guild.owner_id == Some(me) && self.viewed_roles(gid).is_none() {
             return u64::MAX;
         }
         let mine = self.perm_roles(gid);
@@ -1990,8 +2004,17 @@ impl Store {
         g.guild.owner_id.filter(|_| !hoisted_admin)
     }
 
-    /// Where your highest role stands (roles below it are ones you can manage).
+    /// Where your highest role stands (roles below it are ones you can
+    /// manage), or that of whom you view the server as.
     pub fn my_top_role(&self, gid: Id) -> RoleRank {
+        match (self.viewed_roles(gid), self.guilds.get(&gid)) {
+            (Some(viewed), Some(g)) => RoleRank::highest(&g.guild.roles, viewed),
+            _ => self.own_top_role(gid),
+        }
+    }
+
+    /// Where your own highest role stands, whoever you view the server as.
+    pub fn own_top_role(&self, gid: Id) -> RoleRank {
         let Some(g) = self.guilds.get(&gid) else { return RoleRank::NONE };
         if g.guild.owner_id.is_some() && g.guild.owner_id == self.me_id() {
             return RoleRank::OWNER;
@@ -2077,7 +2100,7 @@ impl Store {
     /// server, so callers scanning many channels compute it once.
     pub fn base_perms(&self, gid: Id) -> Option<u64> {
         let (g, me) = (self.guilds.get(&gid)?, self.me_id()?);
-        if g.guild.owner_id == Some(me) && self.viewed_role(gid).is_none() {
+        if g.guild.owner_id == Some(me) && self.viewed_roles(gid).is_none() {
             return Some(u64::MAX);
         }
         let my_roles = self.perm_roles(gid)?;
@@ -2123,8 +2146,8 @@ impl Store {
         }
         perms &= !deny;
         perms |= allow;
-        // (A previewed role isn't you: your own overwrite doesn't count.)
-        let own = self.viewed_role(gid).is_none();
+        // (Whom you view it as isn't you: your own overwrite doesn't count.)
+        let own = self.viewed_roles(gid).is_none();
         if let Some(o) = ows.iter().find(|o| own && o.is_member() && o.id == me) {
             perms &= !o.deny_bits();
             perms |= o.allow_bits();
@@ -5013,16 +5036,46 @@ mod tests {
         ] }))
         .unwrap();
 
-        store.view_as = Some((gid, Id(500)));
+        store.set_view_as(gid, Some(vec![]));
         assert_eq!(store.base_perms(gid), Some(0));
         assert_eq!(store.guild_perms(gid), 0);
         assert!(!store.can_view(&ch));
+        assert_eq!(store.my_top_role(gid), RoleRank::NONE, "an owner's rights stay out of it too");
 
-        store.view_as = Some((gid, Id(600)));
+        store.set_view_as(gid, Some(vec![Id(600)]));
         assert!(store.can_view(&ch));
+        assert_eq!(store.my_top_role(gid), RoleRank::new(1, Id(600)));
+        assert_eq!(store.own_top_role(gid), RoleRank::OWNER);
 
-        store.view_as = None;
+        // A role that is gone only leaves the ones you view the server as.
+        store.remove_role(&json!({ "guild_id": "500", "role_id": "600" }));
+        assert_eq!(store.viewed_roles(gid), Some(&[][..]));
+        assert!(!store.can_view(&ch));
+
+        store.set_view_as(gid, None);
         assert_eq!(store.guild_perms(gid), u64::MAX);
+        assert_eq!(store.my_top_role(gid), RoleRank::OWNER);
+    }
+
+    #[test]
+    fn several_roles_viewed_at_once_add_up() {
+        let (gid, other) = (Id(500), Id(501));
+        let (view, send) = (permissions::VIEW_CHANNEL, permissions::SEND_MESSAGES);
+        let mut store = Store { me: Some(serde_json::from_value(json!({ "id": "7", "username": "me" })).unwrap()), ..Store::default() };
+        for g in [gid, other] {
+            let guild = json!({ "id": g.to_string(), "name": "g", "owner_id": "7", "roles": [
+                { "id": g.to_string(), "name": "@everyone", "permissions": "0", "position": 0 },
+                { "id": "600", "name": "readers", "permissions": view.to_string(), "position": 1 },
+                { "id": "601", "name": "writers", "permissions": send.to_string(), "position": 2 },
+            ] });
+            store.guilds.insert(g, GuildState { guild: serde_json::from_value(guild).unwrap(), channels: vec![] });
+        }
+        store.set_view_as(gid, Some(vec![Id(600)]));
+        assert_eq!(store.guild_perms(gid), view);
+        store.set_view_as(gid, Some(vec![Id(600), Id(601)]));
+        assert_eq!(store.guild_perms(gid), view | send);
+        assert_eq!(store.my_top_role(gid), RoleRank::new(2, Id(601)));
+        assert_eq!(store.guild_perms(other), u64::MAX, "another server stays as it is for you");
     }
 
     #[test]

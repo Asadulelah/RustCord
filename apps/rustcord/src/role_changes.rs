@@ -202,6 +202,7 @@ impl Store {
 
     /// A role of a server is gone, and nobody has it any more.
     pub(crate) fn drop_role(&mut self, guild: Id, role: Id) {
+        self.drop_viewed_role(guild, role);
         for m in self.members.iter_mut().filter(|((g, _), m)| *g == guild && m.roles.contains(&role)).map(|(_, m)| m) {
             m.roles.retain(|r| *r != role);
             m.changed = Some(Instant::now());

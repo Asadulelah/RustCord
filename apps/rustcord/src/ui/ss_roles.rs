@@ -1,5 +1,5 @@
-//! Server Settings → Roles: moving roles, a role's menu, its "Manage
-//! Members" tab and "View Server As Role".
+//! Server Settings → Roles: moving roles, a role's menu and its "Manage
+//! Members" tab.
 
 use super::{bold_font, btn, input, Act, Btn, Modal, RoleRow, Ss, Theme, ROLE_ROW, TAB_DISPLAY, TAB_MEMBERS};
 use crate::app::RustCord;
@@ -8,7 +8,7 @@ use crate::i18n::{tr, trf};
 use crate::style::{icon, icon_font, overlay};
 use crate::ui::guild_menu::{draw_menu, item, sub_path_id, Row};
 use discord::model::{permissions::MANAGE_ROLES, Id};
-use eframe::egui::{self, pos2, vec2, Align2, CursorIcon, FontId, Frame, Pos2, Rect, Response, Sense, Stroke, TopBottomPanel, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, CursorIcon, FontId, Pos2, Rect, Response, Sense, Stroke, Ui};
 use serde_json::Value;
 
 /// Discord adds at most this many members to a role at once.
@@ -421,36 +421,6 @@ impl RustCord {
                 }
             }
         });
-    }
-
-    /// "View Server As Role": show the server as someone with only that role.
-    pub(super) fn view_server_as(&mut self, g: Id, role: Id) {
-        self.store.view_as = Some((g, role));
-        let here = self.current_guild == Some(g) && self.current_channel.is_some_and(|c| self.store.can_open_unasked(c) && self.store.channels.get(&c).is_some_and(|ch| ch.guild_id == Some(g)));
-        if !here {
-            self.select_guild(Some(g));
-        }
-    }
-
-    /// The bar over the previewed server, with the way back.
-    pub fn view_as_notice_ui(&mut self, ctx: &egui::Context) {
-        let Some((g, role)) = self.store.view_as.filter(|(g, _)| self.current_guild == Some(*g)) else { return };
-        let name = self.store.role_name(Some(g), role).unwrap_or_else(|| "@everyone".into());
-        let (bg, fg) = self.theme.notice_positive;
-        let hover = self.theme.bg_hover;
-        let mut leave = false;
-        TopBottomPanel::top("view_as_notice").exact_height(36.0).show_separator_line(false).frame(Frame::none().fill(bg)).show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.add_space(12.0);
-                ui.label(egui::RichText::new(trf("You are currently viewing the server as the role {name}", &[("name", &name)])).color(fg));
-                ui.add_space(10.0);
-                leave = crate::ui::button::notice_button(ui, "Stop Viewing", fg, hover).clicked();
-            });
-        });
-        if leave {
-            self.store.view_as = None;
-            self.open_server_roles(g);
-        }
     }
 }
 

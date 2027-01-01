@@ -63,6 +63,7 @@ mod popups;
 mod user_history;
 mod verify;
 mod new_guild_settings;
+mod view_as;
 mod message_log;
 pub(crate) mod own_look;
 mod rpc_profiles;
@@ -563,14 +564,12 @@ impl RustCord {
         let notice = (!notice && self.mic_notice_ui(ctx)) || notice;
         let notice = (!notice && self.safe_mode_notice_ui(ctx)) || notice;
         let notice = self.preview_bar(ctx) || notice;
-        self.view_as_notice_ui(ctx);
-        let viewing_as = self.store.view_as.is_some_and(|(g, _)| self.current_guild == Some(g));
-        let notice = self.streamer_notice_ui(ctx, notice || viewing_as) || notice;
-        let free = !notice && self.store.view_as.is_none();
-        let notice = self.team_message_ui(ctx, free) || notice;
-        let notice = (!notice && self.store.view_as.is_none() && self.update_notice_ui(ctx)) || notice;
+        let notice = self.view_as_bar(ctx) || notice;
+        let notice = self.streamer_notice_ui(ctx, notice) || notice;
+        let notice = self.team_message_ui(ctx, !notice) || notice;
+        let notice = (!notice && self.update_notice_ui(ctx)) || notice;
         // One notice at a time: the badge's waits for the others.
-        let notice = if !notice && self.store.view_as.is_none() && self.badge_notice_shown() {
+        let notice = if !notice && self.badge_notice_shown() {
             self.badge_notice_ui(ctx);
             true
         } else {

@@ -4,14 +4,14 @@
 //! Channel). State lives in egui's temp memory; Discord calls go through
 //! `RustCord::api` (tags "ss:*").
 
-use super::button::Look as Btn;
+use super::button::{Alert, Button, Look as Btn};
 use super::toggle_switch;
 use crate::i18n::{tr, trf};
 use crate::app::RustCord;
 use crate::store::Store;
 use crate::style::{bold, bold_font, icon, icon_font, medium, overlay, rgb, POPOUT_SHADOW, Theme};
 use discord::model::permissions::{MANAGE_CHANNELS, MANAGE_GUILD, MANAGE_ROLES, VIEW_CHANNEL};
-use discord::model::{channel_kind, GuildEmoji, Id, PermissionOverwrite, User};
+use discord::model::{channel_kind, Channel, GuildEmoji, Id, PermissionOverwrite, User};
 use eframe::egui::{
     self, epaint::Shadow, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon,
     FontId, Frame, Key, Label, Layout, Margin, Order, Rect, Response, RichText, Rounding, Sense, Stroke,
@@ -47,6 +47,7 @@ mod profile_page;
 // Mod View (beside the chat; it shares the permission list and the audit log's sentences).
 #[path = "mod_view.rs"]
 mod mod_view_page;
+pub(super) use mod_view_page::shield_user;
 pub(super) use mod_view_page::WIDTH as MOD_VIEW_WIDTH;
 pub(super) use forum_settings::{choice, ARCHIVE_CHOICES};
 pub(super) use community_pages::{nag_save_bar, save_bar as page_save_bar};
@@ -609,6 +610,23 @@ struct OwDraft {
     deny: u64,
 }
 
+fn put_overwrite(ch: &mut Channel, d: &OwDraft) {
+    let ow = PermissionOverwrite { id: d.id, kind: json!(d.kind), allow: d.allow.to_string(), deny: d.deny.to_string() };
+    match ch.permission_overwrites.iter_mut().find(|o| o.id == d.id) {
+        Some(slot) => *slot = ow,
+        None => ch.permission_overwrites.push(ow),
+    }
+}
+
+/// Whether this change would take `bit` away from yourself in the channel.
+/// Discord's client doesn't let you: you couldn't give it back.
+fn denies_yourself(store: &Store, ch: &Channel, d: &OwDraft, bit: u64) -> bool {
+    let have = |ch: &Channel| store.channel_perms(ch).is_none_or(|p| p & bit != 0);
+    let mut after = ch.clone();
+    put_overwrite(&mut after, d);
+    have(ch) && !have(&after)
+}
+
 #[derive(Clone)]
 enum Modal {
     DeleteRole { id: Id, name: String },
@@ -621,6 +639,8 @@ enum Modal {
     ForumTag(TagForm),
     /// The role editor's icon dialog: an image or an emoji.
     RoleIcon(role_display::IconForm),
+    /// A permission of this role or member that you would lose with it.
+    OwnPermission { name: String },
 }
 
 /// A Discord call in flight and what to do with its answer.
@@ -642,7 +662,8 @@ enum Pending {
     Unban(Id),
     DeleteGuild,
     SaveChannel,
-    SaveOverwrite(OwDraft),
+    /// With the changes to send after it.
+    SaveOverwrite(OwDraft, Vec<OwDraft>),
     /// (role or member, 0 role / 1 member)
     AddOverwrite(Id, u8),
     RemoveOverwrite(Id),
@@ -670,7 +691,7 @@ impl Pending {
             Pending::Unban(_) => "Couldn't revoke the ban",
             Pending::DeleteGuild => "Couldn't delete the server",
             Pending::SaveChannel => "Couldn't save the channel",
-            Pending::SaveOverwrite(_) => "Couldn't save the permissions",
+            Pending::SaveOverwrite(..) => "Couldn't save the permissions",
             Pending::AddOverwrite(..) => "Couldn't add the role or member",
             Pending::RemoveOverwrite(_) => "Couldn't remove the permission overwrite",
             Pending::SyncPerms => "Couldn't sync the permissions",
@@ -682,7 +703,7 @@ impl Pending {
     }
 
     fn is_save(&self) -> bool {
-        matches!(self, Pending::SaveGuild(_) | Pending::SaveProfile | Pending::SaveTag | Pending::SaveRole | Pending::SaveChannel | Pending::SaveOverwrite(_))
+        matches!(self, Pending::SaveGuild(_) | Pending::SaveProfile | Pending::SaveTag | Pending::SaveRole | Pending::SaveChannel | Pending::SaveOverwrite(..))
     }
 }
 
@@ -731,7 +752,8 @@ struct Ss {
     chan: Option<Edit<ChanDraft>>,
     // Channel → Permissions
     ow_sel: Option<Id>,
-    ow: Option<Edit<OwDraft>>,
+    /// The unsaved changes, one for each role or member they are for.
+    ow_edits: Vec<OwDraft>,
 }
 
 impl Ss {
@@ -765,7 +787,7 @@ impl Ss {
             ban_search: String::new(),
             chan: None,
             ow_sel: None,
-            ow: None,
+            ow_edits: Vec::new(),
         }
     }
 
@@ -779,7 +801,7 @@ impl Ss {
             Page::Tag => self.tag.as_ref().is_some_and(Edit::dirty),
             Page::Roles => self.role_sel.is_some() && self.role.as_ref().is_some_and(Edit::dirty),
             Page::ChOverview => self.chan.as_ref().is_some_and(Edit::dirty),
-            Page::ChPerms => self.ow.as_ref().is_some_and(Edit::dirty),
+            Page::ChPerms => !self.ow_edits.is_empty(),
             _ => false,
         }
     }
@@ -813,12 +835,20 @@ impl Ss {
                     e.reset();
                 }
             }
-            Page::ChPerms => {
-                if let Some(e) = self.ow.as_mut() {
-                    e.reset();
-                }
-            }
+            Page::ChPerms => self.ow_edits.clear(),
             _ => {}
+        }
+    }
+
+    /// Keep what the open role or member has now as an unsaved change, or
+    /// none when it's what the channel has anyway (`saved`).
+    fn keep_overwrite(&mut self, d: OwDraft, saved: (u64, u64)) {
+        let changed = (d.allow, d.deny) != saved;
+        match self.ow_edits.iter().position(|e| e.id == d.id) {
+            Some(i) if changed => self.ow_edits[i] = d,
+            Some(i) => drop(self.ow_edits.remove(i)),
+            None if changed => self.ow_edits.push(d),
+            None => {}
         }
     }
 
@@ -1351,12 +1381,21 @@ impl RustCord {
 
     fn ss_set_overwrite(&mut self, channel: Id, d: &OwDraft) {
         if let Some(c) = self.store.channels.get_mut(&channel) {
-            let ow = PermissionOverwrite { id: d.id, kind: json!(d.kind), allow: d.allow.to_string(), deny: d.deny.to_string() };
-            match c.permission_overwrites.iter_mut().find(|o| o.id == d.id) {
-                Some(slot) => *slot = ow,
-                None => c.permission_overwrites.push(ow),
-            }
+            put_overwrite(c, d);
         }
+    }
+
+    /// Save these permission changes one after the other, as Discord does:
+    /// the next goes out once the one before is answered, refused or not.
+    fn ss_save_overwrites(&mut self, st: &mut Ss, mut changes: Vec<OwDraft>) {
+        let Target::Channel(c) = st.target else { return };
+        if changes.is_empty() {
+            return;
+        }
+        let d = changes.remove(0);
+        let body = json!({ "type": d.kind, "allow": d.allow.to_string(), "deny": d.deny.to_string() });
+        let path = format!("/channels/{c}/permissions/{}", d.id);
+        self.ss_send(st, Pending::SaveOverwrite(d, changes), Method::PUT, path, Some(body));
     }
 
     /// Handle the answers to RustCord's calls that came in.
@@ -1371,10 +1410,14 @@ impl RustCord {
                         text = tr("Too many server tag updates. Please try again later.").into();
                     }
                     self.toast(text, true);
-                    if let (Pending::MoveRoles(before), Some(g)) = (p, self.ss_guild(st.target)) {
-                        if let Some(list) = self.ss_list_mut(&tag_roles(g)) {
-                            set_positions(list, &before);
+                    match (p, self.ss_guild(st.target)) {
+                        (Pending::MoveRoles(before), Some(g)) => {
+                            if let Some(list) = self.ss_list_mut(&tag_roles(g)) {
+                                set_positions(list, &before);
+                            }
                         }
+                        (Pending::SaveOverwrite(_, next), _) => self.ss_save_overwrites(st, next),
+                        _ => {}
                     }
                 }
                 Some(Ok(v)) => self.ss_done(st, p, v),
@@ -1461,9 +1504,6 @@ impl RustCord {
                 let Some(g) = guild else { return };
                 self.ss_list_remove(&tag_roles(g), |r| vid(r, "id") == Some(id));
                 self.store.remove_role(&json!({ "guild_id": g.to_string(), "role_id": id.to_string() }));
-                if self.store.view_as == Some((g, id)) {
-                    self.store.view_as = None;
-                }
                 if st.role_sel == Some(id) {
                     st.role_sel = None;
                     st.role = None;
@@ -1501,46 +1541,41 @@ impl RustCord {
                 st.chan = Some(Edit::new(ChanDraft::from_value(&v)));
                 self.api_results.insert(tag_channel(c), Ok(v));
             }
-            Pending::SaveOverwrite(d) => {
+            Pending::SaveOverwrite(d, next) => {
                 let Some(c) = channel else { return };
                 self.ss_set_overwrite(c, &d);
-                if let Some(e) = st.ow.as_mut().filter(|e| e.orig.id == d.id) {
-                    e.orig = d;
-                }
+                // (What was changed again in the meantime stays a change.)
+                st.ow_edits.retain(|e| *e != d);
+                self.ss_save_overwrites(st, next);
             }
             Pending::AddOverwrite(id, kind) => {
                 let Some(c) = channel else { return };
                 self.ss_set_overwrite(c, &OwDraft { id, kind, allow: 0, deny: 0 });
                 st.ow_sel = Some(id);
-                st.ow = None;
             }
             Pending::RemoveOverwrite(id) => {
                 let Some(c) = channel else { return };
                 if let Some(ch) = self.store.channels.get_mut(&c) {
                     ch.permission_overwrites.retain(|o| o.id != id);
                 }
+                st.ow_edits.retain(|e| e.id != id);
                 if st.ow_sel == Some(id) {
                     st.ow_sel = None;
-                    st.ow = None;
                 }
             }
             Pending::SyncPerms => {
                 if v.is_object() {
                     self.store.upsert_channel(&v);
                 }
-                if !st.ow.as_ref().is_some_and(Edit::dirty) {
-                    st.ow = None;
-                }
             }
             Pending::SetPrivate(d) => {
                 let Some(c) = channel else { return };
                 self.ss_set_overwrite(c, &d);
-                // An open @everyone form takes the new View Channel state and
-                // keeps its other edits.
-                if let Some(e) = st.ow.as_mut().filter(|e| e.orig.id == d.id) {
+                // Unsaved changes to @everyone take the new View Channel
+                // state and are kept otherwise.
+                if let Some(e) = st.ow_edits.iter_mut().find(|e| e.id == d.id) {
                     let s = tri_get(d.allow, d.deny, VIEW_CHANNEL);
-                    (e.orig.allow, e.orig.deny) = tri_set(e.orig.allow, e.orig.deny, VIEW_CHANNEL, s);
-                    (e.cur.allow, e.cur.deny) = tri_set(e.cur.allow, e.cur.deny, VIEW_CHANNEL, s);
+                    (e.allow, e.deny) = tri_set(e.allow, e.deny, VIEW_CHANNEL, s);
                 }
             }
             Pending::DeleteChannel => st.close = true,
@@ -1954,12 +1989,9 @@ impl RustCord {
                 }
                 self.ss_send(st, Pending::SaveChannel, Method::PATCH, format!("/channels/{ch}"), Some(Value::Object(b)));
             }
-            (Target::Channel(ch), Page::ChPerms) => {
-                let Some(e) = &st.ow else { return };
-                let d = e.cur.clone();
-                let body = json!({ "type": d.kind, "allow": d.allow.to_string(), "deny": d.deny.to_string() });
-                let path = format!("/channels/{ch}/permissions/{}", d.id);
-                self.ss_send(st, Pending::SaveOverwrite(d), Method::PUT, path, Some(body));
+            (Target::Channel(_), Page::ChPerms) => {
+                let changes = st.ow_edits.clone();
+                self.ss_save_overwrites(st, changes);
             }
             _ => {}
         }
@@ -2162,7 +2194,7 @@ impl RustCord {
                 self.ss_invites(ui, t, st, acts, &tag_invites(g), &format!("/guilds/{g}/invites"), true)
             }
             (Target::Channel(c), Page::ChOverview) => self.ss_channel_overview(ui, t, st, acts, c),
-            (Target::Channel(c), Page::ChPerms) => self.ss_channel_perms(ui, t, st, acts, c, now),
+            (Target::Channel(c), Page::ChPerms) => self.ss_channel_perms(ui, t, st, acts, c),
             (Target::Channel(c), Page::ChInvites) => {
                 self.ss_invites(ui, t, st, acts, &tag_ch_invites(c), &format!("/channels/{c}/invites"), false)
             }
@@ -3144,7 +3176,7 @@ impl RustCord {
 
     // ---- Channel → Permissions ---------------------------------------------------------------------
 
-    fn ss_channel_perms(&self, ui: &mut Ui, t: &Theme, st: &mut Ss, acts: &mut Vec<Act>, c: Id, now: f64) {
+    fn ss_channel_perms(&self, ui: &mut Ui, t: &Theme, st: &mut Ss, acts: &mut Vec<Act>, c: Id) {
         let Some(ch) = self.store.channels.get(&c) else { return };
         let Some(g) = ch.guild_id else { return };
         let Some(gs) = self.store.guilds.get(&g) else { return };
@@ -3237,13 +3269,15 @@ impl RustCord {
         rows.push(OwRow { id: g, kind: 0, label: "@everyone".into(), color: Some(0), pos: -1 });
         rows.sort_by_key(|r| (std::cmp::Reverse(r.pos), r.kind, r.id));
 
+        // What the channel has now. A change that is saved by now, or whose
+        // role or member is gone from the list, isn't one any more.
+        let saved = |id: Id| ch.permission_overwrites.iter().find(|o| o.id == id).map_or((0, 0), |o| (o.allow_bits(), o.deny_bits()));
+        st.ow_edits.retain(|d| rows.iter().any(|r| r.id == d.id) && (d.allow, d.deny) != saved(d.id));
         let sel = st.ow_sel.filter(|s| rows.iter().any(|r| r.id == *s)).unwrap_or(g);
-        if st.ow.as_ref().map(|e| e.orig.id) != Some(sel) {
-            let kind = rows.iter().find(|r| r.id == sel).map(|r| r.kind).unwrap_or(0);
-            let (allow, deny) =
-                ch.permission_overwrites.iter().find(|o| o.id == sel).map(|o| (o.allow_bits(), o.deny_bits())).unwrap_or((0, 0));
-            st.ow = Some(Edit::new(OwDraft { id: sel, kind, allow, deny }));
-        }
+        let mut draft = st.ow_edits.iter().find(|d| d.id == sel).cloned().unwrap_or_else(|| {
+            let (allow, deny) = saved(sel);
+            OwDraft { id: sel, kind: rows.iter().find(|r| r.id == sel).map_or(0, |r| r.kind), allow, deny }
+        });
         let scope = if category {
             BOTH
         } else if channel_kind::is_voice(ch.kind) {
@@ -3306,8 +3340,9 @@ impl RustCord {
                     });
                 });
                 ui.add_space(8.0);
+                // (Changes stay while you look at another role or member.)
                 for r in &rows {
-                    if role_list_row(ui, t, &r.label, r.color.unwrap_or(0), r.id == sel, false).clicked() && r.id != sel && st.can_leave(now) {
+                    if role_list_row(ui, t, &r.label, r.color.unwrap_or(0), r.id == sel, false).clicked() {
                         st.ow_sel = Some(r.id);
                     }
                 }
@@ -3315,16 +3350,16 @@ impl RustCord {
             ui.add_space(20.0);
             ui.vertical(|ui| {
                 ui.set_width((full - left_w - 20.0 - ui.spacing().item_spacing.x * 2.0).max(240.0));
-                let Ss { ow, perm_search, .. } = &mut *st;
-                let Some(edit) = ow.as_mut() else { return };
-                let label = rows.iter().find(|r| r.id == edit.cur.id).map(|r| r.label.clone()).unwrap_or_default();
-                let removable = edit.cur.id != g;
+                let perm_search = &mut st.perm_search;
+                let d = &mut draft;
+                let label = rows.iter().find(|r| r.id == d.id).map(|r| r.label.clone()).unwrap_or_default();
+                let removable = d.id != g;
                 ui.horizontal(|ui| {
-                    ui.add(Label::new(bold(label).size(16.0).color(t.header_primary)).truncate());
+                    ui.add(Label::new(bold(label.as_str()).size(16.0).color(t.header_primary)).truncate());
                     if removable {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if link(ui, "Remove", t.danger).clicked() {
-                                acts.push(Act::RemoveOverwrite(edit.cur.id));
+                                acts.push(Act::RemoveOverwrite(d.id));
                             }
                         });
                     }
@@ -3334,7 +3369,6 @@ impl RustCord {
                 ui.add_space(12.0);
                 let w = ui.available_width();
                 input(ui, t, egui::Id::new("ss_perm_search"), perm_search, "Search permissions", 1, 64, w);
-                let d = &mut edit.cur;
                 let mut any = false;
                 for (group, defs) in PERM_GROUPS {
                     let shown: Vec<&PermDef> = defs.iter().filter(|p| p.scope & scope != 0 && named_like(p.name_in(category), perm_search)).collect();
@@ -3365,7 +3399,13 @@ impl RustCord {
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                 ui.add_enabled_ui(enabled, |ui| {
                                     if let Some(s) = tri(ui, t, egui::Id::new(("ss_tri", p.bit)), state) {
-                                        (d.allow, d.deny) = tri_set(d.allow, d.deny, p.bit, s);
+                                        let (allow, deny) = tri_set(d.allow, d.deny, p.bit, s);
+                                        let changed = OwDraft { allow, deny, ..d.clone() };
+                                        if denies_yourself(&self.store, ch, &changed, p.bit) {
+                                            st.modal = Some(Modal::OwnPermission { name: label.clone() });
+                                        } else {
+                                            *d = changed;
+                                        }
                                     }
                                 });
                             });
@@ -3379,6 +3419,8 @@ impl RustCord {
                 }
             });
         });
+        let was = saved(draft.id);
+        st.keep_overwrite(draft, was);
     }
 
     // ---- confirmations ---------------------------------------------------------------------------------
@@ -3388,6 +3430,22 @@ impl RustCord {
             None => return,
             Some(Modal::ForumTag(_)) => return self.ss_tag_modal(ctx, t, st, acts),
             Some(Modal::RoleIcon(_)) => return self.ss_role_icon_modal(ctx, t, st, acts),
+            Some(Modal::OwnPermission { ref name }) => {
+                let text = trf(
+                    "You cannot deny this permission to {name} because it will deny it to you as well. Allow another role or yourself before trying again.",
+                    &[("name", name)],
+                );
+                let alert = Alert::new("ss_own_permission", tr("Pretty sure you don't want to do this"), Button::primary("Okay")).subtitle(&text).order(Order::Tooltip).alone();
+                let answer = alert.show(ctx, t, |ui| {
+                    if link(ui, "Help Desk", t.text_link).clicked() {
+                        acts.push(Act::OpenUrl("https://support.discord.com/hc/en-us/articles/206029707"));
+                    }
+                });
+                if answer.confirm || answer.cancel {
+                    st.modal = None;
+                }
+                return;
+            }
             _ => {}
         }
         let guild_name = self.ss_guild(st.target).and_then(|g| self.store.guilds.get(&g)).map(|gs| gs.guild.name.clone()).unwrap_or_default();
@@ -3423,7 +3481,7 @@ impl RustCord {
                         Modal::DeleteServer { typed } => (trf("Delete '{name}'", &[("name", &guild_name)]), "Delete Server", typed.trim() == guild_name.trim(), true),
                         Modal::DeleteChannel => (if category { tr("Delete Category").into() } else { tr("Delete Channel").into() }, if category { "Delete Category" } else { "Delete Channel" }, true, true),
                         // (Their own dialogs: `ss_tag_modal`, `ss_role_icon_modal`.)
-                        Modal::ForumTag(_) | Modal::RoleIcon(_) => return,
+                        Modal::ForumTag(_) | Modal::RoleIcon(_) | Modal::OwnPermission { .. } => return,
                     };
                     Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 20.0, bottom: 20.0 }).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -3465,7 +3523,7 @@ impl RustCord {
                                 let what = if category { channel_name.clone() } else { format!("#{channel_name}") };
                                 ui.label(RichText::new(trf("Are you sure you want to delete {what}? This cannot be undone.", &[("what", &what)])).size(15.0).color(t.text_normal));
                             }
-                            Modal::ForumTag(_) | Modal::RoleIcon(_) => {}
+                            Modal::ForumTag(_) | Modal::RoleIcon(_) | Modal::OwnPermission { .. } => {}
                         }
                     });
                     Frame::none()
@@ -3484,7 +3542,7 @@ impl RustCord {
                                         Modal::Unban { .. } => close = true,
                                         Modal::DeleteServer { .. } => confirm = Some(Act::DeleteGuild),
                                         Modal::DeleteChannel => confirm = Some(Act::DeleteChannel),
-                                        Modal::ForumTag(_) | Modal::RoleIcon(_) => {}
+                                        Modal::ForumTag(_) | Modal::RoleIcon(_) | Modal::OwnPermission { .. } => {}
                                     }
                                 }
                                 if !matches!(&*modal, Modal::Unban { .. }) {
@@ -3711,7 +3769,7 @@ fn add_overwrite_popover(
                         ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, tr(tag), FontId::proportional(12.0), t.text_muted);
                         (r, resp)
                     };
-                    crate::ui::scroll::vertical().max_height(300.0).show(ui, |ui| {
+                    crate::ui::scroll::in_margin(ui, 10.0, crate::ui::scroll::vertical().max_height(300.0), |ui| {
                         let roles: Vec<_> = roles.iter().filter(|r| q.is_empty() || r.name.to_lowercase().contains(&q)).collect();
                         let members: Vec<_> = members
                             .iter()
@@ -3726,7 +3784,7 @@ fn add_overwrite_popover(
                             let (rect, resp) = row(ui, "Role");
                             let color = if r.color == 0 { t.text_normal } else { rgb(r.color) };
                             ui.painter().circle_filled(rect.left_center() + vec2(14.0, 0.0), 5.0, if r.color == 0 { t.interactive_normal } else { color });
-                            ui.painter_at(rect.shrink2(vec2(50.0, 0.0)).translate(vec2(-20.0, 0.0))).text(rect.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, &r.name, FontId::proportional(14.0), color);
+                            ui.painter_at(rect.with_max_x(rect.right() - 70.0)).text(rect.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, &r.name, FontId::proportional(14.0), color);
                             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                 result = Some((Some((r.id, 0)), true));
                             }
@@ -4437,6 +4495,44 @@ mod tests {
         assert_eq!(tri_get(a, d, bit), -1);
         let (a, d) = tri_set(a | 1, d | 2, bit, 0);
         assert_eq!((a, d), (1, 2));
+    }
+
+    #[test]
+    fn changes_to_several_roles_are_kept_until_saved() {
+        let mut st = Ss::new(Target::Channel(Id(1)), Page::ChPerms);
+        let d = |id: u64, allow: u64, deny: u64| OwDraft { id: Id(id), kind: 0, allow, deny };
+        st.keep_overwrite(d(10, 0, 0), (0, 0));
+        assert!(!st.dirty(), "looking at a role changes nothing");
+        st.keep_overwrite(d(10, 4, 0), (0, 0));
+        st.keep_overwrite(d(11, 0, 8), (0, 0));
+        st.keep_overwrite(d(10, 4, 1), (0, 0));
+        assert_eq!(st.ow_edits, [d(10, 4, 1), d(11, 0, 8)], "one change for each, in the order they were begun");
+        assert!(st.dirty());
+        st.keep_overwrite(d(11, 0, 0), (0, 0));
+        assert_eq!(st.ow_edits, [d(10, 4, 1)], "set back by hand");
+        st.reset();
+        assert!(!st.dirty());
+    }
+
+    #[test]
+    fn a_permission_isnt_taken_from_yourself() {
+        let (g, view, send) = (Id(500), VIEW_CHANNEL, discord::model::permissions::SEND_MESSAGES);
+        let mut store = Store::default();
+        store.me = serde_json::from_value(json!({ "id": "7", "username": "me" })).ok();
+        let guild = json!({ "id": "500", "name": "g", "owner_id": "1", "roles": [
+            { "id": "500", "name": "@everyone", "permissions": (view | send).to_string(), "position": 0 },
+            { "id": "600", "name": "mods", "permissions": "0", "position": 1 },
+        ] });
+        store.guilds.insert(g, crate::store::GuildState { guild: serde_json::from_value(guild).unwrap(), channels: vec![] });
+        store.my_roles.insert(g, vec![Id(600)]);
+        let mut ch: Channel = serde_json::from_value(json!({ "id": "20", "guild_id": "500", "type": 0 })).unwrap();
+        let deny = |id: Id, bit: u64| OwDraft { id, kind: 0, allow: 0, deny: bit };
+        assert!(denies_yourself(&store, &ch, &deny(g, send), send));
+        assert!(!denies_yourself(&store, &ch, &deny(Id(601), send), send), "a role you don't have");
+        // Allowed by a role of yours, @everyone may lose it.
+        put_overwrite(&mut ch, &OwDraft { id: Id(600), kind: 0, allow: send, deny: 0 });
+        assert!(!denies_yourself(&store, &ch, &deny(g, send), send));
+        assert!(denies_yourself(&store, &ch, &deny(g, view), view));
     }
 
     #[test]
