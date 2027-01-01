@@ -546,7 +546,9 @@ impl GraphicsCaptureApiHandler for Handler {
     }
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
-        if !self.flags.given_up.load(Ordering::Acquire) {
+        if let Some(preview) = &self.flags.preview {
+            preview.close();
+        } else if !self.flags.given_up.load(Ordering::Acquire) {
             self.flags.stop.store(true, Ordering::Release);
         }
         Ok(())
@@ -702,6 +704,10 @@ trait Item:
     fn dimensions(&self) -> Option<(u32, u32)>;
     /// Converts the source once, so Windows can answer with its permission decision.
     fn probe(&self) -> Result<(), &'static str>;
+    /// Whether Windows takes it.
+    fn taken(&self) -> bool {
+        TryInto::<windows_capture::settings::GraphicsCaptureItemType>::try_into(*self).is_ok()
+    }
     fn pointer_target(&self) -> cursor::Target;
 }
 
@@ -836,6 +842,9 @@ fn duplicate(monitor: Monitor, flags: Flags, cancel: &AtomicBool) -> Result<Star
 /// second. Its service can get stuck (#750): opening a session then never returns, in any
 /// application, and a share would stay black for whoever watches it, without an error.
 pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(4);
+/// How long a preview's window may take to be listed by Alt + Tab. Windows 10 records no other
+/// windows, and lists a new one only a moment after it is shown.
+const LISTED_WAIT: Duration = Duration::from_secs(2);
 /// For how long it isn't asked again after that: each unanswered try leaves a thread behind in
 /// Windows' call.
 const STUCK_KEPT: Duration = Duration::from_secs(30);
@@ -947,6 +956,7 @@ fn start_item<T: Item>(
             MinimumUpdateIntervalSettings::Default
         };
     let given_up = flags.given_up.clone();
+    let may_be_listed_late = flags.preview.is_some();
     let native = NativeSettings::new(
         item,
         cursor,
@@ -962,6 +972,10 @@ fn start_item<T: Item>(
         flags,
     );
     let open = move || {
+        let asked = Instant::now();
+        while may_be_listed_late && !item.taken() && asked.elapsed() < LISTED_WAIT {
+            std::thread::sleep(CONSENT_POLL);
+        }
         // The item conversion can still refuse the source (a protected window, for example).
         item.probe()?;
         Handler::start_free_threaded(native).map_err(|error| start_failure(&error))

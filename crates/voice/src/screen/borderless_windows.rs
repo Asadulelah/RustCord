@@ -7,6 +7,11 @@
 //! one. The preview is the shared window alone, whatever lies over it, and costs no more than
 //! recording the window itself.
 //!
+//! Windows 10 records only windows that Alt + Tab lists, and doesn't know the size of one that is
+//! on no screen. So RustCord's starts as a normal window, under all others and with one pixel on
+//! a screen. As soon as it is recorded it leaves the screen, Alt + Tab and the taskbar: the
+//! recording goes on.
+//!
 //! Where that brings nothing, the window itself is recorded, border and all: only whoever shares
 //! it sees that. Where Windows Graphics Capture doesn't answer (#750) or doesn't take the window,
 //! the window is asked to draw itself (`PrintWindow`), which costs several times as much.
@@ -19,7 +24,10 @@
 //! of Windows' captures (#727).
 #![allow(unsafe_code)]
 
-use super::{Flags, Handler, RawFrame, frame_bytes, fullscreen::Freshness, start_item, within};
+use super::{
+    Flags, Handler, NOT_THIS_WINDOW, RawFrame, frame_bytes, fullscreen::Freshness, start_item,
+    within,
+};
 use std::{
     sync::{
         Arc, Once,
@@ -48,18 +56,24 @@ use windows::{
             },
         },
         Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
+        System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize,
+        },
         UI::{
             HiDpi::{
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
                 MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
             },
+            Shell::{ITaskbarList, TaskbarList},
             WindowsAndMessaging::{
                 CS_GLOBALCLASS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-                GetMessageW, GetWindowDisplayAffinity, GetWindowRect, IsHungAppWindow, IsIconic,
-                IsWindow, IsWindowVisible, MSG, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow,
-                WINDOWPOS, WM_CLOSE, WM_DESTROY, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                GWLP_USERDATA, GetMessageW, GetWindowDisplayAffinity, GetWindowLongPtrW,
+                GetWindowRect, HWND_BOTTOM, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
+                MSG, PostMessageW, PostQuitMessage, RegisterClassW, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW, SetWindowPos, WINDOWPOS,
+                WM_APP, WM_CLOSE, WM_DESTROY, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW,
+                WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_POPUP,
             },
         },
     },
@@ -78,10 +92,12 @@ const FIRST_WAIT: Duration = Duration::from_secs(1);
 const START_WAIT: Duration = Duration::from_secs(8);
 /// How long the share waits for its thread to end.
 const END_WAIT: Duration = Duration::from_secs(2);
-/// Where the preview's window lies: off every screen there can be.
+/// Where the preview's window lies once it is recorded: off every screen there can be.
 const FAR_AWAY: i32 = -30_000;
 /// So many previews in a row that were no good, and they aren't tried any more.
 const MOST_IN_VAIN: u32 = 2;
+/// Tells the preview's window that it is recorded.
+const RECORDED: u32 = WM_APP;
 /// `PrintWindow` also for what Direct3D draws (Windows 8.1 and later).
 const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
 
@@ -467,14 +483,22 @@ impl Share {
             return End::Nothing("there is none");
         };
         let (first, pictures) = sync_channel(1);
+        let closed = Arc::new(AtomicBool::new(false));
         let previewed = Previewed {
             window: self.window.0 as usize,
             first,
+            closed: closed.clone(),
         };
         let session = match Session::open(preview.window(), Some(previewed), self) {
             Ok(session) => session,
-            Err(reason) => return End::Nothing(reason),
+            Err(reason) => {
+                if reason == NOT_THIS_WINDOW {
+                    IN_VAIN.fetch_add(1, Ordering::Relaxed);
+                }
+                return End::Nothing(reason);
+            }
         };
+        preview.recorded();
         let end = match self.first_good(&pictures) {
             Ok(first) => {
                 // The next ones go out without a look. (None is under way: this one has the
@@ -484,7 +508,7 @@ impl Share {
                 self.begun();
                 log::info!("Go Live: sharing the window by its preview");
                 IN_VAIN.store(0, Ordering::Relaxed);
-                let end = self.watch();
+                let end = self.watch(&closed);
                 session.end();
                 end
             }
@@ -530,8 +554,9 @@ impl Share {
         Err(End::Nothing(nothing))
     }
 
-    /// For as long as the preview shows what the window does.
-    fn watch(&self) -> End {
+    /// For as long as the preview shows what the window does. (`closed`: Windows records it no
+    /// more. Windows 10 does that when its desktop starts again, or the preview is hidden.)
+    fn watch(&self, closed: &AtomicBool) -> End {
         let mut doubt = Doubt::new(Instant::now());
         loop {
             std::thread::sleep(PAUSE / 2);
@@ -541,6 +566,9 @@ impl Share {
             match look(self.window) {
                 Place::Gone => return End::Over,
                 Place::Hidden => doubt = Doubt::new(Instant::now()),
+                Place::Shown(_) if closed.load(Ordering::Acquire) => {
+                    return End::Nothing("Windows has closed it");
+                }
                 Place::Shown(_) => {
                     let came = |since| self.freshness.arrived_since(since);
                     if doubt.grows(Instant::now(), came, || self.ask(|picture| picture.looks())) {
@@ -664,6 +692,7 @@ pub(super) struct Previewed {
     window: usize,
     /// Takes its first pictures.
     first: SyncSender<First>,
+    closed: Arc<AtomicBool>,
 }
 
 /// One of a preview's first pictures. It holds the encoder's place, and gives it back unless it
@@ -692,6 +721,11 @@ impl Previewed {
     /// something else.
     pub(super) fn shows_it(&self) -> bool {
         shown(HWND(self.window as *mut _))
+    }
+
+    /// Windows has closed the preview. (The window may well go on: [`Share::watch`].)
+    pub(super) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
     }
 
     /// Its first pictures are looked at before they go out ([`Share::first_good`]). The others
@@ -812,6 +846,12 @@ impl Preview {
     fn window(&self) -> HWND {
         HWND(self.own as *mut _)
     }
+
+    /// Windows records it now: nobody needs to see it any more.
+    fn recorded(&self) {
+        // SAFETY: a message with no pointers in it, to this preview's own window.
+        let _ = unsafe { PostMessageW(Some(self.window()), RECORDED, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 impl Drop for Preview {
@@ -840,14 +880,16 @@ struct Fit {
 
 impl Stage {
     fn open(of: HWND) -> Option<Self> {
-        // Neither the taskbar nor Alt + Tab shows it, and it never comes to the front.
-        let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        let (class, at) = (black_window(), FAR_AWAY);
+        // It never comes to the front. Only because of `WS_EX_APPWINDOW` do the taskbar and
+        // Alt + Tab list it all the same, and Windows 10 record it.
+        let ex = WS_EX_APPWINDOW | WS_EX_NOACTIVATE;
+        let (class, name, at) = (black_window(), w!("RustCord"), FAR_AWAY);
+        let show = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
         // SAFETY: the window is this thread's own, and destroyed on it by `drop`, which also
         // gives the thumbnail back.
         unsafe {
             let own = CreateWindowExW(
-                ex, class, None, WS_POPUP, at, at, 1, 1, None, None, None, None,
+                ex, class, name, WS_POPUP, at, at, 1, 1, None, None, None, None,
             )
             .ok()?;
             let mut stage = Self {
@@ -858,7 +900,7 @@ impl Stage {
             };
             stage.show()?;
             stage.fit()?;
-            let _ = ShowWindow(own, SW_SHOWNOACTIVATE);
+            SetWindowPos(own, Some(HWND_BOTTOM), 0, 0, 0, 0, show).ok()?;
             Some(stage)
         }
     }
@@ -901,10 +943,15 @@ impl Stage {
             properties.dwFlags |= DWM_TNP_RECTSOURCE;
             properties.rcSource = part;
         }
-        let keep = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+        // (Once it is recorded it stays away whatever is asked for here: see `black_window`.)
+        let screens = Monitor::enumerate().ok()?;
+        let handles = screens.iter().map(|screen| screen.as_raw_hmonitor());
+        let (x, y) = first_pixel(handles.filter_map(|screen| area_of(HMONITOR(screen))))?;
+        let (x, y) = (x + 1 - width, y + 1 - height);
+        let (under, only) = (Some(HWND_BOTTOM), SWP_NOACTIVATE);
         // SAFETY: this stage's own window and thumbnail; the call reads the properties.
         unsafe {
-            SetWindowPos(self.own, None, 0, 0, width, height, keep).ok()?;
+            SetWindowPos(self.own, under, x, y, width, height, only).ok()?;
             DwmUpdateThumbnailProperties(self.thumbnail?, &properties).ok()?;
         }
         self.fit = fit;
@@ -940,8 +987,32 @@ impl Stage {
                 if message.message == WM_TIMER && shown(self.of) {
                     let _ = self.fit();
                 }
+                if message.message == RECORDED {
+                    self.leave();
+                }
                 DispatchMessageW(&message);
             }
+        }
+    }
+
+    /// Leaves the screen, the taskbar and Alt + Tab, now that it is recorded. (If one of them
+    /// can't be left, it is only seen there for as long as the share goes on.)
+    fn leave(&self) {
+        let only = SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: this stage's own window; COM ends on this thread after its only object.
+        unsafe {
+            SetWindowLongPtrW(self.own, GWLP_USERDATA, 1);
+            let under = Some(HWND_BOTTOM);
+            let _ = SetWindowPos(self.own, under, FAR_AWAY, FAR_AWAY, 0, 0, only);
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                return;
+            }
+            let taskbar = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER);
+            let _ = taskbar.and_then(|taskbar: ITaskbarList| {
+                taskbar.HrInit()?;
+                taskbar.DeleteTab(self.own)
+            });
+            CoUninitialize();
         }
     }
 }
@@ -958,9 +1029,16 @@ impl Drop for Stage {
     }
 }
 
+/// The first pixel of the topmost screen (of several, the leftmost). A window that ends there has
+/// no other pixel on any screen.
+fn first_pixel(screens: impl Iterator<Item = RECT>) -> Option<(i32, i32)> {
+    let (top, left) = screens.map(|area| (area.top, area.left)).min()?;
+    Some((left, top))
+}
+
 /// The kind of window the preview is in. It is only black: viewers see that where a window is
-/// see-through. And it stays where it is, whoever moves it: Windows itself moves windows when
-/// screens come and go. Nobody else closes it, either.
+/// see-through. And once it is recorded (`GWLP_USERDATA` isn't 0) it stays far away, whoever
+/// moves it: Windows itself moves windows when screens come and go. Nobody else closes it, either.
 fn black_window() -> PCWSTR {
     unsafe extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         // SAFETY: with `WM_WINDOWPOSCHANGING` comes a WINDOWPOS that is there to be changed.
@@ -970,7 +1048,7 @@ fn black_window() -> PCWSTR {
                 WM_CLOSE => return LRESULT(0),
                 // (So that its thread doesn't wait for messages that never come.)
                 WM_DESTROY => PostQuitMessage(0),
-                WM_WINDOWPOSCHANGING => {
+                WM_WINDOWPOSCHANGING if GetWindowLongPtrW(window, GWLP_USERDATA) != 0 => {
                     if let Some(place) = (l.0 as *mut WINDOWPOS).as_mut() {
                         (place.x, place.y) = (FAR_AWAY, FAR_AWAY);
                     }
@@ -1284,9 +1362,10 @@ mod tests {
         Foundation::COLORREF,
         Graphics::Gdi::{CreateSolidBrush, FillRect},
         UI::WindowsAndMessaging::{
-            FindWindowW, GetClientRect, HWND_BOTTOM, PM_REMOVE, PeekMessageW, PostMessageW,
-            SW_HIDE, SW_SHOWMINNOACTIVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity,
-            WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WDA_NONE, WM_CLOSE, WS_OVERLAPPEDWINDOW,
+            FindWindowW, GetClientRect, GetPropW, PM_REMOVE, PeekMessageW, SW_HIDE,
+            SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOZORDER, SetWindowDisplayAffinity,
+            ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WDA_NONE, WS_EX_TOOLWINDOW,
+            WS_OVERLAPPEDWINDOW,
         },
     };
 
@@ -1345,6 +1424,23 @@ mod tests {
     }
 
     /// Three pixels in each of three rows, in the middle of something larger.
+    #[test]
+    fn a_preview_starts_with_one_pixel_on_one_screen() {
+        let main = rect(0, 0, 1920, 1080);
+        for screens in [
+            vec![main],
+            vec![main, rect(1920, 0, 1920, 1080)],
+            vec![main, rect(-2560, 0, 2560, 1440), rect(300, -1080, 1920, 1080)],
+            vec![main, rect(-1080, -400, 1080, 1920), rect(1920, -400, 800, 600)],
+        ] {
+            let (x, y) = first_pixel(screens.iter().copied()).unwrap();
+            let window = rect(x + 1 - 640, y + 1 - 480, 640, 480);
+            let parts = screens.iter().filter_map(|screen| inside(screen, &window));
+            let seen = parts.map(|part| (part.right - part.left) * (part.bottom - part.top));
+            assert_eq!(seen.sum::<i32>(), 1, "{screens:?}");
+        }
+    }
+
     fn picture(pixels: &[u8]) -> Picture<'_> {
         Picture {
             pixels: &pixels[4..4 + 20 * 2 + 12],
@@ -1415,12 +1511,21 @@ mod tests {
         assert_eq!(received.try_recv().unwrap().data[0], 5);
     }
 
+    /// What a session knows about the preview of no window.
+    fn previewed(first: SyncSender<First>) -> Previewed {
+        Previewed {
+            window: 0,
+            first,
+            closed: Arc::default(),
+        }
+    }
+
     #[test]
     fn a_previews_first_pictures_are_looked_at() {
         let pixels: Vec<u8> = (0..80).collect();
         let (mut flags, received) = flags(1000);
         let (first, looked_at) = sync_channel(1);
-        flags.preview = Some(Previewed { window: 0, first });
+        flags.preview = Some(previewed(first));
         assert_eq!(picture(&pixels).hand_on(&mut flags), Ok(true));
         let black = looked_at.try_recv().unwrap();
         assert!(received.try_recv().is_err());
@@ -1451,7 +1556,7 @@ mod tests {
         };
         // With one of its first pictures still on the way to being looked at.
         let (first, looked_at) = sync_channel(1);
-        flags.preview = Some(Previewed { window: 0, first });
+        flags.preview = Some(previewed(first));
         assert_eq!(next(&mut flags), Ok(true));
         drop(looked_at);
         assert!(!flags.pending.load(Ordering::Acquire));
@@ -1653,8 +1758,9 @@ mod tests {
             let moves = moving.clone();
             std::thread::spawn(move || {
                 physical_pixels();
+                // (A window that Windows 10 records, too.)
                 let (ex, only) = (
-                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    WS_EX_NOACTIVATE | WS_EX_APPWINDOW,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
                 // SAFETY: a plain window of the system's STATIC class, this thread's own.
@@ -1714,7 +1820,8 @@ mod tests {
 
     /// A window that is resized, minimized, hidden, protected and closed while it is shared:
     /// `cargo test -p voice --lib -- --ignored --nocapture a_shared_window_is_followed`.
-    /// (It lies at `AT`, under every other window.)
+    /// (It lies at `AT`, under every other window. Some of it has to be on a screen: Windows
+    /// draws what isn't less often.)
     #[test]
     #[ignore = "opens a window on the desktop"]
     fn a_shared_window_is_followed() {
@@ -1787,13 +1894,16 @@ mod tests {
                     assert!(next("back", 400).0 > least);
                 }
                 if way == Way::Preview {
-                    // Windows moves windows when screens come and go. The preview's stays away.
+                    // The taskbar and Alt + Tab have left it out since it was recorded.
                     let stage = FindWindowW(black_window(), None).unwrap();
+                    assert!(!GetPropW(stage, w!("ITaskList_Deleted")).is_invalid());
+                    // Windows moves windows when screens come and go. The preview's stays away.
                     let only = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
                     SetWindowPos(stage, None, 100, 100, 0, 0, only).unwrap();
                     let place = outer_of(stage).unwrap();
                     assert_eq!((place.left, place.top), (FAR_AWAY, FAR_AWAY));
-                    // It stands still: the window itself is recorded from now on.
+                    // It stands still, or Windows closes it: the window itself is recorded from
+                    // now on.
                     let _ = ShowWindow(stage, SW_HIDE);
                     assert!(next("without a preview", 6500).0 > least);
                     assert!(FindWindowW(black_window(), None).is_err());
@@ -1828,12 +1938,12 @@ mod tests {
         let theirs = done.clone();
         let black = std::thread::spawn(move || {
             physical_pixels();
-            // SAFETY: a window of this test's own, on this thread. (Its kind stays off every
-            // screen.)
+            // SAFETY: a window of this test's own, on this thread.
             unsafe {
                 let (ex, class) = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, black_window());
+                let at = FAR_AWAY;
                 let window = CreateWindowExW(
-                    ex, class, None, WS_POPUP, 0, 0, 400, 300, None, None, None, None,
+                    ex, class, None, WS_POPUP, at, at, 400, 300, None, None, None, None,
                 )
                 .unwrap();
                 let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
