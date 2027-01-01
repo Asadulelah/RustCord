@@ -1718,7 +1718,7 @@ impl RustCord {
         // What the app was told last, else what it picked itself.
         let key = (m.id, custom_id);
         let before = self.menu_picks.get(&key).cloned().unwrap_or_else(|| self.default_picks(c, m.channel_id));
-        let collected = egui::Id::new("menu_picks");
+        let collected = menu.with("picks");
         let mut picked = open.then(|| ui.data(|d| d.get_temp::<Vec<SelectOption>>(collected))).flatten().unwrap_or_else(|| before.clone());
         let look = MenuBox {
             id: menu,
@@ -1736,12 +1736,11 @@ impl RustCord {
                 ui.data_mut(|d| d.insert_temp(collected, before));
                 actions.push(UiAction::OpenSelect(menu));
             }
-        } else if off {
-            actions.push(UiAction::CloseSelect(menu));
-        } else if toggled {
-            if worth_telling(c, &before, &picked) {
+        } else if off || toggled {
+            if !off && worth_telling(c, &before, &picked) {
                 actions.push(UiAction::Interact { channel: m.channel_id, msg: m.id, component_type: c.kind, custom_id: key.1, values: Some(picked) });
             }
+            ui.data_mut(|d| d.remove::<Vec<SelectOption>>(collected));
             actions.push(UiAction::CloseSelect(menu));
         } else {
             ui.data_mut(|d| d.insert_temp(collected, picked));

@@ -1057,9 +1057,18 @@ fn events(
                         state.ime_enabled = false;
                         state.ime_composed = None;
 
+                        // (By where they start: the first word composed
+                        // takes the place of what was selected, and that may
+                        // have been done from its end.)
+                        let start = |range: &CursorRange| {
+                            range
+                                .primary
+                                .ccursor
+                                .index
+                                .min(range.secondary.ccursor.index)
+                        };
                         if !prediction.is_empty()
-                            && cursor_range.secondary.ccursor.index
-                                == state.ime_cursor_range.secondary.ccursor.index
+                            && start(&cursor_range) == start(&state.ime_cursor_range)
                         {
                             let mut ccursor = text.delete_selected(&cursor_range);
                             text.insert_text_at(&mut ccursor, prediction, char_limit);
@@ -1264,5 +1273,28 @@ mod tests {
         assert_eq!(frame(&ctx, &mut text, ime(ImeEvent::Preedit("a".into()))), (false, 1));
         assert_eq!(frame(&ctx, &mut text, ime(ImeEvent::Preedit(String::new()))), (false, 0));
         assert_eq!(text, "");
+    }
+
+    /// What was selected from its end to its start is replaced like any other.
+    #[test]
+    fn a_composed_word_replaces_what_was_selected_backwards() {
+        let ctx = Context::default();
+        let mut text = String::from("abc");
+        let press = |key, modifiers| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let back = press(Key::ArrowLeft, Modifiers::SHIFT);
+        frame(&ctx, &mut text, vec![]);
+        let select = vec![press(Key::End, Modifiers::NONE), back.clone(), back];
+        frame(&ctx, &mut text, select);
+        frame(&ctx, &mut text, vec![Event::Ime(ImeEvent::Enabled)]);
+        frame(&ctx, &mut text, vec![Event::Ime(ImeEvent::Preedit("n".into()))]);
+        assert_eq!(text, "an");
+        frame(&ctx, &mut text, vec![Event::Ime(ImeEvent::Commit("ん".into()))]);
+        assert_eq!(text, "aん");
     }
 }

@@ -3645,6 +3645,7 @@ impl RustCord {
                     self.scan_updated(channel, id);
                     return;
                 };
+                self.store.learn_resolved(channel, &d["resolved"]);
                 let mut new = old.clone();
                 new.apply_partial(&d);
                 // (An edit of yours RustCord already showed was logged then:

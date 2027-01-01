@@ -243,7 +243,8 @@ impl RustCord {
                     return None;
                 }
                 let image = super::embeds::media_sized(ui, pic, 1600.0, 1000.0);
-                Some(vec![UiAction::View(crate::features::MediaView { image, link: pic.url.clone(), video: None, size: None, file: None })])
+                let size = pic.width.zip(pic.height).map(|(w, h)| (w as f32, h as f32));
+                Some(vec![UiAction::View(crate::features::MediaView { image, link: pic.url.clone(), video: None, size, file: None })])
             }
         }
     }

@@ -293,6 +293,7 @@ impl RustCord {
         }
         let app = &d["application"];
         let Some(application) = Id::from_value(&app["id"]) else { return };
+        self.store.learn_resolved(channel, &d["resolved"]);
         let fields = fields(&d["components"], channel, &self.form_file_cap(channel), |menu| self.default_picks(menu, channel));
         let app_icon = app["icon"].as_str().map(|h| format!("https://cdn.discordapp.com/app-icons/{application}/{h}.png?size=64"));
         self.bot_modal = Some(BotModal {

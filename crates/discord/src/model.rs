@@ -2066,6 +2066,9 @@ pub struct Message {
     pub message_snapshots: Vec<MessageSnapshot>,
     /// Buttons, selects and Components V2 layout.
     pub components: Vec<Component>,
+    /// Who and what those selects name to begin with, until the store has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<Box<Value>>,
     /// The bot that sent it (for button interactions).
     pub application_id: Option<Id>,
     pub webhook_id: Option<Id>,

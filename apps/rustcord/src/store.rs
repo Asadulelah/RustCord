@@ -1206,6 +1206,14 @@ impl Store {
             }
         }
 
+        // (A server you view as other roles may be gone by now, or one of them.)
+        let guilds = &self.guilds;
+        self.view_as.retain(|g, viewed| {
+            let Some(gs) = guilds.get(g) else { return false };
+            viewed.retain(|v| gs.guild.roles.iter().any(|r| r.id == *v));
+            true
+        });
+
         for c in d["private_channels"].as_array().into_iter().flatten() {
             self.add_private_channel(c);
         }
@@ -4055,6 +4063,7 @@ impl Store {
             cm.show_cached(Vec::new());
         }
         self.keep_thread(&mut m);
+        self.keep_resolved(&mut m);
         let Some(cm) = self.messages.get_mut(&m.channel_id) else { return false };
         // Replace RustCord's optimistic copy when the gateway echoes it back.
         if let Some(nonce) = m.nonce_string() {
@@ -4167,11 +4176,37 @@ impl Store {
         }
     }
 
+    /// The people an app's menus name come with the message they are in.
+    fn keep_resolved(&mut self, m: &mut Message) {
+        if let Some(named) = m.resolved.take() {
+            self.learn_resolved(m.channel_id, &named);
+        }
+    }
+
+    /// Remember the people that the menus of a message or a form in `channel`
+    /// name (its `resolved`), if they aren't known: a pick that isn't shown
+    /// would be taken back with your next one.
+    pub fn learn_resolved(&mut self, channel: Id, named: &Value) {
+        let Some(users) = named["users"].as_object() else { return };
+        let (me, guild) = (self.me_id(), self.channels.get(&channel).and_then(|c| c.guild_id));
+        for (id, user) in users {
+            let Some(user) = read::<User>(user).filter(|u| Some(u.id) != me) else { continue };
+            let new_here = guild.filter(|g| !self.members.contains_key(&(*g, user.id)) && !self.absent.contains(&(*g, user.id)));
+            if let (Some(guild), Some(member)) = (new_here, named["members"][id].as_object()) {
+                let mut member = member.clone();
+                member.insert("user_id".into(), Value::from(id.as_str()));
+                self.remember_member(guild, &Value::Object(member));
+            }
+            self.users.entry(user.id).or_insert(user);
+        }
+    }
+
     /// The authors, threads and games a REST page brings.
     fn learn_page(&mut self, msgs: &mut [Message]) {
         for m in msgs.iter_mut() {
             self.users.insert(m.author.id, m.author.clone());
             self.keep_thread(m);
+            self.keep_resolved(m);
         }
         for m in msgs.iter() {
             self.learn_games(&m.mention_games);
@@ -5076,6 +5111,52 @@ mod tests {
         assert_eq!(store.guild_perms(gid), view | send);
         assert_eq!(store.my_top_role(gid), RoleRank::new(2, Id(601)));
         assert_eq!(store.guild_perms(other), u64::MAX, "another server stays as it is for you");
+    }
+
+    /// A preview outlives a new session, but not what it was of.
+    #[test]
+    fn a_new_session_ends_the_preview_of_what_is_gone() {
+        let (here, gone) = (Id(500), Id(501));
+        let role = |id: u64| json!({ "id": id.to_string(), "name": "r", "permissions": "0", "position": 1 });
+        let guild = |id: Id, roles: Vec<Value>| json!({ "id": id.to_string(), "properties": { "name": "S", "owner_id": "1" }, "roles": roles, "channels": [] });
+        let ready = |guilds: Vec<Value>| json!({ "user": { "id": "1", "username": "me" }, "guilds": guilds });
+        let mut store = Store::default();
+        store.load_ready(&ready(vec![guild(here, vec![role(600), role(601)]), guild(gone, vec![])]));
+        store.set_view_as(here, Some(vec![Id(600), Id(601)]));
+        store.set_view_as(gone, Some(vec![]));
+        store.load_ready(&ready(vec![guild(here, vec![role(601)])]));
+        assert_eq!(store.viewed_roles(here), Some(&[Id(601)][..]));
+        assert_eq!(store.viewed_roles(gone), None);
+    }
+
+    /// An app's menu can have people picked that you never met.
+    #[test]
+    fn the_people_an_apps_menu_names_are_known() {
+        let (gid, ch) = (Id(500), Id(20));
+        let mut store = Store { me: read(&json!({ "id": "7", "username": "me" })), ..Store::default() };
+        store.channels.insert(ch, read(&json!({ "id": "20", "guild_id": "500", "type": 0 })).unwrap());
+        let message = |id: u64, who: u64| {
+            let who = who.to_string();
+            let user = |name: &str| json!({ "id": who, "username": name });
+            let m = json!({ "id": id.to_string(), "channel_id": "20", "author": { "id": "9", "username": "bot" },
+                "resolved": { "users": { &who: user("ferris") }, "members": { &who: { "nick": "Crab", "roles": ["600"] } } } });
+            read::<Message>(&m).unwrap()
+        };
+        store.add_page(ch, Page::Latest, 50, vec![message(1, 40)]);
+        store.insert_message(message(2, 41));
+        store.insert_message(message(3, 7));
+        for who in [Id(40), Id(41)] {
+            assert_eq!(store.users[&who].username, "ferris");
+            assert_eq!(store.members[&(gid, who)].nick.as_deref(), Some("Crab"));
+        }
+        assert!(!store.users.contains_key(&Id(7)), "not what it says of yourself");
+        // What was heard of someone before is newer than an old message.
+        store.remember_member(gid, &json!({ "user": { "id": "42" }, "nick": "Captain", "roles": [] }));
+        store.users.insert(Id(42), read(&json!({ "id": "42", "username": "clippy" })).unwrap());
+        store.insert_message(message(4, 42));
+        assert_eq!(store.users[&Id(42)].username, "clippy");
+        assert_eq!(store.members[&(gid, Id(42))].nick.as_deref(), Some("Captain"));
+        assert!(store.messages[&ch].list.iter().all(|m| m.resolved.is_none()), "kept once");
     }
 
     #[test]

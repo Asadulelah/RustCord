@@ -852,7 +852,7 @@ async fn turn(limits: &Limits, route: &str) -> std::result::Result<Option<Connec
 /// Send `req` and read its answer, noting both in the Request Log. A 429
 /// holds the route and gives `None`: send it again.
 async fn answer(limits: &Limits, req: wreq::RequestBuilder, route: &str, trace: &mut Option<Sent>) -> Result<Option<(StatusCode, String)>> {
-    let resp = match send(req).await {
+    let resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
             let e = api_error(e);
@@ -1023,24 +1023,20 @@ fn with_body(req: wreq::RequestBuilder, method: &Method, body: Option<&Value>) -
     }
 }
 
-/// Sends `req`, and once more over a new connection if the one it went out on
-/// turns out to be gone. That happens without a word when the PC slept or its
-/// network changed, and shows only when nothing answers any more. Chrome does
-/// the same with a request of any kind, so Discord web never hears of it.
-async fn send(req: wreq::RequestBuilder) -> wreq::Result<wreq::Response> {
-    // (None for an upload: its body can only be read once.)
-    let again = req.try_clone();
-    match (req.send().await, again) {
-        (Err(e), Some(again)) if connection_died(&e) => {
-            log::info!("http: a connection to Discord was gone, sending again over a new one ({})", api_error(e));
-            again.send().await
-        }
-        (answer, _) => answer,
-    }
+/// Whether a request may go out once more, over a new connection, when the one
+/// it was out on is gone (see [`connection_died`]) and Discord may have got it
+/// or not. Chrome repeats any, and Discord web never hears of it. RustCord
+/// leaves it to you where there could be two of something then (channels,
+/// invites). Only a message is better there twice than not at all.
+fn bears_repeating(method: &Method, path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    *method != Method::POST || ["/messages", "/attachments", "/typing", "/ack", "/ack-bulk", "/logout"].iter().any(|end| path.ends_with(end))
 }
 
 /// Whether the connection a request was out on ended before the answer came.
-/// (No connecting at all, or an answer that takes too long, is something else.)
+/// That happens without a word when the PC slept or its network changed, and
+/// shows only when nothing answers any more. (No connecting at all, or an
+/// answer that takes too long, is something else.)
 fn connection_died(e: &wreq::Error) -> bool {
     use std::error::Error;
     use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected, UnexpectedEof};
@@ -1461,7 +1457,7 @@ async fn page_request_once(req: &PageRequest, method: &Method, url: &reqwest::Ur
         Some(body) => builder.body(body.clone()),
         None => bodyless(builder, method),
     };
-    let resp = match send(builder).await {
+    let resp = match builder.send().await {
         Ok(r) => r,
         Err(e) => {
             let e = api_error(e);
@@ -1681,6 +1677,7 @@ impl Http {
         let url = format!("{}{path}", self.base);
         let route = ratelimit::route_key(method, path);
         let mut unreached = 0;
+        let mut renewed = false;
         let mut on = self.line.now();
         for attempt in 0..5 {
             let waiting = Instant::now();
@@ -1700,8 +1697,16 @@ impl Http {
                 req = req.header("X-Failed-Requests", unreached.to_string());
             }
             let sent = Instant::now();
-            let resp = match send(with_body(req, method, body.as_ref())).await {
+            let resp = match with_body(req, method, body.as_ref()).send().await {
                 Ok(r) => r,
+                Err(e) if !renewed && connection_died(&e) && bears_repeating(method, path) => {
+                    let e = api_error(e);
+                    log::info!("{method} {}: its connection to Discord was gone ({e}), sending it over a new one", path_shape(path));
+                    Sent::done(&mut trace, None, 0, Some(e));
+                    renewed = true;
+                    on = self.line.now();
+                    continue;
+                }
                 // Connection hiccup: retry reads once or twice, report writes.
                 Err(e) if *method == Method::GET && attempt < 2 => {
                     let e = api_error(e);
@@ -3035,26 +3040,44 @@ mod tests {
     #[tokio::test]
     async fn a_dead_connection_costs_no_message() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/api/v9/channels/1/messages", listener.local_addr().unwrap());
-        let post = |client: &wreq::Client| send(with_body(client.post(&url), &Method::POST, Some(&json!({ "content": "hi", "nonce": "1" }))));
-        let status = |answer: wreq::Result<wreq::Response>| answer.unwrap().status().as_u16();
+        let http = Http::at(format!("http://{}/api/v9", listener.local_addr().unwrap()), "TOKEN");
+        let over_http2 = Http { line: Arc::new(Line::new(|wire| browser_client(wire).http2_only().no_proxy().build().unwrap())), ..http.clone() };
+        let post = |http: &Http, path: &'static str| {
+            let http = http.clone();
+            async move { http.request(Method::POST, path, Some(json!({ "name": "hi" }))).await }
+        };
 
-        let client = browser_client(Wire::Http2).http2_only().no_proxy().build().unwrap();
-        let (slow, dead) = tokio::join!(post(&client), answer_then_die(&listener, 1, Duration::from_millis(2500)));
-        assert_eq!(status(slow), 204);
-        let (again, _) = tokio::join!(post(&client), answer_then_die(&listener, 1, Duration::ZERO));
-        assert_eq!(status(again), 204);
+        let (slow, dead) = tokio::join!(post(&over_http2, "/channels/1/messages"), answer_then_die(&listener, 1, Duration::from_millis(2500)));
+        slow.unwrap();
+        let (again, _) = tokio::join!(post(&over_http2, "/channels/1/messages"), answer_then_die(&listener, 1, Duration::ZERO));
+        again.unwrap();
         drop(dead);
 
-        let client = browser_client(Wire::Http1).no_proxy().build().unwrap();
         let cut_off = async {
             answer_one(&listener, "").await;
             answer_one(&listener, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await
         };
-        assert_eq!(status(tokio::join!(post(&client), cut_off).0), 204);
+        tokio::join!(post(&http, "/channels/1/messages"), cut_off).0.unwrap();
+
+        // Two channels would be one too many.
+        let (made, _) = tokio::join!(post(&http, "/guilds/1/channels"), answer_one(&listener, ""));
+        made.unwrap_err();
+        assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err(), "it asked for a second one");
+
         // Nobody there at all isn't a connection that died.
         drop(listener);
-        assert!(!connection_died(&post(&client).await.unwrap_err()));
+        assert!(!connection_died(&http.line.now().0.get(format!("{}/gateway", http.base)).send().await.unwrap_err()));
+    }
+
+    #[test]
+    fn what_makes_something_new_is_sent_once() {
+        for path in ["/channels/1/messages", "/channels/1/messages/2/ack", "/read-states/ack-bulk", "/channels/1/typing?x=1", "/auth/logout"] {
+            assert!(bears_repeating(&Method::POST, path), "{path}");
+        }
+        for path in ["/guilds/1/channels", "/channels/1/invites", "/channels/1/messages/2/threads", "/users/@me/channels", "/interactions"] {
+            assert!(!bears_repeating(&Method::POST, path), "{path}");
+            assert!(bears_repeating(&Method::PATCH, path), "{path}");
+        }
     }
 
     /// After the PC slept, requests go over new connections from the start.

@@ -618,13 +618,27 @@ fn put_overwrite(ch: &mut Channel, d: &OwDraft) {
     }
 }
 
-/// Whether this change would take `bit` away from yourself in the channel.
-/// Discord's client doesn't let you: you couldn't give it back.
-fn denies_yourself(store: &Store, ch: &Channel, d: &OwDraft, bit: u64) -> bool {
+/// Whether this change would take `bit` away from yourself in the channel,
+/// once `others` are saved too. Discord's client doesn't let you: you couldn't
+/// give it back.
+fn denies_yourself(store: &Store, ch: &Channel, others: &[OwDraft], d: &OwDraft, bit: u64) -> bool {
     let have = |ch: &Channel| store.channel_perms(ch).is_none_or(|p| p & bit != 0);
-    let mut after = ch.clone();
-    put_overwrite(&mut after, d);
-    have(ch) && !have(&after)
+    let mut ch = ch.clone();
+    for other in others {
+        put_overwrite(&mut ch, other);
+    }
+    let had = have(&ch);
+    put_overwrite(&mut ch, d);
+    had && !have(&ch)
+}
+
+/// Takes the change to send next out of `changes`: the first that leaves you
+/// in the channel and its permissions. What lets you stay goes before what
+/// would shut you out, and that isn't sent if Discord refused the former.
+fn next_overwrite(store: &Store, ch: &Channel, changes: &mut Vec<OwDraft>) -> Option<OwDraft> {
+    let shuts_out = |d: &OwDraft| [VIEW_CHANNEL, MANAGE_ROLES].iter().any(|bit| denies_yourself(store, ch, &[], d, *bit));
+    let i = changes.iter().position(|d| !shuts_out(d))?;
+    Some(changes.remove(i))
 }
 
 #[derive(Clone)]
@@ -702,8 +716,13 @@ impl Pending {
         }
     }
 
+    /// (The switch for a private channel changes a permission that others are
+    /// saved with: one waits for the other.)
     fn is_save(&self) -> bool {
-        matches!(self, Pending::SaveGuild(_) | Pending::SaveProfile | Pending::SaveTag | Pending::SaveRole | Pending::SaveChannel | Pending::SaveOverwrite(..))
+        matches!(
+            self,
+            Pending::SaveGuild(_) | Pending::SaveProfile | Pending::SaveTag | Pending::SaveRole | Pending::SaveChannel | Pending::SaveOverwrite(..) | Pending::SetPrivate(_)
+        )
     }
 }
 
@@ -840,12 +859,19 @@ impl Ss {
         }
     }
 
+    /// Whether a change to this role or member is on its way to Discord. It
+    /// stays in `ow_edits` until it is answered: Discord can refuse it, and
+    /// what you set meanwhile isn't what was sent.
+    fn sends_overwrite(&self, id: Id) -> bool {
+        self.busy(|p| matches!(p, Pending::SaveOverwrite(d, next) if d.id == id || next.iter().any(|d| d.id == id)))
+    }
+
     /// Keep what the open role or member has now as an unsaved change, or
     /// none when it's what the channel has anyway (`saved`).
     fn keep_overwrite(&mut self, d: OwDraft, saved: (u64, u64)) {
         let changed = (d.allow, d.deny) != saved;
         match self.ow_edits.iter().position(|e| e.id == d.id) {
-            Some(i) if changed => self.ow_edits[i] = d,
+            Some(i) if changed || self.sends_overwrite(d.id) => self.ow_edits[i] = d,
             Some(i) => drop(self.ow_edits.remove(i)),
             None if changed => self.ow_edits.push(d),
             None => {}
@@ -1389,10 +1415,14 @@ impl RustCord {
     /// the next goes out once the one before is answered, refused or not.
     fn ss_save_overwrites(&mut self, st: &mut Ss, mut changes: Vec<OwDraft>) {
         let Target::Channel(c) = st.target else { return };
-        if changes.is_empty() {
+        let Some(ch) = self.store.channels.get(&c) else { return };
+        let Some(d) = next_overwrite(&self.store, ch, &mut changes) else {
+            st.modal = changes.first().map(|d| {
+                let name = self.store.role_name(ch.guild_id, d.id).or_else(|| self.store.users.get(&d.id).map(|u| u.display_name().to_string()));
+                Modal::OwnPermission { name: name.unwrap_or_default() }
+            });
             return;
-        }
-        let d = changes.remove(0);
+        };
         let body = json!({ "type": d.kind, "allow": d.allow.to_string(), "deny": d.deny.to_string() });
         let path = format!("/channels/{c}/permissions/{}", d.id);
         self.ss_send(st, Pending::SaveOverwrite(d, changes), Method::PUT, path, Some(body));
@@ -1794,6 +1824,12 @@ impl RustCord {
             }
             Act::RemoveOverwrite(id) => {
                 let Some(c) = channel else { return };
+                // (A change of it that still waits would bring it back.)
+                for (_, p) in &mut st.pending {
+                    if let Pending::SaveOverwrite(_, next) = p {
+                        next.retain(|d| d.id != id);
+                    }
+                }
                 self.ss_send(st, Pending::RemoveOverwrite(id), Method::DELETE, format!("/channels/{c}/permissions/{id}"), None);
             }
             Act::SyncPerms => {
@@ -3219,7 +3255,6 @@ impl RustCord {
         let everyone_ow = ch.permission_overwrites.iter().find(|o| o.id == g && !o.is_member());
         let private = everyone_ow.is_some_and(|o| o.deny_bits() & VIEW_CHANNEL != 0);
         let mut on = private;
-        let busy_private = st.busy(|p| matches!(p, Pending::SetPrivate(_)));
         let (label, about) = if category {
             (
                 "Private Category",
@@ -3228,7 +3263,7 @@ impl RustCord {
         } else {
             ("Private Channel", "By making a channel private, only select members and roles will be able to view this channel.")
         };
-        let changed = ui.add_enabled_ui(!busy_private && grant & VIEW_CHANNEL != 0, |ui| switch_row(ui, t, label, Some(about), &mut on)).inner;
+        let changed = ui.add_enabled_ui(!st.saving() && grant & VIEW_CHANNEL != 0, |ui| switch_row(ui, t, label, Some(about), &mut on)).inner;
         if changed {
             acts.push(Act::SetPrivate(on));
         }
@@ -3272,7 +3307,8 @@ impl RustCord {
         // What the channel has now. A change that is saved by now, or whose
         // role or member is gone from the list, isn't one any more.
         let saved = |id: Id| ch.permission_overwrites.iter().find(|o| o.id == id).map_or((0, 0), |o| (o.allow_bits(), o.deny_bits()));
-        st.ow_edits.retain(|d| rows.iter().any(|r| r.id == d.id) && (d.allow, d.deny) != saved(d.id));
+        let sent: Vec<Id> = st.ow_edits.iter().map(|d| d.id).filter(|id| st.sends_overwrite(*id)).collect();
+        st.ow_edits.retain(|d| rows.iter().any(|r| r.id == d.id) && ((d.allow, d.deny) != saved(d.id) || sent.contains(&d.id)));
         let sel = st.ow_sel.filter(|s| rows.iter().any(|r| r.id == *s)).unwrap_or(g);
         let mut draft = st.ow_edits.iter().find(|d| d.id == sel).cloned().unwrap_or_else(|| {
             let (allow, deny) = saved(sel);
@@ -3401,7 +3437,7 @@ impl RustCord {
                                     if let Some(s) = tri(ui, t, egui::Id::new(("ss_tri", p.bit)), state) {
                                         let (allow, deny) = tri_set(d.allow, d.deny, p.bit, s);
                                         let changed = OwDraft { allow, deny, ..d.clone() };
-                                        if denies_yourself(&self.store, ch, &changed, p.bit) {
+                                        if denies_yourself(&self.store, ch, &st.ow_edits, &changed, p.bit) {
                                             st.modal = Some(Modal::OwnPermission { name: label.clone() });
                                         } else {
                                             *d = changed;
@@ -4510,6 +4546,11 @@ mod tests {
         assert!(st.dirty());
         st.keep_overwrite(d(11, 0, 0), (0, 0));
         assert_eq!(st.ow_edits, [d(10, 4, 1)], "set back by hand");
+        // Set back while the change is on its way: that is one more to save.
+        st.keep_overwrite(d(11, 0, 8), (0, 0));
+        st.pending.push(("sent".into(), Pending::SaveOverwrite(d(10, 4, 1), vec![d(11, 0, 8)])));
+        st.keep_overwrite(d(11, 0, 0), (0, 0));
+        assert_eq!(st.ow_edits, [d(10, 4, 1), d(11, 0, 0)]);
         st.reset();
         assert!(!st.dirty());
     }
@@ -4527,12 +4568,27 @@ mod tests {
         store.my_roles.insert(g, vec![Id(600)]);
         let mut ch: Channel = serde_json::from_value(json!({ "id": "20", "guild_id": "500", "type": 0 })).unwrap();
         let deny = |id: Id, bit: u64| OwDraft { id, kind: 0, allow: 0, deny: bit };
-        assert!(denies_yourself(&store, &ch, &deny(g, send), send));
-        assert!(!denies_yourself(&store, &ch, &deny(Id(601), send), send), "a role you don't have");
-        // Allowed by a role of yours, @everyone may lose it.
-        put_overwrite(&mut ch, &OwDraft { id: Id(600), kind: 0, allow: send, deny: 0 });
-        assert!(!denies_yourself(&store, &ch, &deny(g, send), send));
-        assert!(denies_yourself(&store, &ch, &deny(g, view), view));
+        let allow = |id: Id, bit: u64| OwDraft { id, kind: 0, allow: bit, deny: 0 };
+        let mods = Id(600);
+        assert!(denies_yourself(&store, &ch, &[], &deny(g, send), send));
+        assert!(!denies_yourself(&store, &ch, &[], &deny(Id(601), send), send), "a role you don't have");
+        // Allowed by a role of yours, saved or not yet, @everyone may lose it.
+        assert!(!denies_yourself(&store, &ch, &[allow(mods, send)], &deny(g, send), send));
+        put_overwrite(&mut ch, &allow(mods, send));
+        assert!(!denies_yourself(&store, &ch, &[], &deny(g, send), send));
+        assert!(denies_yourself(&store, &ch, &[], &deny(g, view), view));
+        // Not both: the role's, and then @everyone's.
+        assert!(denies_yourself(&store, &ch, &[deny(mods, 0)], &deny(g, send), send));
+        assert!(denies_yourself(&store, &ch, &[deny(g, send)], &deny(mods, 0), send));
+
+        // What lets you stay in the channel is sent first.
+        let mut changes = vec![deny(g, view), deny(Id(601), view), allow(mods, view)];
+        assert_eq!(next_overwrite(&store, &ch, &mut changes), Some(deny(Id(601), view)));
+        assert_eq!(next_overwrite(&store, &ch, &mut changes), Some(allow(mods, view)));
+        assert_eq!(next_overwrite(&store, &ch, &mut changes), None, "refused, the other would shut you out");
+        put_overwrite(&mut ch, &allow(mods, view));
+        assert_eq!(next_overwrite(&store, &ch, &mut changes), Some(deny(g, view)));
+        assert_eq!(next_overwrite(&store, &ch, &mut changes), None);
     }
 
     #[test]
