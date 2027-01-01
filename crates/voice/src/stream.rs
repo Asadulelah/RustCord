@@ -5,7 +5,7 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: H.264 only (no H.265/AV1 negotiation); diagnostics removed; heartbeat
+// RustCord changes: H.264, and VP8 for watching (no H.265/AV1 negotiation); diagnostics removed; heartbeat
 // round trips reported; capture failures end the stream with their reason; RustCord's TLS
 // connector and DAVE group helper; larger UDP socket buffers; statistics for the app.
 // Signaling order, pacing, RTX/NACK, PLI, receiver and transport-wide feedback, sink wants
@@ -258,9 +258,10 @@ fn stream_codecs(sending: bool, receiving: bool) -> Vec<Value> {
     }
     codecs
 }
-fn h264_selected(data: &Value) -> bool {
+/// Whether Discord chose a codec RustCord has: it sends H.264 only, and plays VP8 too.
+fn codec_available(data: &Value, watching: bool) -> bool {
     data["video_codec"].as_str().is_some_and(|codec| {
-        codec.eq_ignore_ascii_case("H264") || codec.eq_ignore_ascii_case("VP8")
+        codec.eq_ignore_ascii_case("H264") || watching && codec.eq_ignore_ascii_case("VP8")
     })
 }
 
@@ -1268,7 +1269,7 @@ pub(crate) async fn run_stream(
                                 if encryption.is_some() || udp.is_none() || discovering {
                                     return Err("Unexpected stream session description");
                                 }
-                                if !h264_selected(data) {
+                                if !codec_available(data, video.is_none()) {
                                     return Err("Discord selected an unavailable stream codec");
                                 }
                                 if data["mode"].as_str() != Some(MODE) {
@@ -1300,7 +1301,7 @@ pub(crate) async fn run_stream(
                                 if encryption.is_none() {
                                     return Err("Stream codec update preceded session description");
                                 }
-                                if data.get("video_codec").is_some() && !h264_selected(data) {
+                                if data.get("video_codec").is_some() && !codec_available(data, video.is_none()) {
                                     return Err("Discord selected an unavailable stream codec");
                                 }
                             }

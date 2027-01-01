@@ -389,23 +389,21 @@ impl Vp8Assembler {
         if self.started && timestamp != self.timestamp {
             self.lost = true;
             self.reset_frame();
-            self.timestamp = timestamp;
             self.started = false;
         }
-        if !self.started {
-            if !start {
-                self.broken = true;
-                self.lost = true;
-            }
+        let gap = self
+            .next_sequence
+            .is_some_and(|expected| expected != sequence);
+        if self.started {
+            self.broken |= gap;
+        } else {
+            // This packet says whether a picture starts with it. What is missing before one
+            // that does isn't a part of it (a keyframe after a loss is still whole).
             self.started = true;
             self.timestamp = timestamp;
+            self.broken = !start;
         }
-        if self
-            .next_sequence
-            .is_some_and(|expected| expected != sequence)
-        {
-            self.broken = true;
-        }
+        self.lost |= gap;
         self.next_sequence = Some(sequence.wrapping_add(1));
         if !self.broken {
             if self.frame.len() + body.len() > MAX_FRAME_BYTES {
@@ -734,7 +732,7 @@ impl Receivers {
             return None;
         };
         let now = Instant::now();
-        source.codec = if rtp.payload_type == crate::crypto::VP8_PAYLOAD_TYPE {
+        let codec = if rtp.payload_type == crate::crypto::VP8_PAYLOAD_TYPE {
             VideoCodec::Vp8
         } else {
             VideoCodec::H264
@@ -747,6 +745,7 @@ impl Receivers {
             timestamp: rtp.timestamp,
             marker: rtp.marker,
             rotation: rtp.rotation,
+            codec,
             payload: rtp.payload,
         };
         let taken = source.window.push(packet, recovered, now);
@@ -790,11 +789,10 @@ impl Receivers {
             let ssrc = *ssrc;
             let user = *user;
             let mut frame = None;
-            let codec = source.codec;
             loop {
                 let (packet, expired) = source.window.pop(now);
                 if expired {
-                    if codec == VideoCodec::Vp8 {
+                    if source.codec == VideoCodec::Vp8 {
                         source.vp8_assembler = Vp8Assembler {
                             lost: true,
                             ..Vp8Assembler::default()
@@ -811,7 +809,20 @@ impl Receivers {
                 };
                 // Senders repeat it on keyframes and changes only: it holds until the next.
                 source.rotation = packet.rotation.unwrap_or(source.rotation);
-                frame = if codec == VideoCodec::Vp8 {
+                // Another codec from here on, which starts with a keyframe. (Only a packet in
+                // its turn says so: one that comes late is from before.)
+                if packet.codec != source.codec && !packet.payload.is_empty() {
+                    source.codec = packet.codec;
+                    source.assembler = Assembler {
+                        lost: true,
+                        ..Assembler::default()
+                    };
+                    source.vp8_assembler = Vp8Assembler {
+                        lost: true,
+                        ..Vp8Assembler::default()
+                    };
+                }
+                frame = if source.codec == VideoCodec::Vp8 {
                     source.vp8_assembler.push(
                         packet.sequence,
                         packet.timestamp,
@@ -830,6 +841,7 @@ impl Receivers {
                     break;
                 }
             }
+            let codec = source.codec;
             let (lost, timestamp) = if codec == VideoCodec::Vp8 {
                 (
                     std::mem::take(&mut source.vp8_assembler.lost),
@@ -1283,8 +1295,8 @@ impl Backend {
                 }
             }
             Self::Vp8(decoder) => {
-                let _ = keyframe;
-                match decoder.decode(data) {
+                const FAILED: &str = "The VP8 decoder could not decode the picture";
+                let decode = || match decoder.decode(data) {
                     Ok(Some(picture)) => deliver(&Planes {
                         width: picture.width as usize,
                         height: picture.height as usize,
@@ -1298,8 +1310,11 @@ impl Backend {
                         },
                     }),
                     Ok(None) => Ok(()),
-                    Err(_) => Err("VP8 decoder could not decode the picture"),
-                }
+                    Err(_) => Err(FAILED),
+                };
+                // The picture comes from somebody else: whatever it does to the decoder (which
+                // is replaced after an error) mustn't end this thread.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).unwrap_or(Err(FAILED))
             }
         }
     }
@@ -2139,6 +2154,167 @@ mod tests {
             assert_eq!((frame.width, frame.height), size, "{rotation} quarter turns");
             assert_eq!(frame.bytes.len(), 96 * 64 * 4);
         }
+    }
+
+    /// Six pictures of 64 by 48, a moving test pattern that libvpx encoded.
+    fn vp8_pattern() -> Vec<&'static [u8]> {
+        let file = vp8_decoder::ivf::IvfReader::new(include_bytes!("../testdata/pattern.vp8.ivf")).unwrap();
+        file.map(|frame| frame.unwrap().data).collect()
+    }
+
+    /// A VP8 picture in packets of up to `size` bytes, described as Chrome does: with the
+    /// picture's number in two bytes, and the one of its base layer.
+    fn vp8_packets(sequence: u16, picture: u16, data: &[u8], size: usize) -> Vec<Rtp> {
+        let last = data.len().div_ceil(size) - 1;
+        let packet = |(at, part): (usize, &[u8])| {
+            let number = (0x8000 | picture).to_be_bytes();
+            let described = [&[if at == 0 { 0x90 } else { 0x80 }, 0xc0, number[0], number[1], 7], part].concat();
+            let mut rtp = Rtp::video(700, sequence.wrapping_add(at as u16), u32::from(picture) * 3000, at == last, &described);
+            rtp.payload_type = crate::crypto::VP8_PAYLOAD_TYPE;
+            rtp
+        };
+        data.chunks(size).enumerate().map(packet).collect()
+    }
+
+    #[test]
+    fn vp8_descriptors_of_any_length_are_taken_off() {
+        for (packet, expected) in [
+            (&[0x10, 1, 2][..], Some((true, &[1, 2][..]))),
+            // A later part of the picture, or of another partition.
+            (&[0x00, 1], Some((false, &[1]))),
+            (&[0x11, 1], Some((false, &[1]))),
+            // The picture's number in one byte or two, the base layer's, the temporal layer's.
+            (&[0x90, 0x80, 0x05, 1], Some((true, &[1]))),
+            (&[0x90, 0x80, 0x85, 6, 1], Some((true, &[1]))),
+            (&[0x90, 0xf0, 0x85, 6, 7, 8, 1], Some((true, &[1]))),
+            (&[0x90, 0x10, 8, 1], Some((true, &[1]))),
+            (&[0x90, 0x00, 1], Some((true, &[1]))),
+            // Cut short.
+            (&[], None),
+            (&[0x90], None),
+            (&[0x90, 0x80], None),
+            (&[0x90, 0x80, 0x85], None),
+            (&[0x90, 0xf0, 0x85, 6, 7], None),
+        ] {
+            assert_eq!(strip_vp8_descriptor(packet), expected, "{packet:x?}");
+        }
+    }
+
+    #[test]
+    fn a_vp8_picture_is_whole_or_not_shown() {
+        let pictures = vp8_pattern();
+        let mut assembler = Vp8Assembler::default();
+        let mut push = |packets: &[Rtp]| {
+            let of = |rtp: &Rtp| assembler.push(rtp.sequence, rtp.timestamp, rtp.marker, &rtp.payload);
+            let whole: Vec<_> = packets.iter().filter_map(of).collect();
+            (whole, std::mem::take(&mut assembler.lost))
+        };
+        let first = vp8_packets(65534, 1, pictures[0], 300);
+        assert_eq!(first.len(), 4);
+        assert_eq!(push(&first), (vec![pictures[0].to_vec()], false));
+        assert_eq!(push(&vp8_packets(2, 2, pictures[1], 100)), (vec![pictures[1].to_vec()], false));
+        // A packet of it is missing, whichever it is. (That the last one is, only the next
+        // picture tells.)
+        for missing in 0..3 {
+            let at = 5 + 3 * missing as u16;
+            let mut packets = vp8_packets(at, 3 + missing as u16, pictures[2], 100);
+            assert_eq!(packets.len(), 3);
+            packets.remove(missing);
+            assert_eq!(push(&packets), (vec![], missing < 2), "{missing}");
+        }
+        // The next one is whole: what was lost before it isn't its. (That something was lost
+        // is known, so that only a keyframe is taken.)
+        assert_eq!(push(&vp8_packets(20, 9, pictures[0], 300)), (vec![pictures[0].to_vec()], true));
+        assert_eq!(push(&vp8_packets(24, 10, pictures[1], 300)), (vec![pictures[1].to_vec()], false));
+    }
+
+    #[test]
+    fn a_stream_goes_over_to_another_codec_in_its_turn() {
+        let mut receivers = Receivers::default();
+        receivers.announce(7, 700).unwrap();
+        let picture = vp8_pattern()[0];
+        let mut packets = vp8_packets(1, 1, picture, 300);
+        let late = packets.pop().unwrap();
+        let next = late.sequence + 1;
+        for rtp in packets {
+            assert!(receivers.receive(rtp).is_none());
+        }
+        // The first picture in H.264 overtakes the end of the last one in VP8.
+        assert!(receivers.push_timed(700, next, 9000, true, &[0x65, 1]).is_none());
+        let last = receivers.receive(late).unwrap();
+        assert_eq!((last.codec, last.data.as_slice()), (VideoCodec::Vp8, picture));
+        assert_eq!(receivers.pop_timed().map(|first| first.codec), Some(VideoCodec::H264));
+        // And back.
+        for rtp in vp8_packets(next + 1, 2, picture, 5000) {
+            assert_eq!(receivers.receive(rtp).map(|first| first.codec), Some(VideoCodec::Vp8));
+        }
+    }
+
+    #[test]
+    fn a_vp8_stream_is_shown_as_it_was_encoded() {
+        let mut decoder = Backend::new(Tier::Vp8).unwrap();
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut add = |rows: &[u8], stride: usize, width: usize, height: usize| {
+            for byte in rows.chunks(stride).take(height).flat_map(|row| &row[..width]) {
+                hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
+            }
+        };
+        for picture in vp8_pattern() {
+            decoder
+                .decode(picture, false, &mut |planes| {
+                    planes.validate()?;
+                    assert_eq!((planes.width, planes.height), (64, 48));
+                    let Chroma::Planar { u, v, u_stride, v_stride } = planes.chroma else { unreachable!() };
+                    add(planes.y, planes.y_stride, 64, 48);
+                    add(u, u_stride, 32, 24);
+                    add(v, v_stride, 32, 24);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        // (The same as ffmpeg makes of them.)
+        assert_eq!(hash, 0xbe3d_2145_a928_9a61);
+
+        // From its packets to the picture on the screen; what is damaged only costs itself.
+        let sink = Output::new(|| {});
+        let (queue, lost) = spawn_decoder(sink.clone()).unwrap();
+        let mut receivers = Receivers::default();
+        receivers.announce(7, 700).unwrap();
+        let mut sequence = 1;
+        for (number, picture) in (1..).zip(vp8_pattern()) {
+            for rtp in vp8_packets(sequence, number, picture, 400) {
+                sequence += 1;
+                let Some(received) = receivers.receive(rtp) else { continue };
+                assert_eq!((received.codec, received.data.as_slice()), (VideoCodec::Vp8, picture));
+                let keyframe = number == 1;
+                assert!(offer(&queue, Encoded { user: 7, data: received.data, keyframe, rotation: 0, codec: received.codec }).unwrap());
+                sync(&queue);
+            }
+        }
+        let frame = sink.latest().unwrap();
+        assert_eq!((frame.width, frame.height, frame.seq), (64, 48, 6));
+        let stats = sink.stats.snapshot();
+        assert_eq!((stats.codec, stats.width, stats.height), ("VP8", 64, 48));
+        let send = |data: Vec<u8>, keyframe| {
+            assert!(offer(&queue, Encoded { user: 7, data, keyframe, rotation: 0, codec: VideoCodec::Vp8 }).unwrap());
+            sync(&queue);
+        };
+        send(vec![0x11; 40], false);
+        assert_eq!(*lost.lock().unwrap(), [7]);
+        send(vp8_pattern()[1].to_vec(), false);
+        assert_eq!(sink.latest().unwrap().seq, 6);
+        send(vp8_pattern()[0].to_vec(), true);
+        assert_eq!(sink.latest().unwrap().seq, 7);
+        // The same streamer goes on in H.264.
+        for _ in 0..SILENT_LIMIT {
+            assert!(offer(&queue, Encoded { user: 7, data: keyframe(96, 64), keyframe: true, rotation: 0, codec: VideoCodec::H264 }).unwrap());
+            sync(&queue);
+            if sink.latest().unwrap().width == 96 {
+                break;
+            }
+        }
+        assert_eq!(sink.latest().unwrap().width, 96);
+        assert_eq!(sink.stats.snapshot().codec, "H264");
     }
 
     #[test]

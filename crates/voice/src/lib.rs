@@ -1401,7 +1401,7 @@ impl VoiceHandle {
     }
 
     /// Watch someone's Go Live: decode H.264 (Media Foundation with DXVA where available,
-    /// else its software decoder, else OpenH264) to RGBA (at most 2560 wide) and play the
+    /// else its software decoder, else OpenH264) or VP8 (what a browser on Linux sends) to RGBA (at most 2560 wide) and play the
     /// stream's audio through this call's speakers (while the call runs and is not
     /// deafened). `wake` is called (from any thread) on every new frame. Returns at once;
     /// failures arrive as `StreamEvent::Disconnected`.

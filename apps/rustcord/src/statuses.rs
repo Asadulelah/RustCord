@@ -34,11 +34,15 @@ impl Statuses {
     }
 
     /// A presence without a stamp is live: it shows until a newer one comes.
+    /// (One older than what the same server said before changes nothing.)
     pub fn put(&mut self, user: Id, from: Option<Id>, at: Option<u64>, presence: Presence) {
         if presence.status == "offline" && !self.0.contains_key(&user) {
             return;
         }
         let copies = self.0.entry(user).or_default();
+        if copies.iter().any(|c| c.from == from && at.is_some_and(|at| at < c.at)) {
+            return;
+        }
         copies.retain(|c| c.from != from);
         match at {
             Some(at) => copies.push(Copy { from, at, presence }),
@@ -150,6 +154,16 @@ mod tests {
         assert_eq!(shown(&p), "idle");
         p.put(SOMEONE, None, None, is("offline"));
         assert_eq!(shown(&p), "offline");
+    }
+
+    #[test]
+    fn an_older_status_from_the_same_server_changes_nothing() {
+        let mut p = Statuses::default();
+        p.put(SOMEONE, A, Some(10), is("online"));
+        p.put(SOMEONE, A, Some(9), is("offline"));
+        assert_eq!(shown(&p), "online");
+        p.put(SOMEONE, A, Some(10), is("idle"));
+        assert_eq!(shown(&p), "idle");
     }
 
     #[test]

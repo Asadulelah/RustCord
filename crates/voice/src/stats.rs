@@ -196,13 +196,14 @@ impl Counters {
             rates.update(current);
             (rates.fps, rates.kbps)
         };
+        let engine = self.engine();
         crate::StreamStats {
-            codec: "H264",
+            codec: if engine == Engine::Vp8 { "VP8" } else { "H264" },
             width: self.width.load(Ordering::Relaxed),
             height: self.height.load(Ordering::Relaxed),
             fps,
             bitrate_kbps: kbps,
-            engine: self.engine().name(),
+            engine: engine.name(),
             dropped: self.dropped.load(Ordering::Relaxed),
             late: self.late.load(Ordering::Relaxed),
             keyframe_requests: self.keyframe_requests.load(Ordering::Relaxed),

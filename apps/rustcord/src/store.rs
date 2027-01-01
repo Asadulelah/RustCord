@@ -3141,9 +3141,12 @@ impl Store {
         // of your own acks too, up to seconds after you read the channel.)
         let pings = self.fresh_pings.entry(ch).or_default();
         pings.retain(|p| id.is_some_and(|id| *p > id));
-        rs.mentions = match v["mention_count"].as_u64().filter(|_| manual) {
-            Some(n) => n as u32,
-            None => pings.len() as u32,
+        // (Discord may say how many are left: for a manual ack that is it, else
+        // newer ones may have come since.)
+        let left = v["mention_count"].as_u64().map(|n| n as u32);
+        rs.mentions = match left.filter(|_| manual) {
+            Some(n) => n,
+            None => left.unwrap_or(0).max(pings.len() as u32),
         };
         if pings.is_empty() {
             self.fresh_pings.remove(&ch);
