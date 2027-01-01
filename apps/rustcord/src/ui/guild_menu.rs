@@ -1529,7 +1529,7 @@ pub(super) fn paint_check(ui: &Ui, t: &Theme, b: Rect, on: bool) {
 
 /// Discord's menu radio: 20 px. Off: the checkbox's faint fill and grey
 /// edge; on: brand fill with an 8 px white dot.
-fn paint_radio(ui: &Ui, t: &Theme, c: Pos2, on: bool) {
+pub(super) fn paint_radio(ui: &Ui, t: &Theme, c: Pos2, on: bool) {
     let p = ui.painter();
     if on {
         p.circle_filled(c, 10.0, t.accent);

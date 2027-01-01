@@ -1730,6 +1730,19 @@ pub struct Component {
     /// Channel menus: the kinds of channel they offer (empty: any).
     #[serde(deserialize_with = "null_default")]
     pub channel_types: Vec<u8>,
+    /// Menus of people, roles or channels: what is picked to begin with.
+    #[serde(deserialize_with = "null_default")]
+    pub default_values: Vec<DefaultValue>,
+}
+
+/// A person, role or channel a menu has picked to begin with.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DefaultValue {
+    pub id: Id,
+    /// "user", "role" or "channel".
+    #[serde(rename = "type")]
+    pub kind: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

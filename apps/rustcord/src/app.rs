@@ -701,6 +701,9 @@ pub struct RustCord {
     pub bot_modal: Option<crate::ui::interactions::BotModal>,
     /// The open select menu of a message, by where it is drawn.
     pub open_select: Option<egui::Id>,
+    /// What you picked in an app's menu, by message and menu: shown until the
+    /// app changes the message or doesn't answer, as in Discord's client.
+    pub menu_picks: HashMap<(Id, String), Vec<discord::model::SelectOption>>,
     pub search_input: String,
     /// The list of filters under the search box.
     pub search_suggest: crate::ui::search::SearchSuggest,
@@ -1401,6 +1404,7 @@ impl RustCord {
             interaction_failed: None,
             bot_modal: None,
             open_select: None,
+            menu_picks: Default::default(),
             search_input: String::new(),
             search_suggest: Default::default(),
             search_sent: None,
@@ -2217,6 +2221,7 @@ impl RustCord {
         self.interaction_failed = None;
         self.bot_modal = None;
         self.open_select = None;
+        self.menu_picks = Default::default();
         self.inbox = None;
         self.gif_picker = None;
         self.custom_status_dialog = None;
@@ -3632,6 +3637,7 @@ impl RustCord {
             "AUTH_SESSION_CHANGE" => self.auth_session = d["auth_session_id_hash"].as_str().map(String::from),
             "MESSAGE_UPDATE" => {
                 let (Some(channel), Some(id)) = (Id::from_value(&d["channel_id"]), Id::from_value(&d["id"])) else { return };
+                self.menu_picks.retain(|(m, _), _| *m != id);
                 self.saved.message_updated(channel, id, &d);
                 // (The copies forum cards, pins, search and the inbox show.)
                 self.other_copies_mut(channel, id, |m| m.apply_partial(&d));
@@ -3682,6 +3688,7 @@ impl RustCord {
     }
 
     fn delete_message_locally(&mut self, channel: Id, id: Id) {
+        self.menu_picks.retain(|(m, _), _| *m != id);
         let action = match self.store.message_mut(channel, id) {
             Some(msg) => self.rencord.message_delete(msg),
             None => return,

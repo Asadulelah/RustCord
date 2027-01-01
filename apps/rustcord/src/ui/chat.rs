@@ -154,10 +154,11 @@ pub enum UiAction {
     /// "Connect Spotify": Settings, Connections.
     OpenConnections,
     /// A bot button / select menu was used.
-    Interact { channel: Id, msg: Id, component_type: u8, custom_id: String, values: Option<Vec<String>> },
-    /// Open / close a bot's select menu.
-    /// Open or close a message's select menu (its [`RustCord::open_select`]).
-    ToggleSelect(egui::Id),
+    Interact { channel: Id, msg: Id, component_type: u8, custom_id: String, values: Option<Vec<discord::model::SelectOption>> },
+    /// Open a message's select menu, or close it if it is the open one (its
+    /// [`RustCord::open_select`]).
+    OpenSelect(egui::Id),
+    CloseSelect(egui::Id),
     /// "Dismiss message" on a reply only you can see.
     Dismiss { channel: Id, msg: Id },
     /// Vote in a poll (an empty list takes your votes back).
@@ -3000,7 +3001,8 @@ impl RustCord {
             }
             UiAction::AutoMod { guild, clear_raid: false } => self.open_server_settings(guild),
             UiAction::Interact { channel, msg, component_type, custom_id, values } => self.start_interaction(channel, msg, component_type, custom_id, values),
-            UiAction::ToggleSelect(menu) => self.open_select = Some(menu).filter(|m| self.open_select != Some(*m)),
+            UiAction::OpenSelect(menu) => self.open_select = Some(menu),
+            UiAction::CloseSelect(menu) => self.open_select = self.open_select.filter(|open| *open != menu),
             UiAction::Dismiss { channel, msg } => {
                 self.store.remove_message(channel, msg);
             }

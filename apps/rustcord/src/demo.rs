@@ -849,6 +849,21 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
         ] }]);
         return v;
     }
+    if content.starts_with("[[menus]]") {
+        // An app's menus: for several picks, for one, and for people.
+        let mut v = message(id, channel, author, "Pick your colours, your job and your crew.");
+        let option = |label: &str, emoji: &str| json!({ "label": label, "value": label.to_lowercase(), "emoji": { "name": emoji } });
+        let mut colours = json!([option("Red", "🟥"), option("Orange", "🟧"), option("Yellow", "🟨"), option("Green", "🟩"), option("Blue", "🟦")]);
+        colours[0]["default"] = json!(true);
+        v["components"] = json!([
+            { "type": 1, "components": [{ "type": 3, "custom_id": "colours", "placeholder": "Up to three colours", "min_values": 0, "max_values": 3, "options": colours }] },
+            { "type": 1, "components": [{ "type": 3, "custom_id": "job", "placeholder": "Your job", "options": [
+                { "label": "Captain", "value": "captain", "description": "Steers the crab." }, { "label": "Cook", "value": "cook", "description": "Feeds it." },
+            ] }] },
+            { "type": 1, "components": [{ "type": 5, "custom_id": "crew", "placeholder": "Your crew", "max_values": 3, "default_values": [{ "id": FERRIS.to_string(), "type": "user" }] }] },
+        ]);
+        return v;
+    }
     if content.starts_with("[[gifv]]") {
         // A GIF link, as Discord embeds it: a looping MP4 clip ("gifv").
         let link = "https://giphy.com/gifs/xT9IgG50Fb7Mi0prBC";
@@ -1643,6 +1658,27 @@ fn demo_form(channel: Id) -> Value {
     })
 }
 
+/// "picks": a form with everything there is to pick from: menus for options
+/// and people, circles, boxes, and one box of its own.
+fn demo_picks(channel: Id) -> Value {
+    let options = |names: &[&str]| names.iter().map(|n| json!({ "label": n, "value": n.to_lowercase() })).collect::<Value>();
+    let mut sizes = options(&["Small", "Medium", "Large"]);
+    sizes[1]["description"] = json!("Fits most rocks, and the occasional bucket that somebody left on the beach.");
+    let mut extras = options(&["Hat", "Scarf", "Boots"]);
+    extras[0]["default"] = json!(true);
+    json!({
+        "id": "2", "custom_id": "picks", "title": "Your crab", "channel_id": channel.to_string(),
+        "application": { "id": BOT.to_string(), "name": "Rencord Bot", "icon": null },
+        "components": [
+            { "type": 18, "label": "Colours", "description": "Two or three.", "component": { "type": 3, "custom_id": "colours", "required": true, "min_values": 2, "max_values": 3, "options": options(&["Red", "Orange", "Yellow", "Green", "Blue"]) } },
+            { "type": 18, "label": "Friends", "component": { "type": 5, "custom_id": "friends", "required": false, "max_values": 2, "default_values": [{ "id": FERRIS.to_string(), "type": "user" }] } },
+            { "type": 18, "label": "Size", "component": { "type": 21, "custom_id": "size", "required": false, "options": sizes } },
+            { "type": 18, "label": "Extras", "description": "Up to two.", "component": { "type": 22, "custom_id": "extras", "max_values": 2, "options": extras } },
+            { "type": 18, "label": "It may pinch", "description": "Only when it is hungry.", "component": { "type": 23, "custom_id": "pinch" } },
+        ],
+    })
+}
+
 /// What Discord would answer to looking up the demo's gifts: (status, body).
 fn gift_lookup(code: &str) -> (u16, Value) {
     let nitro = |uses: u64| {
@@ -1939,8 +1975,10 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                         reply["type"] = json!(19);
                         dispatch(&em, "MESSAGE_CREATE", reply);
                     }
-                    if out.content.trim().eq_ignore_ascii_case("form") {
-                        dispatch(&em, "INTERACTION_MODAL_CREATE", demo_form(out.channel_id));
+                    match out.content.trim() {
+                        "form" => dispatch(&em, "INTERACTION_MODAL_CREATE", demo_form(out.channel_id)),
+                        "picks" => dispatch(&em, "INTERACTION_MODAL_CREATE", demo_picks(out.channel_id)),
+                        _ => {}
                     }
                 });
             }
@@ -2186,6 +2224,21 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             // Who reacted (the reaction tooltip).
             Command::Api { tag, .. } if tag.starts_with("remove-attachment:") => {
                 em.emit(Event::Api { tag, result: Ok(json!({})) });
+            }
+            // A button, menu or form of an app: it says what it was sent.
+            Command::Api { tag, path, body: Some(body), .. } if path == "/interactions" && matches!(body["type"].as_u64(), Some(3 | 5)) => {
+                em.emit(Event::Api { tag, result: Ok(Value::Null) });
+                let (em, ids, state) = (em.clone(), ids.clone(), state.clone());
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(600)).await;
+                    dispatch(&em, "INTERACTION_SUCCESS", json!({ "nonce": body["nonce"] }));
+                    let channel = body["channel_id"].as_str().and_then(|c| c.parse().ok()).unwrap_or(C_GENERAL);
+                    let data = &body["data"];
+                    let said = if data["components"].is_array() { &data["components"] } else { &data["values"] };
+                    let v = message(ids.next(), channel, BOT, &format!("{}: `{said}`", data["custom_id"].as_str().unwrap_or_default()));
+                    state.remember(&v);
+                    dispatch(&em, "MESSAGE_CREATE", v);
+                });
             }
             // Rencord Bot's /remind: its suggestions come back by the gateway a
             // moment later, as Discord sends them; running it posts the bot's answer.
