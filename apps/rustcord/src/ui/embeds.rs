@@ -1789,6 +1789,8 @@ impl RustCord {
             if picked.is_empty() {
                 super::paint_text_emoji(ui, &p, pos2(x, rect.center().y), placeholder, font.clone(), t.text_muted.gamma_multiply(fade));
             }
+            // (A person's picture and the like: smaller where there can be several.)
+            let px = if most_picks(c) > 1 { 16.0 } else { 24.0 };
             for (i, o) in picked.iter().enumerate() {
                 if x + 22.0 > end {
                     break;
@@ -1796,6 +1798,8 @@ impl RustCord {
                 if let Some(url) = o.emoji.as_ref().and_then(emoji_url) {
                     super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, rect.center().y), vec2(22.0, 22.0)), egui::Image::new(url).tint(Color32::WHITE.gamma_multiply(fade)));
                     x += 30.0;
+                } else if listed && self.menu_picture(ui, channel, c.kind, o, Rect::from_center_size(pos2(x + px / 2.0, rect.center().y), vec2(px, px)), fade, None) {
+                    x += px + 8.0;
                 }
                 let name = if i + 1 < picked.len() { format!("{},", o.label) } else { o.label.clone() };
                 x = super::paint_text_emoji(ui, &p, pos2(x, rect.center().y), &name, font.clone(), t.text_normal.gamma_multiply(fade)).right() + 5.0;
@@ -1813,9 +1817,14 @@ impl RustCord {
         }
         let options: &[SelectOption] = choices.as_deref().map_or(&c.options, |v| v.as_slice());
         let (several, full) = (most_picks(c) > 1, picked.len() >= most_picks(c));
-        // The list: 8 px from the box, at most 282 px tall.
-        let row_h = |o: &SelectOption| if o.description.is_some() { 56.0 } else { 40.0 };
-        let list_h = (options.iter().map(row_h).sum::<f32>().max(40.0) + 2.0).min(282.0);
+        // The list: 8 px from the box, at most 282 px tall; five people, roles
+        // or channels.
+        let row_h = |o: &SelectOption| match &o.description {
+            _ if listed => 44.0,
+            Some(_) => 56.0,
+            None => 40.0,
+        };
+        let list_h = (options.iter().map(row_h).sum::<f32>().max(40.0) + 2.0).min(if listed { 222.0 } else { 282.0 });
         let below = rect.bottom() + 8.0 + list_h <= ui.ctx().screen_rect().bottom() - 8.0;
         let pos = if below { pos2(rect.left(), rect.bottom() + 8.0) } else { pos2(rect.left(), rect.top() - 8.0 - list_h) };
         let order = ui.layer_id().order.max(egui::Order::Foreground);
@@ -1832,7 +1841,7 @@ impl RustCord {
                         ui.set_width(w - 2.0);
                         if options.is_empty() {
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                            ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, crate::i18n::tr("No results found."), FontId::proportional(14.0), t.text_muted);
+                            ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("No results found."), FontId::proportional(16.0), t.text_muted);
                         }
                         for o in options {
                             let on = picked.iter().any(|p| p.value == o.value);
@@ -1843,20 +1852,35 @@ impl RustCord {
                             if on || (resp.hovered() && !waits) {
                                 ui.painter().rect_filled(r, 0.0, t.bg_hover);
                             }
-                            let mut x = r.left() + 8.0;
+                            let pad = if listed { 12.0 } else { 8.0 };
+                            let mut x = r.left() + pad;
                             if let Some(url) = o.emoji.as_ref().and_then(emoji_url) {
                                 super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, r.center().y), vec2(22.0, 22.0)), egui::Image::new(url).tint(Color32::WHITE.gamma_multiply(fade)));
                                 x += 30.0;
+                            } else if listed {
+                                let ground = if on || (resp.hovered() && !waits) { super::over(t.bg_floating, t.bg_hover) } else { t.bg_floating };
+                                if self.menu_picture(ui, channel, c.kind, o, Rect::from_center_size(pos2(x + 12.0, r.center().y), vec2(24.0, 24.0)), fade, Some(ground)) {
+                                    x += 32.0;
+                                }
                             }
                             // (Several people, roles or channels have a box each.)
                             let boxed = several && listed;
-                            let p = ui.painter_at(Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - if on || boxed { 36.0 } else { 8.0 }, r.bottom())));
-                            let ty = if o.description.is_some() { r.top() + 17.0 } else { r.center().y };
-                            super::paint_text_emoji(ui, &p, pos2(x, ty), &o.label, bold_font(14.0), t.header_primary.gamma_multiply(fade));
-                            if let Some(d) = &o.description {
-                                super::paint_text_emoji(ui, &p, pos2(x, r.top() + 39.0), d, FontId::proportional(14.0), t.text_muted.gamma_multiply(fade));
+                            let p = ui.painter_at(Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - if on || boxed { pad + 28.0 } else { pad }, r.bottom())));
+                            if listed {
+                                let (font, ink) = if on { (crate::style::medium(16.0), t.text_normal) } else { (FontId::proportional(16.0), if resp.hovered() { t.text_normal } else { t.interactive_normal }) };
+                                let name = super::paint_text_emoji(ui, &p, pos2(x, r.center().y), &o.label, font, ink.gamma_multiply(fade));
+                                if let Some(u) = self.menu_person(channel, c.kind, o) {
+                                    let tag = crate::streamer::tag(u, crate::streamer::Identifiable::Auto);
+                                    p.text(pos2(name.right() + 6.0, r.center().y), Align2::LEFT_CENTER, tag, FontId::proportional(14.0), t.text_muted.gamma_multiply(fade));
+                                }
+                            } else {
+                                let ty = if o.description.is_some() { r.top() + 17.0 } else { r.center().y };
+                                super::paint_text_emoji(ui, &p, pos2(x, ty), &o.label, bold_font(14.0), t.header_primary.gamma_multiply(fade));
+                                if let Some(d) = &o.description {
+                                    super::paint_text_emoji(ui, &p, pos2(x, r.top() + 39.0), d, FontId::proportional(14.0), t.text_muted.gamma_multiply(fade));
+                                }
                             }
-                            let cc = pos2(r.right() - 20.0, r.center().y);
+                            let cc = pos2(r.right() - pad - 10.0 - if listed { 0.0 } else { 2.0 }, r.center().y);
                             if boxed {
                                 super::guild_menu::paint_check(ui, t, Rect::from_center_size(cc, vec2(20.0, 20.0)), on);
                             } else if on {
@@ -2050,6 +2074,45 @@ impl RustCord {
         found.into_iter().map(|(_, label, id)| choice(label, id)).collect()
     }
 
+    /// Whom an entry of a people menu (`kind`, see [`RustCord::menu_choices`])
+    /// stands for; none for a role or a channel.
+    fn menu_person(&self, channel: Id, kind: u8, o: &SelectOption) -> Option<&discord::model::User> {
+        let id = Id(o.value.parse().ok()?);
+        (matches!(kind, 5 | 7) && self.menu_role(channel, id).is_none()).then(|| self.store.users.get(&id)).flatten()
+    }
+
+    fn menu_role(&self, channel: Id, id: Id) -> Option<&discord::model::Role> {
+        let guild = self.store.channels.get(&channel)?.guild_id?;
+        self.store.guilds.get(&guild)?.guild.roles.iter().find(|r| r.id == id)
+    }
+
+    /// The picture before an entry of a people, role or channel menu, as in
+    /// Discord's: their avatar (with their status on `ground`, the row's
+    /// colour), the role's icon or a shield in its colour, the channel's
+    /// symbol. False for one that isn't known here.
+    #[allow(clippy::too_many_arguments)]
+    fn menu_picture(&self, ui: &Ui, channel: Id, kind: u8, o: &SelectOption, r: Rect, fade: f32, ground: Option<Color32>) -> bool {
+        let Some(id) = o.value.parse().ok().map(Id) else { return false };
+        if kind == 8 {
+            let Some(ch) = self.store.channels.get(&id) else { return false };
+            let glyph = if ch.kind == discord::model::channel_kind::GUILD_CATEGORY { icon::FOLDER } else { super::channel_icon(ch.kind) };
+            super::paint_icon(ui.painter(), r, glyph, self.theme.interactive_normal.gamma_multiply(fade));
+        } else if let Some(u) = self.menu_person(channel, kind, o) {
+            super::paint_avatar(ui, r, Some(super::avatar_uri(u, 64, false)), &o.label);
+            if let Some(ground) = ground {
+                super::paint_status_dot(ui, r.right_bottom() - vec2(3.0, 3.0), 4.0, self.store.dot_status(u.id), ground);
+            }
+        } else if let Some(role) = self.menu_role(channel, id).filter(|_| kind != 5) {
+            match role.icon_url().or_else(|| role.unicode_emoji.as_deref().map(crate::emoji::twemoji_url)) {
+                Some(url) => super::paint_contained(ui, r, egui::Image::new(url).show_loading_spinner(false).tint(Color32::WHITE.gamma_multiply(fade))),
+                None => super::server_settings::shield_user(ui, r, role_ink(role.color).gamma_multiply(fade)),
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// What a menu calls someone: their name in the server it is in, if any.
     fn menu_name(&self, guild: Option<Id>, user: Id) -> Option<String> {
         let nick = guild.and_then(|g| self.store.members.get(&(g, user))).and_then(|m| m.nick.clone());
@@ -2124,9 +2187,13 @@ fn offers_kind(c: &Component, kind: u8) -> bool {
 
 /// A channel's name as menus write it.
 fn channel_label(ch: &discord::model::Channel) -> String {
-    use discord::model::channel_kind;
-    let mark = if channel_kind::is_voice(ch.kind) || ch.kind == channel_kind::GUILD_CATEGORY { "" } else { "#" };
-    format!("{mark}{}", ch.name.as_deref().unwrap_or_default())
+    ch.name.clone().unwrap_or_default()
+}
+
+/// A role's colour for its shield (Discord's grey for one without).
+fn role_ink(color: u32) -> Color32 {
+    let [_, r, g, b] = if color == 0 { 0x99AAB5 } else { color }.to_be_bytes();
+    Color32::from_rgb(r, g, b)
 }
 
 /// An open user, role, mentionable or channel menu (one at a time).

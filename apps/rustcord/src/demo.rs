@@ -850,7 +850,8 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
         return v;
     }
     if content.starts_with("[[menus]]") {
-        // An app's menus: for several picks, for one, and for people.
+        // An app's menus: for several picks, for one, for people, for people
+        // and roles, and for channels.
         let mut v = message(id, channel, author, "Pick your colours, your job and your crew.");
         let option = |label: &str, emoji: &str| json!({ "label": label, "value": label.to_lowercase(), "emoji": { "name": emoji } });
         let mut colours = json!([option("Red", "🟥"), option("Orange", "🟧"), option("Yellow", "🟨"), option("Green", "🟩"), option("Blue", "🟦")]);
@@ -861,6 +862,8 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
                 { "label": "Captain", "value": "captain", "description": "Steers the crab." }, { "label": "Cook", "value": "cook", "description": "Feeds it." },
             ] }] },
             { "type": 1, "components": [{ "type": 5, "custom_id": "crew", "placeholder": "Your crew", "max_values": 3, "default_values": [{ "id": FERRIS.to_string(), "type": "user" }] }] },
+            { "type": 1, "components": [{ "type": 7, "custom_id": "call", "placeholder": "Whom to call" }] },
+            { "type": 1, "components": [{ "type": 8, "custom_id": "place", "placeholder": "Where to meet", "default_values": [{ "id": C_HANGOUT.to_string(), "type": "channel" }] }] },
         ]);
         return v;
     }

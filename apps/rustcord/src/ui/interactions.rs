@@ -365,7 +365,7 @@ impl RustCord {
                     close |= xb.on_hover_cursor(CursorIcon::PointingHand).clicked();
                     ui.add_space(24.0);
 
-                    crate::ui::scroll::vertical().max_height((screen.height() - 280.0).max(160.0)).show(ui, |ui| {
+                    crate::ui::scroll::in_margin(ui, 24.0, crate::ui::scroll::vertical().max_height((screen.height() - 280.0).max(160.0)), |ui| {
                         ui.set_width(w);
                         warning(ui, &t, &modal.app_name);
                         let mut focus = std::mem::take(&mut modal.focus);
