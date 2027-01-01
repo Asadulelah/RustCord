@@ -76,6 +76,7 @@ mod picture_text;
 mod presence;
 mod shortcodes;
 mod spellcheck;
+mod statuses;
 mod hibernate;
 mod highlight;
 mod gifts;
