@@ -12,7 +12,7 @@ use anyhow::{anyhow, Result};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use wreq::cookie::{CookieStore, Jar};
 
@@ -852,7 +852,7 @@ async fn turn(limits: &Limits, route: &str) -> std::result::Result<Option<Connec
 /// Send `req` and read its answer, noting both in the Request Log. A 429
 /// holds the route and gives `None`: send it again.
 async fn answer(limits: &Limits, req: wreq::RequestBuilder, route: &str, trace: &mut Option<Sent>) -> Result<Option<(StatusCode, String)>> {
-    let resp = match req.send().await {
+    let resp = match send(req).await {
         Ok(r) => r,
         Err(e) => {
             let e = api_error(e);
@@ -1023,6 +1023,37 @@ fn with_body(req: wreq::RequestBuilder, method: &Method, body: Option<&Value>) -
     }
 }
 
+/// Sends `req`, and once more over a new connection if the one it went out on
+/// turns out to be gone. That happens without a word when the PC slept or its
+/// network changed, and shows only when nothing answers any more. Chrome does
+/// the same with a request of any kind, so Discord web never hears of it.
+async fn send(req: wreq::RequestBuilder) -> wreq::Result<wreq::Response> {
+    // (None for an upload: its body can only be read once.)
+    let again = req.try_clone();
+    match (req.send().await, again) {
+        (Err(e), Some(again)) if connection_died(&e) => {
+            log::info!("http: a connection to Discord was gone, sending again over a new one ({})", api_error(e));
+            again.send().await
+        }
+        (answer, _) => answer,
+    }
+}
+
+/// Whether the connection a request was out on ended before the answer came.
+/// (No connecting at all, or an answer that takes too long, is something else.)
+fn connection_died(e: &wreq::Error) -> bool {
+    use std::error::Error;
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected, UnexpectedEof};
+    let broken = |io: &std::io::Error| matches!(io.kind(), BrokenPipe | ConnectionAborted | ConnectionReset | NotConnected | UnexpectedEof);
+    let died = |e: &(dyn Error + 'static)| {
+        e.downcast_ref().is_some_and(broken)
+            || e.downcast_ref::<http2::Error>().and_then(http2::Error::get_io).is_some_and(broken)
+            // (The library tells these two only in words.)
+            || matches!(e.to_string().as_str(), "keep-alive timed out" | "connection closed before message completed")
+    };
+    !e.is_connect() && std::iter::successors(e.source(), |e| e.source()).any(died)
+}
+
 /// The page of Discord you have open, as its address on discord.com ("" until
 /// there is one).
 static PAGE: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
@@ -1063,6 +1094,10 @@ fn the_edges(status: StatusCode, answer: &str) -> bool {
     status == StatusCode::FORBIDDEN && !answer.is_empty() && serde_json::from_str::<Value>(answer).ok().is_none_or(|v| v["code"] == INTERNAL_NETWORK_ERROR)
 }
 
+fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The connection to discord.com: over HTTP/2, as every browser's is, until
 /// Discord's edge turns that away; from then on over HTTP/1.1.
 ///
@@ -1073,21 +1108,29 @@ fn the_edges(status: StatusCode, answer: &str) -> bool {
 /// but if that is refused one day too, RustCord goes on working.
 pub(crate) struct Line {
     make: fn(Wire) -> wreq::Client,
-    http2: wreq::Client,
-    http1: OnceLock<wreq::Client>,
+    http2: Mutex<wreq::Client>,
+    http1: Mutex<Option<wreq::Client>>,
     /// HTTP/2 is turned away and HTTP/1.1 isn't.
     over_http1: AtomicBool,
     /// When a request was last turned away over both.
-    over_neither: std::sync::Mutex<Option<Instant>>,
+    over_neither: Mutex<Option<Instant>>,
 }
 
 impl Line {
     fn new(make: fn(Wire) -> wreq::Client) -> Self {
-        Self { make, http2: make(Wire::Http2), http1: OnceLock::new(), over_http1: AtomicBool::new(false), over_neither: Default::default() }
+        Self { make, http2: Mutex::new(make(Wire::Http2)), http1: Default::default(), over_http1: AtomicBool::new(false), over_neither: Default::default() }
     }
 
     fn http1(&self) -> On {
-        (self.http1.get_or_init(|| (self.make)(Wire::Http1)).clone(), Wire::Http1)
+        (locked(&self.http1).get_or_insert_with(|| (self.make)(Wire::Http1)).clone(), Wire::Http1)
+    }
+
+    /// What goes out from now on goes over new connections. Called when the
+    /// old ones are gone as a rule: the PC slept, or the gateway's connection
+    /// answers no more. (Chrome closes all of its own then.)
+    pub(crate) fn renew(&self) {
+        *locked(&self.http2) = (self.make)(Wire::Http2);
+        *locked(&self.http1) = None;
     }
 
     /// What the next request goes out on.
@@ -1095,7 +1138,7 @@ impl Line {
         if self.over_http1.load(Relaxed) {
             self.http1()
         } else {
-            (self.http2.clone(), Wire::Http2)
+            (locked(&self.http2).clone(), Wire::Http2)
         }
     }
 
@@ -1113,7 +1156,7 @@ impl Line {
         }
         let said = serde_json::from_str::<Value>(answer).ok();
         let edges = the_edges(status, answer);
-        let mut over_neither = self.over_neither.lock().unwrap_or_else(|e| e.into_inner());
+        let mut over_neither = locked(&self.over_neither);
         match wire {
             Wire::Http2 if edges && over_neither.is_none_or(|at| at.elapsed() > PAUSE) => return Some(self.http1()),
             Wire::Http1 if edges => *over_neither = Some(Instant::now()),
@@ -1418,7 +1461,7 @@ async fn page_request_once(req: &PageRequest, method: &Method, url: &reqwest::Ur
         Some(body) => builder.body(body.clone()),
         None => bodyless(builder, method),
     };
-    let resp = match builder.send().await {
+    let resp = match send(builder).await {
         Ok(r) => r,
         Err(e) => {
             let e = api_error(e);
@@ -1657,7 +1700,7 @@ impl Http {
                 req = req.header("X-Failed-Requests", unreached.to_string());
             }
             let sent = Instant::now();
-            let resp = match with_body(req, method, body.as_ref()).send().await {
+            let resp = match send(with_body(req, method, body.as_ref())).await {
                 Ok(r) => r,
                 // Connection hiccup: retry reads once or twice, report writes.
                 Err(e) if *method == Method::GET && attempt < 2 => {
@@ -2969,6 +3012,64 @@ mod tests {
         // HEADERS, over with this frame, with a priority: after nothing else, alone, as heavy as a request of a page's code.
         assert_eq!((request[3], request[4], &request[5..9], &request[9..14]), (1, 0x25, &[0, 0, 0, 1][..], &[0x80, 0, 0, 0, 219][..]));
         assert_eq!(&request[14..16], [0x82, 0x41], "GET, then the host");
+    }
+
+    /// Answer the first `requests` over the next connection to `listener`, then
+    /// read nothing more that comes over it: it stays open, and dead.
+    async fn answer_then_die(listener: &tokio::net::TcpListener, requests: usize, after: Duration) -> impl Sized {
+        let mut on = http2::server::handshake(listener.accept().await.unwrap().0).await.unwrap();
+        for _ in 0..requests {
+            let (_, mut answer) = on.accept().await.unwrap().unwrap();
+            // (Pings are answered meanwhile.)
+            let _ = tokio::time::timeout(after, on.accept()).await;
+            answer.send_response(http::Response::builder().status(204).body(()).unwrap(), true).unwrap();
+        }
+        // (Until the last answer is out.)
+        let _ = tokio::time::timeout(Duration::from_millis(100), on.accept()).await;
+        on
+    }
+
+    /// A connection that died without a word (the PC slept, the network
+    /// changed) costs no message: it goes out again over a new one. One that
+    /// was cut off doesn't either. An answer that only takes long is waited for.
+    #[tokio::test]
+    async fn a_dead_connection_costs_no_message() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/v9/channels/1/messages", listener.local_addr().unwrap());
+        let post = |client: &wreq::Client| send(with_body(client.post(&url), &Method::POST, Some(&json!({ "content": "hi", "nonce": "1" }))));
+        let status = |answer: wreq::Result<wreq::Response>| answer.unwrap().status().as_u16();
+
+        let client = browser_client(Wire::Http2).http2_only().no_proxy().build().unwrap();
+        let (slow, dead) = tokio::join!(post(&client), answer_then_die(&listener, 1, Duration::from_millis(2500)));
+        assert_eq!(status(slow), 204);
+        let (again, _) = tokio::join!(post(&client), answer_then_die(&listener, 1, Duration::ZERO));
+        assert_eq!(status(again), 204);
+        drop(dead);
+
+        let client = browser_client(Wire::Http1).no_proxy().build().unwrap();
+        let cut_off = async {
+            answer_one(&listener, "").await;
+            answer_one(&listener, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await
+        };
+        assert_eq!(status(tokio::join!(post(&client), cut_off).0), 204);
+        // Nobody there at all isn't a connection that died.
+        drop(listener);
+        assert!(!connection_died(&post(&client).await.unwrap_err()));
+    }
+
+    /// After the PC slept, requests go over new connections from the start.
+    #[tokio::test]
+    async fn a_line_can_begin_anew() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let line = Line::new(|wire| browser_client(wire).http2_only().no_proxy().build().unwrap());
+        let (first, _dead) = tokio::join!(line.now().0.get(&url).send(), answer_then_die(&listener, 1, Duration::ZERO));
+        assert_eq!(first.unwrap().status(), 204);
+        line.renew();
+        let asked = Instant::now();
+        let (second, _) = tokio::join!(line.now().0.get(&url).send(), answer_then_die(&listener, 1, Duration::ZERO));
+        assert_eq!(second.unwrap().status(), 204);
+        assert!(asked.elapsed() < Duration::from_secs(1), "it waited for the old connection");
     }
 
     /// When Discord's edge won't have HTTP/2, what it turned away is asked
