@@ -569,6 +569,28 @@ impl LruTextures {
     }
 }
 
+/// The picture at `uri` in another size, if one is loaded already: the
+/// biggest. It stands in while the size that is wanted is on its way.
+pub fn other_size(uri: &str) -> Option<SizedTexture> {
+    let mut cache = TEXTURES.get()?.cache.lock().expect("textures");
+    // (A clip has frames, and a stand-in of its own.)
+    let others = cache.iter_mut().filter(|((other, _), tex)| tex.frame.is_none() && same_picture(uri, other));
+    let (_, tex) = others.max_by_key(|(_, tex)| tex.handle.size())?;
+    (tex.used, tex.seen) = (Instant::now(), Instant::now());
+    Some(SizedTexture::from_handle(&tex.handle))
+}
+
+/// Whether two addresses are the same file's: Discord's servers make copies of
+/// one in the size and format that the address asks for.
+fn same_picture(a: &str, b: &str) -> bool {
+    fn parts(uri: &str) -> (&str, impl Iterator<Item = &str>) {
+        let (file, asked) = uri.split_once('?').unwrap_or((uri, ""));
+        (file, asked.split('&').filter(|p| !matches!(p.split('=').next(), Some("" | "width" | "height" | "size" | "format" | "quality"))))
+    }
+    let ((file_a, rest_a), (file_b, rest_b)) = (parts(a), parts(b));
+    file_a == file_b && rest_a.eq(rest_b)
+}
+
 /// A playing clip has moved on to frame `idx` (see `video::show_pictures`):
 /// writes it into the textures that show the clip.
 pub fn show_picture(clip: &str, idx: usize, image: impl FnOnce() -> Arc<egui::ColorImage>) {
@@ -1255,7 +1277,7 @@ mod decode_order_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{addresses, ask, asked_for, fit_of, log_url, shrink_to_cover};
+    use super::{addresses, ask, asked_for, fit_of, log_url, same_picture, shrink_to_cover};
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1268,6 +1290,22 @@ mod tests {
         assert_eq!(came(400, 300), None);
         assert_eq!(came(401, 301), None);
         assert_eq!(asked_for("https://cdn.discordapp.com/attachments/1/2/a.png?ex=1", &image::DynamicImage::new_rgba8(4000, 3000)), None);
+    }
+
+    /// The chat's small copy stands in for the big one, and no other picture does.
+    #[test]
+    fn a_picture_is_known_in_every_size() {
+        let big = "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm=3&format=webp&width=1600&height=1000";
+        assert!(same_picture(big, "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm=3&width=400&height=250"));
+        assert!(same_picture("https://cdn.discordapp.com/avatars/1/a.webp?size=1024", "https://cdn.discordapp.com/avatars/1/a.webp?size=80"));
+        for other in [
+            "https://media.discordapp.net/attachments/1/3/a.png?ex=1&is=2&hm=3&width=400&height=250",
+            "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm=4&width=400&height=250",
+            "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm=3#still",
+            "https://media.discordapp.net/attachments/1/2/a.png",
+        ] {
+            assert!(!same_picture(big, other), "{other}");
+        }
     }
 
     #[test]
