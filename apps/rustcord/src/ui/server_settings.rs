@@ -2095,6 +2095,7 @@ impl RustCord {
 
             let mut cui = ui.new_child(UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
             let key = (st.page, st.role_sel.is_some());
+            super::motion::page(&mut cui, "server_settings", key);
             let mut content_scroll = crate::ui::scroll::vertical().id_salt(("ss_content", key)).auto_shrink([false, false]).drag_to_scroll(false);
             if st.drawn.replace(key) != Some(key) {
                 content_scroll = content_scroll.vertical_scroll_offset(0.0);

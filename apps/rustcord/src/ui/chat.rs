@@ -279,6 +279,9 @@ struct InView {
     pass: u64,
     since: f64,
     shown: bool,
+    /// Since when it shows what it shows: its messages fade in when it's opened, or when they
+    /// take the stand-ins' place.
+    fresh: f64,
 }
 
 /// How long a chat that has just been opened waits for its newest messages
@@ -2140,12 +2143,20 @@ impl RustCord {
             Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't open the thread: {error}", &[("error", &e)]), true),
             None => {}
         }
+        // Pages fade in as they take each other's place. (A chat's messages do so by themselves,
+        // under a header that stays as it is.)
+        let home = self.current_guild.is_none() && (self.friends_open || self.current_channel.is_none());
+        let forum = self.current_channel.filter(|_| !home).and_then(|c| self.store.channels.get(&c)).is_some_and(|c| channel_kind::is_forum(c.kind));
+        let page = (self.discover.is_some(), home, self.requests_open, self.store_page.map(|p| p as u8), self.current_channel.filter(|_| forum));
+        if self.discover.is_some() || home || forum {
+            super::motion::page(ui, "main", page);
+        }
         if self.discover.is_some() {
             self.discover_ui(ui);
             return;
         }
         let t = self.theme.clone();
-        if self.current_guild.is_none() && (self.friends_open || self.current_channel.is_none()) {
+        if home {
             if self.requests_open {
                 self.message_requests_ui(ui);
             } else if let Some(page) = self.store_page {
@@ -3655,13 +3666,16 @@ impl RustCord {
         // messages are here.
         let (pass, time, in_view_id) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time), egui::Id::new(("chat_in_view", ch.0)));
         let was = ui.data(|d| d.get_temp::<InView>(in_view_id)).filter(|v| v.pass + 1 >= pass);
-        let mut in_view = was.unwrap_or(InView { pass, since: time, shown: false });
+        let mut in_view = was.unwrap_or(InView { pass, since: time, shown: false, fresh: time });
         let goes_back = self.scroll_restore.get().is_some_and(|r| r.0 == ch);
         let outdated = if goes_back { cm.from_cache.is_some() } else { self.store.is_behind(ch) };
         let waits = !in_view.shown && outdated && cm.loading() && self.conn == crate::app::ConnState::Online && time - in_view.since < WAIT_FOR_NEWEST;
         in_view.pass = pass;
-        in_view.shown |= cm.loaded && !waits;
+        if cm.loaded && !waits && !in_view.shown {
+            (in_view.shown, in_view.fresh) = (true, time);
+        }
         ui.data_mut(|d| d.insert_temp(in_view_id, in_view));
+        super::motion::fade_in(ui, in_view.fresh);
         let without;
         let cm = if waits {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(WAIT_FOR_NEWEST - (time - in_view.since) + 0.01));

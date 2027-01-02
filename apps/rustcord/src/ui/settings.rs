@@ -1243,6 +1243,7 @@ impl RustCord {
             let content = Rect::from_min_max(pos2(side.right(), modal.top() + 50.0), pos2(modal.right() - 4.0, modal.bottom() - 1.0));
             ui.data_mut(|d| d.insert_temp(tops_id(), Vec::<f32>::new()));
             let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
+            super::motion::page(&mut cui, "settings", (self.settings_tab as u8, standing));
             // (Account Standing's page scrolls on its own, from the top.)
             crate::ui::scroll::vertical().id_salt(("settings_content", self.settings_tab as u8, standing)).auto_shrink([false, false]).show(&mut cui, |ui| {
                 let col = if plugins { 920.0_f32 } else { 696.0 }.min(content.width() - 56.0);

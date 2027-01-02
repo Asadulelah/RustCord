@@ -183,6 +183,7 @@ impl Library {
     /// The popup went away.
     pub(super) fn popup_closed(&mut self) {
         (self.tried, self.picking, self.bio_before, self.deleting) = (None, None, None, None);
+        self.name.clear();
     }
 
     pub(crate) fn waits_for(&self, url: &str) -> bool {
@@ -278,7 +279,7 @@ fn colour_box(ui: &mut Ui, t: &Theme, name: &str, value: &mut u32, typed: &mut S
     let id = egui::Id::new(("profile_colour", name));
     let mut changed = false;
     Frame::none().fill(t.input_bg).rounding(8.0).stroke(Stroke::new(1.0_f32, if *open { t.accent } else { t.border_subtle })).inner_margin(Margin::same(6.0)).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
         let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
         super::a11y(&resp, WidgetType::Button, tr(name));
         ui.painter().rect(r.shrink(0.5), 5.0, rgb(*value), Stroke::new(1.0_f32, overlay(0.2)));
@@ -288,7 +289,7 @@ fn colour_box(ui: &mut Ui, t: &Theme, name: &str, value: &mut u32, typed: &mut S
         if !ui.memory(|m| m.has_focus(id)) {
             *typed = format!("#{:06X}", *value);
         }
-        if ui.add(TextEdit::singleline(typed).id(id).frame(false).desired_width(62.0).char_limit(7).font(FontId::proportional(14.0)).text_color(t.text_normal)).changed() {
+        if ui.add(TextEdit::singleline(typed).id(id).frame(false).desired_width(58.0).char_limit(7).font(FontId::proportional(14.0)).text_color(t.text_normal)).changed() {
             if let Some(colour) = hex(typed) {
                 *value = colour;
                 changed = true;
@@ -463,8 +464,9 @@ impl RustCord {
         let tried = library.tried.filter(|_| ui.memory(|m| m.focused().is_none()));
         let mut own = tried.or(worn).or(shown).unwrap_or([BRAND, BRAND]);
         let mut changed = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+        // (The buttons go under the colours in languages with longer words for them.)
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(8.0);
             for (i, name) in ["Primary", "Accent"].into_iter().enumerate() {
                 let mut open = library.picking == Some(i);
                 changed |= colour_box(ui, t, name, &mut own[i], &mut library.typed[i], &mut open);
@@ -811,6 +813,8 @@ impl RustCord {
         let Some(saved) = self.profile_editor.library.saved.iter().flatten().find(|(other, _)| other == id).map(|(_, s)| s.clone()) else { return };
         let guild = self.profile_editor.guild;
         let (nitro, by) = (self.full_nitro(), self.theme_by());
+        // (What can't be had isn't missed where the profile has it already.)
+        let (style_now, theme_now) = (self.profile_editor.draft.style.clone(), self.profile_editor.draft.theme);
         let mut left_out = false;
         for (which, picture) in saved.pictures.iter().enumerate() {
             let now = self.picture_now(which);
@@ -832,7 +836,7 @@ impl RustCord {
             self.profile_editor.draft.set_picture(which, change);
         }
         let limit = BIO_LIMIT - if by == ThemeBy::Bio && saved.theme.is_some() { hidden::HIDDEN } else { 0 };
-        left_out |= (saved.theme.is_some() && by == ThemeBy::Nobody) || (saved.style.is_some() && !nitro);
+        left_out |= (saved.theme.is_some() && saved.theme != theme_now && by == ThemeBy::Nobody) || (saved.style.is_some() && saved.style != style_now && !nitro);
         let can_name = guild.is_none_or(|g| self.store.guild_perms(g) & discord::model::permissions::CHANGE_NICKNAME != 0);
         self.profile_editor.draft.fill_in(saved_into_draft(&saved, guild, nitro, by, can_name, limit));
         self.profile_editor.library.used = Some(id.to_string());
