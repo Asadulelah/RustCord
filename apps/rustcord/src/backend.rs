@@ -248,6 +248,8 @@ pub enum Command {
     /// Who READY tells Rich Presence programs they talk to. They can connect
     /// from then on; `Null` closes the pipe again.
     RpcUser(serde_json::Value),
+    /// You join a party of this application's game: it's told the secret.
+    JoinGame { app: Id, secret: String },
     /// AI apps can connect to RustCord from now on, or no longer (see `mcp`).
     Mcp(bool),
     /// The games' Rich Presence activities now (application ID, RPC activity):
@@ -1279,7 +1281,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // Rich Presence: the local discord-ipc pipe, and the games' activities as
     // they go into your presence (with a generation so a slow lookup can't
     // overwrite a newer update).
-    let rpc_user: crate::rpc::SharedUser = std::sync::Arc::new(std::sync::Mutex::new(serde_json::Value::Null));
+    let mut rpc = crate::rpc::Pipe::default();
     // "Listening to Spotify" (beside the games' activities), the token it is read with
     // (None: Spotify isn't connected or doesn't show as status; looked up again later)
     // and whether a look is under way.
@@ -1311,7 +1313,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // Picture URLs Discord didn't take as external assets: not asked for again
     // (a game repeating them would otherwise repeat the request each update).
     let rpc_assets_failed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>> = Default::default();
-    let mut rpc_server: Option<tokio::task::JoinHandle<()>> = None;
 
     // Friend-list changes, one at a time and paced (see `relationship_queue`).
     let rel_queue = {
@@ -1793,19 +1794,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
             }
             Command::Mcp(on) => mcp.set(on, &base),
-            Command::RpcUser(user) => {
-                if user.is_null() {
-                    if let Some(server) = rpc_server.take() {
-                        server.abort();
-                    }
-                } else if rpc_server.is_none() {
-                    // (It outlives the session it's started in.)
-                    let (user, em) = (rpc_user.clone(), base.clone());
-                    rpc_server = Some(tokio::spawn(crate::rpc::serve(user, move |e| em.emit(Event::Rpc(e)))));
-                }
-                if let Ok(mut u) = rpc_user.lock() {
-                    *u = user;
-                }
+            // (It outlives the session it's started in.)
+            Command::RpcUser(user) => rpc.set(user, &base),
+            Command::JoinGame { app, secret } => {
+                let told = rpc.join(&app.to_string(), &secret);
+                log::info!("game: {}", if told { "told which party to join" } else { "gone before it could be told which party to join" });
             }
             Command::RpcActivities(list) => {
                 let gen = rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;

@@ -1423,7 +1423,7 @@ fn ferris_song() -> Value {
 /// game invite in #links is for), on desktop, Xbox, PlayStation and phones.
 fn corro_game() -> Value {
     json!({ "type": 0, "name": "Crab Rave Racing", "application_id": "1400000000000000001", "details": "Desert Circuit",
-        "party": { "id": "crab-party", "size": [2, 4] }, "timestamps": { "start": crate::app::now_ms() - 1_500_000 },
+        "party": { "id": "crab-party", "size": [2, 4] }, "flags": 2, "session_id": "corros-pc", "timestamps": { "start": crate::app::now_ms() - 1_500_000 },
         "supported_platforms": ["desktop", "xbox", "ps5", "android", "ios"] })
 }
 
@@ -1943,10 +1943,16 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
     // "Show that I use RustCord", as the pretend registry last heard it.
     let mut registry_share = true;
     let mut mcp = crate::mcp::server::Server::default();
+    // `RUSTCORD_DEV_GAMES=yes`: games on this PC can connect.
+    let games = crate::diagnostics::dev_var("RUSTCORD_DEV_GAMES").is_ok_and(|v| v == "yes");
+    let mut rpc = crate::rpc::Pipe::default();
 
     while let Some(cmd) = rx.recv().await {
         match cmd {
             Command::Mcp(on) => mcp.set(on, &em),
+            Command::RpcUser(user) if games => rpc.set(user, &em),
+            Command::JoinGame { app, secret } => drop(rpc.join(&app.to_string(), &secret)),
+            Command::Api { tag, path, .. } if path.starts_with("/users/") && path.contains("/sessions/corros-pc/activities/") => em.emit(Event::Api { tag, result: Ok(json!({ "secret": "the-crabs-secret" })) }),
             Command::Login { .. } => {
                 em.emit(Event::Gateway(GatewayEvent::Connecting));
                 sleep(Duration::from_millis(300)).await;

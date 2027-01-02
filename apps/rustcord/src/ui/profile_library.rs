@@ -459,7 +459,9 @@ impl RustCord {
         ui.add_space(8.0);
         title(ui, t, "Your Own Colors");
         let library = &mut self.profile_editor.library;
-        let mut own = worn.or(shown).unwrap_or([BRAND, BRAND]);
+        // (The one pointed at is on the card: these are its colours then.)
+        let tried = library.tried.filter(|_| ui.memory(|m| m.focused().is_none()));
+        let mut own = tried.or(worn).or(shown).unwrap_or([BRAND, BRAND]);
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -586,8 +588,9 @@ impl RustCord {
     }
 
     /// "Saved Profiles": this one can be kept under a name, and a click on
-    /// one fills in the draft. Returns true once one is clicked.
-    pub(super) fn saved_menu(&mut self, ui: &mut Ui, t: &Theme) -> bool {
+    /// one fills in the draft. Returns true once one is clicked. `opened`:
+    /// the popup has just come up.
+    pub(super) fn saved_menu(&mut self, ui: &mut Ui, t: &Theme, opened: bool) -> bool {
         let Some(folder) = folder() else { return true };
         let library = &mut self.profile_editor.library;
         if library.saved.is_none() {
@@ -613,19 +616,23 @@ impl RustCord {
                 ui.add(TextEdit::singleline(&mut library.name).id(id).frame(false).desired_width(room - 16.0).char_limit(40).hint_text(RichText::new(tr("Name")).color(t.text_muted)).font(FontId::proportional(14.0)).text_color(t.text_normal))
             });
             save = button.show(ui, t).clicked() || (typed.inner.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+            if opened {
+                typed.inner.request_focus();
+            }
         });
         ui.add_space(6.0);
         note(ui, t, tr("Everything the card shows, pictures included. It's kept on this computer only."));
-        ui.add_space(12.0);
 
         let mut used = None;
         let mut delete = None;
         let list = library.saved.as_deref().unwrap_or_default();
         if !list.is_empty() {
+            ui.add_space(12.0);
             title(ui, t, "Saved Profiles");
         }
         let deleting = &mut library.deleting;
-        super::scroll::in_margin(ui, 8.0, super::scroll::vertical().id_salt("saved_profiles").max_height(300.0), |ui| {
+        let room = (list.len() as f32 * 60.0 - 4.0).clamp(0.0, 300.0);
+        super::scroll::in_margin(ui, 8.0, super::scroll::vertical().id_salt("saved_profiles").max_height(room), |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             for (id, saved) in list {
                 let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());

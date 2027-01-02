@@ -57,6 +57,7 @@ mod emoji;
 mod emoji_data;
 mod features;
 mod file_dialog;
+mod game_join;
 mod games;
 mod live_picture;
 mod login_view;

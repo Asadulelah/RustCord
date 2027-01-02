@@ -286,6 +286,8 @@ pub const BIO_LIMIT: usize = 190;
 
 /// How wide the library's popups are, and the one of what you own.
 const LIBRARY_W: f32 = 328.0;
+/// From the tiles to the card.
+const CARD_GAP: f32 = 24.0;
 
 /// What a bio carries unseen (Rencord's FakeProfileThemes).
 #[derive(Clone, Copy, Debug, Default)]
@@ -532,6 +534,12 @@ pub(super) fn preview_picture(ctx: &egui::Context, upload: super::crop::Upload) 
     Picture { data: upload.data_uri.into(), uri, animated }
 }
 
+/// Where a wide popup starts to end 8 px before the card, whose left edge is
+/// at `card`.
+fn beside_card(card: f32) -> f32 {
+    card - 8.0 - (LIBRARY_W + 18.0)
+}
+
 /// A tile's heading, with Discord's Nitro mark on the ones that need it.
 fn tile_title(ui: &mut Ui, t: &Theme, title: &str, nitro: bool) {
     ui.add_space(16.0);
@@ -710,8 +718,7 @@ impl RustCord {
         }
 
         const SIDE: f32 = 232.0;
-        const GAP: f32 = 24.0;
-        let card_w = (ui.available_width() - SIDE - GAP).clamp(300.0, 400.0);
+        let card_w = (ui.available_width() - SIDE - CARD_GAP).clamp(300.0, 400.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let switched = ui
@@ -722,7 +729,7 @@ impl RustCord {
                 .inner;
             // (Not once the dropdown has moved on to another profile.)
             if !switched {
-                ui.add_space(GAP);
+                ui.add_space(CARD_GAP);
                 ui.vertical(|ui| {
                     ui.set_width(card_w);
                     self.profile_editor_card(ui, card_w, &mut shown.profile, shown.banner.as_deref(), &shown.avatar);
@@ -958,7 +965,7 @@ impl RustCord {
             }
         });
 
-        if let Some((which, at)) = open {
+        if let Some((which, mut at)) = open {
             // As in Discord: a server's profile needs Nitro throughout; your
             // main one for the name style, theme and banner. (The theme's
             // popup says so itself, and what else there is.)
@@ -966,6 +973,10 @@ impl RustCord {
             if needs_nitro && !self.full_nitro() {
                 self.toast(crate::i18n::tr("You need Nitro to change this."), true);
             } else {
+                // (Themes are tried on the card: it stays in sight.)
+                if which == Tile::Theme {
+                    at.x = at.x.min(beside_card(ui.max_rect().right() + CARD_GAP));
+                }
                 self.profile_editor.picker = Some((which, at + vec2(0.0, 4.0), ui.ctx().cumulative_pass_nr()));
             }
         }
@@ -995,8 +1006,9 @@ impl RustCord {
             }
         }
         let mut done = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        let first = ctx.cumulative_pass_nr() <= opened + 1;
         let wide = collectible || matches!(which, Tile::Theme | Tile::Bio | Tile::Saved);
-        let area = egui::Area::new(egui::Id::new("profile_editor_picker")).order(Order::Tooltip).fixed_pos(at).constrain(true).show(ctx, |ui| {
+        let area = egui::Area::new(egui::Id::new("profile_editor_picker")).order(Order::Tooltip).fixed_pos(at).constrain_to(ctx.screen_rect().shrink(8.0)).show(ctx, |ui| {
             Frame::none().fill(t.bg_floating).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::same(8.0)).show(ui, |ui| {
                 ui.set_width(if wide { LIBRARY_W } else { 232.0 });
                 match which {
@@ -1005,7 +1017,7 @@ impl RustCord {
                     Tile::NameStyle => self.name_style_menu(ui, t),
                     Tile::Decoration | Tile::Effect | Tile::Nameplate => done |= self.cosmetic_menu(ui, t, which),
                     Tile::Bio => self.bio_menu(ui, t),
-                    Tile::Saved => done |= self.saved_menu(ui, t),
+                    Tile::Saved => done |= self.saved_menu(ui, t, first),
                 }
             });
         });
@@ -1019,7 +1031,7 @@ impl RustCord {
     /// Opens the bio templates beside the card, whose left edge is at `at`.
     pub(super) fn open_bio_templates(&mut self, at: egui::Pos2) {
         let pass = self.ctx.cumulative_pass_nr();
-        self.profile_editor.picker = Some((Tile::Bio, at - vec2(LIBRARY_W + 26.0, 160.0), pass));
+        self.profile_editor.picker = Some((Tile::Bio, pos2(beside_card(at.x), at.y - 160.0), pass));
     }
 
     /// A picture for the draft, with its colours for the themes made of them.

@@ -1642,6 +1642,7 @@ impl RustCord {
         self.do_not_track_was = on;
         if on {
             self.rpc_activities.clear();
+            self.joinable_games.clear();
             // (Now, whatever `sync_rpc_presence`'s limit says.)
             self.rpc_sends.clear();
             // HideActivities clears CustomRPC in the backend too.
@@ -1670,6 +1671,10 @@ impl RustCord {
         let share = self.sharing_activity();
         let mut now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().rev().take(MAX_GAMES).cloned().collect() } else { Vec::new() };
         now.reverse();
+        let (friends, voice_channel) = (self.discord_setting("allow_activity_party_privacy_friends", true), self.discord_setting("allow_activity_party_privacy_voice_channel", true));
+        for (_, activity) in &mut now {
+            crate::rpc::open_to(activity, friends, voice_channel);
+        }
         if self.rpc_sent.as_ref() == Some(&now) {
             self.rpc_due = None;
             return;

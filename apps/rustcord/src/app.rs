@@ -891,6 +891,10 @@ pub struct RustCord {
     pub do_not_track_was: bool,
     /// Games' Rich Presence by connection: (application ID, activity).
     pub rpc_activities: std::collections::BTreeMap<u64, (String, serde_json::Value)>,
+    /// The games that can be told which party to join, by connection.
+    pub joinable_games: std::collections::BTreeMap<u64, Id>,
+    /// The friend's party you're joining (see `crate::game_join`).
+    pub joining_game: Option<crate::game_join::Joining>,
     /// What RustCord last put in your presence, so it's only re-sent when it changes.
     pub rpc_sent: Option<Vec<(String, serde_json::Value)>>,
     /// When games' activities last went out (see `sync_rpc_presence`), and when a
@@ -1513,6 +1517,8 @@ impl RustCord {
             voice_ui: crate::voice_call::VoiceUi::load(),
             soundboard: Default::default(),
             rpc_activities: Default::default(),
+            joinable_games: Default::default(),
+            joining_game: None,
             rpc_sent: None,
             do_not_track_was: false,
             rpc_sends: Default::default(),
@@ -3086,8 +3092,18 @@ impl RustCord {
                     crate::rpc::RpcEvent::Activity { socket, client_id, activity: Some(a) } => {
                         self.rpc_activities.insert(socket, (client_id, a));
                     }
-                    crate::rpc::RpcEvent::Activity { socket, activity: None, .. } | crate::rpc::RpcEvent::Closed { socket } => {
+                    crate::rpc::RpcEvent::Activity { socket, activity: None, .. } => {
                         self.rpc_activities.remove(&socket);
+                    }
+                    crate::rpc::RpcEvent::Joins { socket, client_id, on } => {
+                        match client_id.parse().ok().map(Id).filter(|_| on) {
+                            Some(app) => self.joinable_games.insert(socket, app),
+                            None => self.joinable_games.remove(&socket),
+                        };
+                    }
+                    crate::rpc::RpcEvent::Closed { socket } => {
+                        self.rpc_activities.remove(&socket);
+                        self.joinable_games.remove(&socket);
                     }
                 }
                 self.sync_rpc_presence();
@@ -7596,6 +7612,7 @@ impl eframe::App for RustCord {
             self.want_profile(user, guild, place);
         }
         self.listen_along_tick();
+        self.game_join_tick();
         self.voice_tick();
         self.last_call_tick();
         self.camera_tick();

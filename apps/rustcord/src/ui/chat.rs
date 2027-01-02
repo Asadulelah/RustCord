@@ -156,6 +156,11 @@ pub enum UiAction {
     TextPreviewFull(Attachment, super::text_preview::View),
     /// "Join" on someone's Spotify invite: listen along with them.
     ListenAlong(Id),
+    /// "Join" on a friend's game invite.
+    JoinGame(Box<crate::game_join::Wish>),
+    /// "Invite to Join" on someone's request to join your game (of this
+    /// activity), in this channel.
+    InviteToGame(Id, Box<discord::model::Activity>),
     /// "Connect Spotify": Settings, Connections.
     OpenConnections,
     /// A bot button / select menu was used.
@@ -3063,6 +3068,8 @@ impl RustCord {
                     self.toggle_listen_along(user);
                 }
             }
+            UiAction::JoinGame(wish) => self.join_game(*wish),
+            UiAction::InviteToGame(channel, a) => self.send_activity_invite(channel, discord::model::message_activity::JOIN, &a),
             UiAction::OpenConnections => {
                 self.settings_open = true;
                 self.settings_tab = crate::app::SettingsTab::Connections;
