@@ -400,7 +400,7 @@ pub static CHANGE_SETTINGS: Tool = Tool {
     about: "Changes RustCord's own settings and plugins, for your user alone. The answer says what each was before, so that you can set it back. RustCord asks your user about plugins, themes from the internet, and before something that protects their privacy is turned off.",
     does: Does::Sets,
     discord: false,
-    fields: &[need("changes", Kind::List(&Kind::Object(CHANGE), 30), "One after the other.")],
+    fields: &[need("changes", Kind::List(&Kind::Object(CHANGE), 30), "What to change, one after the other.")],
 };
 
 /// What one change comes to, looked up before any is made.
