@@ -25,7 +25,7 @@ use std::any::Any;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
@@ -265,6 +265,37 @@ struct ConfigFile {
     theme: ThemeConfig,
 }
 
+/// Beside `rencord.json`, the plugins once more. The RustCord without our own plugins uses the
+/// same `rencord.json`, and leaves out the plugins it doesn't have each time it saves.
+fn own_copy(path: &Path) -> PathBuf {
+    path.with_extension("own.json")
+}
+
+/// What [`own_copy`] holds; nothing without a `rencord.json`, which is how everything starts anew.
+fn own_plugins(path: &Path) -> BTreeMap<String, PluginConfig> {
+    if !path.exists() {
+        return BTreeMap::new();
+    }
+    std::fs::read_to_string(own_copy(path)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn write_json(path: &Path, what: &impl Serialize) {
+    match serde_json::to_string_pretty(what) {
+        Ok(json) => {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            // (Beside it first, then in its place: a crash never leaves half a file.)
+            let new = path.with_extension("json.new");
+            let saved = std::fs::write(&new, &json).and_then(|()| std::fs::rename(&new, path)).or_else(|_| std::fs::write(path, &json));
+            if let Err(e) = saved {
+                log::error!("couldn't save Rencord config: {e}");
+            }
+        }
+        Err(e) => log::error!("couldn't serialize Rencord config: {e}"),
+    }
+}
+
 pub struct Rencord {
     /// Safe Mode: no plugin runs, and which ones are on stays saved.
     paused: bool,
@@ -325,12 +356,13 @@ impl Rencord {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        let own = path.as_deref().map(own_plugins).unwrap_or_default();
 
         let entries = plugins::builtin()
             .into_iter()
             .map(|mut plugin| {
                 let meta = plugin.meta();
-                let saved = file.plugins.get(meta.id);
+                let saved = file.plugins.get(meta.id).or_else(|| own.get(meta.id));
                 let settings = PluginSettings::new(
                     plugin.settings(),
                     saved.map(|s| s.settings.clone()).unwrap_or_default(),
@@ -397,20 +429,8 @@ impl Rencord {
                 .collect(),
             theme: self.saved_theme(),
         };
-        match serde_json::to_string_pretty(&file) {
-            Ok(json) => {
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                // (Beside it first, then in its place: a crash never leaves half a file.)
-                let new = path.with_extension("json.new");
-                let saved = std::fs::write(&new, &json).and_then(|()| std::fs::rename(&new, path)).or_else(|_| std::fs::write(path, &json));
-                if let Err(e) = saved {
-                    log::error!("couldn't save Rencord config: {e}");
-                }
-            }
-            Err(e) => log::error!("couldn't serialize Rencord config: {e}"),
-        }
+        write_json(path, &file);
+        write_json(&own_copy(path), &file.plugins);
     }
 
     /// Safe Mode: RustCord's own look until the next start. The theme and
@@ -666,6 +686,36 @@ mod tests {
         assert_eq!(text(&Rencord::load(Some(path.clone()))), "the last one");
         assert!(!path.with_extension("json.new").exists());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn our_own_plugins_outlive_a_save_without_them() {
+        let path = std::env::temp_dir().join(format!("rencord-own-test-{}.json", std::process::id()));
+        let index = |r: &Rencord, id: &str| r.entries().iter().position(|e| e.meta.id == id).expect(id);
+        let _ = std::fs::write(&path, "{}");
+        let mut r = Rencord::load(Some(path.clone()));
+        let (alerts, logger) = (index(&r, "NotifyUserChanges"), index(&r, "MessageLogger"));
+        assert!(!r.entries()[alerts].enabled);
+        r.set_enabled(alerts, true);
+        r.try_setting(alerts, "userIds", SettingValue::Text("42".into()));
+        r.set_enabled(logger, true);
+        r.save();
+
+        // The RustCord without them switches the logger off and saves.
+        let mut file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("saved")).expect("JSON");
+        file["plugins"].as_object_mut().expect("plugins").remove("NotifyUserChanges").expect("it was there");
+        file["plugins"]["MessageLogger"]["enabled"] = false.into();
+        std::fs::write(&path, file.to_string()).expect("written");
+
+        let r = Rencord::load(Some(path.clone()));
+        assert!(r.entries()[alerts].enabled);
+        assert_eq!(r.entries()[alerts].settings.text("userIds"), "42");
+        assert!(!r.entries()[logger].enabled, "what both have goes by the shared file");
+
+        // Without the shared file, everything starts anew.
+        std::fs::remove_file(&path).expect("there");
+        assert!(!Rencord::load(Some(path.clone())).entries()[alerts].enabled);
+        let _ = std::fs::remove_file(own_copy(&path));
     }
 
     #[test]

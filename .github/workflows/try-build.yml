@@ -53,6 +53,35 @@ jobs:
           path: target/release/rustcord.exe
           if-no-files-found: error
 
+      # A build that doesn't open never reaches the daily copy. Before the demo's build, which takes its place.
+      - name: Open it
+        if: matrix.job == 'build'
+        shell: pwsh
+        run: |
+          $env:RUSTCORD_KEEP_OTHERS = '1'
+          $p = Start-Process target\release\rustcord.exe --demo -PassThru
+          Start-Sleep 40
+          New-Item -ItemType Directory open | Out-Null
+          try {
+            Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+            $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $shot = [System.Drawing.Bitmap]::new($b.Width, $b.Height)
+            [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $shot.Save("$PWD\open\screen.png")
+          } catch { "no picture: $_" }
+          Get-ChildItem $env:APPDATA\RustCord -Recurse -Filter '*test*.log' -ErrorAction SilentlyContinue | Copy-Item -Destination open
+          $p.Refresh()
+          if ($p.HasExited) { throw "it closed by itself, exit code $($p.ExitCode)" }
+          "window: '$($p.MainWindowTitle)', answers: $($p.Responding), $([int]($p.WorkingSet64 / 1MB)) MB"
+          if (-not $p.MainWindowHandle -or -not $p.Responding) { throw 'no window that answers' }
+          $p.Kill()
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.job == 'build' && !cancelled()
+        with:
+          name: opened
+          path: open
+
       # The same with the demo's traffic switches, to see alerts happen without an account.
       - name: Build for the demo
         if: matrix.job == 'build'
