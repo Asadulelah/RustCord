@@ -819,7 +819,6 @@ impl VoicePrefs {
         (key != 0).then_some((key, mods))
     }
 
-    #[cfg(windows)]
     pub fn set_toggle_key(&mut self, which: crate::hotkey::Toggle, combo: Option<(u32, u32)>) {
         let (key, mods) = combo.unwrap_or((0, 0));
         match which {

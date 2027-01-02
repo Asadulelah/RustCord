@@ -14,6 +14,7 @@ use super::{paint_avatar, toggle_switch};
 use crate::app::{RustCord, SettingsTab};
 use crate::dates::Clock;
 use crate::hibernate::GameMode;
+use crate::keybinds::TOGGLE_RECORDING;
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use crate::voice_call::InputProfile;
 use eframe::egui::{
@@ -529,8 +530,21 @@ pub(super) fn choice_row(ui: &mut Ui, t: &Theme, id: &str, title: &str, desc: &s
     pick
 }
 
-/// One look at the shortcut being recorded under `id` (egui memory), wherever
-/// the keys are pressed (Windows): the whole of it, once it is let go.
+/// Shown once under the shortcuts, or with the one being recorded.
+fn shortcut_access(ui: &mut Ui, t: &Theme) {
+    #[cfg(target_os = "macos")]
+    {
+        note(ui, t, "Allow RustCord in Input Monitoring to use shortcuts in other apps.");
+        if secondary_button(ui, t, "Open Input Monitoring").clicked() {
+            crate::app_links::input_monitoring();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    note(ui, t, "These shortcuts only work while a RustCord window has the keyboard.");
+}
+
+/// One look at the shortcut being recorded under `id` (egui memory).
+/// The whole shortcut is known once it is let go.
 fn record_shortcut(ui: &Ui, id: egui::Id) -> Option<(u32, u32)> {
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
     let mut recording = ui.data(|d| d.get_temp::<crate::hotkey::Recording>(id)).unwrap_or_default();
@@ -593,8 +607,6 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
     Page { tab, label, icon, subs }
 }
 
-/// egui memory: the toggle keybind (`hotkey::Toggle`) being recorded.
-const TOGGLE_RECORDING: &str = "settings_toggle_recording";
 /// What a shortcut read from the whole system can be.
 const ANY_SHORTCUT: &str = "Press a key, or two together, with or without Shift, Ctrl or Alt, or a side mouse button.";
 
@@ -707,8 +719,8 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::About, 0, &["Update automatically", "Check for new versions", "Get beta updates"]),
 ];
 
-/// System → Custom Keybinds (the shortcuts for any app are Windows only).
-const KEYBINDS: &[&str] = if cfg!(windows) { &["Push to Talk", "Push to Mute", "Toggle Mute", "Toggle Deafen", "Toggle Screen Share", "Toggle Streamer Mode"] } else { &["Push to Talk"] };
+/// System → Custom Keybinds.
+const KEYBINDS: &[&str] = &["Push to Talk", "Push to Mute", "Toggle Mute", "Toggle Deafen", "Toggle Screen Share", "Toggle Streamer Mode"];
 
 /// Those of `tab`: the section and the name.
 fn singles(tab: SettingsTab) -> impl Iterator<Item = (usize, &'static str)> {
@@ -999,7 +1011,7 @@ impl RustCord {
             return;
         }
         if self.settings_tab != SettingsTab::System {
-            crate::keybinds::stop_recording(ctx);
+            crate::keybinds::leave_system(ctx, self.settings_tab == SettingsTab::VoiceVideo && self.voice_ui.prefs.push_to_talk);
         }
         self.api_get_once("us:settings", "/users/@me/settings");
         self.api_get_once("us:me", "/users/@me");
@@ -1018,7 +1030,7 @@ impl RustCord {
         let popup = ctx.memory(|m| m.any_popup_open());
         // (Escape on Rencord Plugins shuts the search's suggestions, clears it
         // or leaves a category first.)
-        let mut close = !dialog && !popup && !(plugins && self.plugin_search.takes_escape(ctx)) && crate::keybinds::recording(ctx).is_none() && ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut close = !dialog && !popup && !(plugins && self.plugin_search.takes_escape(ctx)) && crate::keybinds::recording(ctx).is_none() && !crate::keybinds::recording_custom(ctx) && ctx.input(|i| i.key_pressed(Key::Escape));
         // Dimmed app behind.
         crate::style::backdrop(ctx, "settings_bg", Order::Foreground, 170);
         // Discord: the window sits 40 px inside the app's, 1220 px wide at most
@@ -3340,17 +3352,18 @@ impl RustCord {
         }
 
         section(ui, t, 4, "Custom Keybinds");
-        note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");
+        if crate::hotkey::system_wide() {
+            note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");
+        }
         if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video → Input Mode).", self.voice_ui.prefs.push_to_talk) {
             self.voice_ui.prefs.push_to_talk = v;
             self.voice_ui.changed();
         }
         self.ptt_shortcut_row(ui, t);
-        #[cfg(windows)]
-        {
-            for which in crate::hotkey::Toggle::ALL {
-                self.toggle_keybind_row(ui, t, which);
-            }
+        for which in crate::hotkey::Toggle::ALL {
+            self.toggle_keybind_row(ui, t, which);
+        }
+        if crate::hotkey::system_wide() {
             note(ui, t, "These shortcuts work in any app.");
         }
 
@@ -4100,10 +4113,14 @@ impl RustCord {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, if key == 0 { "Record Keybind" } else { "Edit Keybind" }) };
                 if b.clicked() {
+                    crate::keybinds::stop_recording(ui.ctx());
                     ui.data_mut(|d| {
                         d.insert_temp(rec_id, !recording);
                         d.remove::<crate::hotkey::Before>(rec_id);
                     });
+                    if !recording {
+                        crate::hotkey::begin_recording();
+                    }
                 }
                 ui.add_space(8.0);
                 if key != 0 {
@@ -4113,21 +4130,25 @@ impl RustCord {
                 }
             });
         });
-        if recording {
+        if recording && ui.data(|d| d.get_temp::<bool>(rec_id).unwrap_or(false)) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
             let mut before = ui.data(|d| d.get_temp::<crate::hotkey::Before>(rec_id)).unwrap_or_default();
-            let pressed = crate::hotkey::any_pressed(&mut before).filter(|vk| *vk != 0x1b);
+            let escape = ui.input(crate::hotkey::cancel_recording);
+            let pressed = crate::hotkey::any_pressed(&mut before);
             ui.data_mut(|d| d.insert_temp(rec_id, before));
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                ui.data_mut(|d| d.insert_temp(rec_id, false));
+            if escape || pressed == Some(0x1b) {
+                crate::keybinds::stop_recording(ui.ctx());
             } else if let Some(vk) = pressed {
                 self.voice_ui.prefs.ptt_key = vk;
                 self.voice_ui.changed();
-                ui.data_mut(|d| d.insert_temp(rec_id, false));
+                crate::keybinds::stop_recording(ui.ctx());
             }
         }
         if self.voice_ui.prefs.push_to_talk && self.voice_ui.prefs.ptt_key == 0 {
             note(ui, t, "Until a shortcut is set, RustCord keeps sending while you speak.");
+        }
+        if !crate::hotkey::system_wide() && !self.recording_toggle_key() {
+            shortcut_access(ui, t);
         }
         ui.add_space(8.0);
     }
@@ -4161,9 +4182,8 @@ impl RustCord {
         self.settings_open && self.ctx.data(|d| d.get_temp::<crate::hotkey::Toggle>(egui::Id::new(TOGGLE_RECORDING)).is_some())
     }
 
-    /// One of Custom Keybinds' shortcuts (Windows): a key with or without Shift,
+    /// One of Custom Keybinds' shortcuts: a key with or without Shift,
     /// Ctrl and Alt, or mouse buttons, watched while it is set (`hotkey.rs`).
-    #[cfg(windows)]
     fn toggle_keybind_row(&mut self, ui: &mut Ui, t: &Theme, which: crate::hotkey::Toggle) {
         use crate::hotkey::Toggle;
         let rec_id = egui::Id::new(TOGGLE_RECORDING);
@@ -4189,15 +4209,17 @@ impl RustCord {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, if combo.is_none() { "Record Keybind" } else { "Edit Keybind" }) };
                 if b.clicked() {
+                    crate::keybinds::stop_recording(ui.ctx());
                     ui.data_mut(|d| {
                         d.remove::<Toggle>(taken_id);
                         d.remove::<crate::hotkey::Recording>(rec_id);
-                        if recording {
-                            d.remove::<Toggle>(rec_id);
-                        } else {
+                        if !recording {
                             d.insert_temp(rec_id, which);
                         }
                     });
+                    if !recording {
+                        crate::hotkey::begin_recording();
+                    }
                 }
                 if combo.is_some() && !recording {
                     ui.add_space(8.0);
@@ -4226,7 +4248,10 @@ impl RustCord {
             Toggle::StreamerMode => note(ui, t, "Toggle to enable/disable Streamer Mode."),
             Toggle::Mute | Toggle::Deafen => {}
         }
-        if recording {
+        if recording && ui.data(|d| d.get_temp::<Toggle>(rec_id)) == Some(which) {
+            if !crate::hotkey::system_wide() {
+                shortcut_access(ui, t);
+            }
             note(ui, t, ANY_SHORTCUT);
             let taken = ui.data(|d| d.get_temp::<Toggle>(taken_id));
             if let Some((of, (key, mods))) = taken.and_then(|of| Some((of, self.voice_ui.prefs.toggle_key(of)?))) {
@@ -4234,11 +4259,9 @@ impl RustCord {
                 ui.label(RichText::new(format!("{}: {keys}", crate::i18n::tr(titled(of)))).size(14.0).color(t.danger));
                 ui.add_space(12.0);
             }
-            let escape = ui.input(|i| i.key_pressed(Key::Escape));
-            if escape {
-                ui.data_mut(|d| d.remove::<Toggle>(rec_id));
-            }
-            if let Some(c) = record_shortcut(ui, rec_id).filter(|_| !escape) {
+            if ui.input(crate::hotkey::cancel_recording) {
+                crate::keybinds::stop_recording(ui.ctx());
+            } else if let Some(c) = record_shortcut(ui, rec_id) {
                 // (Another one's shortcut can't be this one's too, nor one
                 // that a press of it would also set off.)
                 let in_the_way = |of: &Toggle| *of != which && self.voice_ui.prefs.toggle_key(*of).is_some_and(|other| crate::hotkey::combos_overlap((*of, other), (which, c)));
@@ -4246,7 +4269,7 @@ impl RustCord {
                     Some(of) => ui.data_mut(|d| d.insert_temp(taken_id, of)),
                     None => {
                         set = Some(Some(c));
-                        ui.data_mut(|d| d.remove::<Toggle>(rec_id));
+                        crate::keybinds::stop_recording(ui.ctx());
                     }
                 }
             }
@@ -4684,7 +4707,7 @@ impl RustCord {
         let activity = if open_mic { "Your microphone stays open: everything it picks up is sent." } else if auto { "RustCord sends while it hears you speak." } else { "RustCord sends while you speak, above the Input Sensitivity level." };
         for (on, title, desc) in [
             (false, "Voice Activity", activity),
-            (true, "Push to Talk", "Your microphone is sent only while you hold the shortcut, in any app."),
+            (true, "Push to Talk", if crate::hotkey::system_wide() { "Your microphone is sent only while you hold the shortcut, in any app." } else { "Your microphone is sent only while you hold the shortcut." }),
         ] {
             if radio_row(ui, t, title, desc, ptt == on) && ptt != on {
                 self.voice_ui.prefs.push_to_talk = on;

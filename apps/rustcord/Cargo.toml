@@ -116,7 +116,7 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # (and the game overlay's windows, src/overlay/x11.rs: shape for clicks going
 # through, randr for the monitors)
-x11rb = { version = "0.13", features = ["screensaver", "shape", "randr"] }
+x11rb = { version = "0.13", features = ["screensaver", "shape", "randr", "xinput"] }
 # What a key types, for the game overlay's message box (at the version the
 # Linux build already has, through winit's Wayland support).
 xkeysym = "0.2"
@@ -152,7 +152,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 # The game overlay (src/overlay/mac.rs): its pictures, AppKit's notices and
 # the main thread's queue, at the versions the macOS build already has.
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFData", "CFString"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage", "CGEvent", "CGEventTypes", "CGEventSource", "CGRemoteOperation"] }
 # macOS' own text reader, for the words in a picture (src/picture_text.rs).
 objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "objc2-core-foundation"] }
 block2 = "0.6.2"

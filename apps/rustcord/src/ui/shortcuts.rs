@@ -884,7 +884,7 @@ impl RustCord {
             }
         }
         // While Settings records a shortcut, its keys belong to the recorder.
-        if self.settings_open && crate::keybinds::recording(ctx).is_some() {
+        if self.settings_open && (crate::keybinds::recording(ctx).is_some() || crate::keybinds::recording_custom(ctx)) {
             return;
         }
         let signed_in = self.screen == Screen::Main && !self.checks.is_up() && !self.account_held();

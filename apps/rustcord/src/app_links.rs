@@ -83,6 +83,12 @@ pub fn microphone_privacy() {
     }
 }
 
+/// The permission to hear a shortcut while another app has the keyboard.
+#[cfg(target_os = "macos")]
+pub fn input_monitoring() {
+    open("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent");
+}
+
 #[cfg(target_os = "linux")]
 fn open(uri: &str) -> bool {
     run(crate::linux::desktop_command("xdg-open"), uri)
