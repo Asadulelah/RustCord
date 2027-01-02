@@ -290,7 +290,8 @@ impl RustCord {
         let average = trf("Your average: {mb}", &[("mb", &shown_mb(saved.mb))]);
         let (title, text) = if !joined {
             let text = if self.ram_board.dropped { "Another PC with this account took your place, or it ran out after a month. Join again to be on the list." } else { "RustCord measures and sends nothing for this until you join." };
-            (tr("You're not on the leaderboard").to_string(), tr(text).to_string())
+            // (The account can be on another system's list.)
+            (tr("This PC isn't on the leaderboard").to_string(), tr(text).to_string())
         } else if self.do_not_track() {
             (tr("Paused").to_string(), tr("The DoNotTrack plugin is on, so RustCord doesn't send your average.").to_string())
         } else if saved.minutes < ENOUGH {

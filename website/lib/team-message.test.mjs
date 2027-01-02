@@ -21,13 +21,14 @@ const withButton = {
       "bcb5e6dc9ea1137a7e6c13bc00800154e19f37111704742b70823a7a00935cc11d3294da928fbce8048eab828c32263748a96b7baf1f6adf6098a39005e6e40e",
   },
 };
-// In a green bar.
+// In a green bar, which says where the button leads.
 const inGreen = {
-  ...good,
-  color: {
-    name: "Green",
+  ...withButton,
+  bar: {
+    color: "Green",
+    server: "123456789012345678",
     signature:
-      "c5cf2b3a108c4fad3a210b70196e2377c31c75d3eb5d827e0f762ca666511924b0a120fb277c7877c6191844a08b708140ea47bf65edbca2ef483804f428390c",
+      "1bb92d0efea5f314aef526c597fcbf11d6df55a26ab0cbacbec39e6428dc7d24ed48d0575b0c13b1bddc9ffbfe32a43b5949129db03c4c037eb6881de914cd0a",
   },
 };
 // A question whether you want to join a server, for the people who aren't in it.
@@ -43,7 +44,7 @@ const question = {
     "36011abd266307fbd4fea7bd1483c636c89229ec239814971bb784c525affdddb52f6475535f255e70051758c6b8a5720f912b47a87329de39f4e9c32e8b8302",
 };
 // The same in the bar.
-const bar = {
+const inBar = {
   ...question,
   question: false,
   signature:
@@ -90,18 +91,22 @@ for (const changed of [
 
 assert.deepEqual(published(inGreen), { message: inGreen });
 for (const changed of [
-  { color: { ...inGreen.color, name: "Red" } },
-  { color: { ...inGreen.color, name: "green" } },
-  { color: { ...inGreen.color, extra: "?" } },
-  { color: { name: "Green" } },
+  { bar: { ...inGreen.bar, color: "Red" } },
+  { bar: { ...inGreen.bar, color: "green" } },
+  { bar: { ...inGreen.bar, server: "123456789012345679" } },
+  { bar: { ...inGreen.bar, server: "" } },
+  { bar: { ...inGreen.bar, server: undefined } },
+  { bar: { ...inGreen.bar, extra: "?" } },
+  { bar: { color: "Green", server: "" } },
+  { bar: "Green" },
+  { bar: null },
   { color: "Green" },
-  { color: null },
 ]) {
   assert.equal(published({ ...inGreen, ...changed }), null, JSON.stringify(changed));
 }
 
 // What leaves people out never stands where versions look that can't leave anybody out.
-for (const one of [question, bar]) assert.deepEqual(published(one), { invitation: one });
+for (const one of [question, inBar]) assert.deepEqual(published(one), { invitation: one });
 for (const changed of [
   { extra: "?" },
   { sent: 1800000001 },
