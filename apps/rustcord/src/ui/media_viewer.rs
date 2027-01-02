@@ -191,7 +191,7 @@ impl RustCord {
             .video
             .as_deref()
             .and_then(|clip| crate::video::current_frame(ctx, &crate::video::shown_key(clip, px.x, px.y), play))
-            .unwrap_or_else(|| super::anim_sized(&v.image, play, Some(px)));
+            .unwrap_or_else(|| super::anim_sized(&v.image, play, Some(px), true));
         let picture = egui::Image::new(uri.clone());
         let loaded = picture.load_for_size(ctx, room.size());
         // Until it is there: the copy you clicked, stretched to its size.

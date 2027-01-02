@@ -303,6 +303,15 @@ impl AddServer {
     }
 }
 
+/// What Discord gets for a new server: what `TEMPLATES[template]` sends (0: an
+/// empty one), its name and its icon.
+pub(crate) fn new_server(template: usize, name: &str, icon: Option<String>) -> serde_json::Value {
+    let mut body: serde_json::Value = serde_json::from_str(TEMPLATES[template].body).unwrap_or_default();
+    body["name"] = name.trim().into();
+    body["icon"] = icon.into();
+    body
+}
+
 impl RustCord {
     /// Open "Add a Server" (the server list's "+").
     pub fn open_add_server(&mut self) {
@@ -413,13 +422,10 @@ impl RustCord {
                 }
             }
             Some(Act::Create) => {
-                if let Ok(mut body) = serde_json::from_str::<serde_json::Value>(TEMPLATES[st.template].body) {
-                    body["name"] = st.name.trim().into();
-                    body["icon"] = st.icon.as_ref().map(|i| i.data_uri.clone()).into();
-                    st.busy = true;
-                    st.error = None;
-                    self.backend.send(Command::AddServer(AddServerRequest::Create(body)));
-                }
+                st.busy = true;
+                st.error = None;
+                let body = new_server(st.template, &st.name, st.icon.as_ref().map(|i| i.data_uri.clone()));
+                self.backend.send(Command::AddServer(AddServerRequest::Create(body)));
             }
             Some(Act::Join) if self.limited_first() => {}
             Some(Act::Join) => match discord::http::invite_code(&st.invite) {

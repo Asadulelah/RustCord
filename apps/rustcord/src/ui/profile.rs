@@ -521,9 +521,6 @@ enum CardKind {
 const PAPER_PLUS_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" fill-rule="evenodd" d="M5 2a3 3 0 0 0-3 3v14a3 3 0 0 0 3 3h9c.1 0 .12-.11.04-.15a3 3 0 0 1-2.03-3.16c.04-.34-.2-.69-.55-.69H6a1 1 0 1 1 0-2h9.5a.5.5 0 0 0 .5-.5V15a3 3 0 0 1 .19-1.05c.15-.4-.11-.95-.54-.95H6a1 1 0 1 1 0-2h12a1 1 0 0 1 .88.52c.13.24.35.48.62.52A3 3 0 0 1 21.83 14v.02c.02.06.17.05.17-.02V5a3 3 0 0 0-3-3H5Zm1 4a1 1 0 0 0 0 2h5a1 1 0 1 0 0-2H6Z"/><path fill="#fff" d="M19 14a1 1 0 0 1 1 1v3h3a1 1 0 1 1 0 2h-3v3a1 1 0 1 1-2 0v-3h-3a1 1 0 1 1 0-2h3v-3a1 1 0 0 1 1-1Z"/></svg>"##;
 const PAPER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" fill-rule="evenodd" clip-rule="evenodd" d="M5 2a3 3 0 0 0-3 3v14a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3V5a3 3 0 0 0-3-3H5Zm1 4a1 1 0 0 0 0 2h5a1 1 0 1 0 0-2H6Zm-1 6a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Zm1 4a1 1 0 1 0 0 2h12a1 1 0 1 0 0-2H6Z"/></svg>"##;
 
-/// Discord's ChatIcon (the full profile's "Message" button), in white.
-const CHAT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" d="M12 22a10 10 0 1 0-8.45-4.64c.13.19.11.44-.04.61l-2.06 2.37A1 1 0 0 0 2.2 22H12Z"/></svg>"##;
-
 /// Discord's UserCheckIcon (the banner's "Friend" button), in white.
 pub(super) const USER_CHECK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" d="M12 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM11.53 11A9.53 9.53 0 0 0 2 20.53c0 .81.66 1.47 1.47 1.47h.22c.24 0 .44-.17.5-.4.29-1.12.84-2.17 1.32-2.91.14-.21.43-.1.4.15l-.26 2.61c-.02.3.2.55.5.55h6.4a.5.5 0 0 0 .35-.85l-.02-.03a3 3 0 1 1 4.24-4.24l.53.52c.2.2.5.2.7 0l1.8-1.8c.17-.17.2-.43.06-.62A9.52 9.52 0 0 0 12.47 11h-.94Z"/><path fill="#fff" d="M23.7 17.7a1 1 0 1 0-1.4-1.4L18 20.58l-2.3-2.3a1 1 0 0 0-1.4 1.42l3 3a1 1 0 0 0 1.4 0l5-5Z"/></svg>"##;
 
@@ -695,6 +692,20 @@ fn copies_username(ui: &Ui, user: &User, resp: egui::Response) {
         ui.ctx().data_mut(|d| d.remove::<bool>(copied));
     }
     resp.on_hover_text(crate::i18n::tr(if done { "Copied!" } else { "Copy Username" }));
+}
+
+/// How high the bar over a private profile's banner is
+/// (--custom-user-profile-private-banner-height).
+const PRIVATE_BAR: f32 = 32.0;
+
+/// Discord's bar on top of a private profile (web module 312381): a 16 px
+/// lock and the words beside it, 14 px semibold.
+fn private_bar(ui: &Ui, t: &crate::style::Theme, bar: Rect, rounding: Rounding) {
+    ui.painter().rect_filled(bar, rounding, overlay(0.12));
+    let said = ui.painter().layout_no_wrap(crate::i18n::tr("Private Profile").into(), bold_font(14.0), t.text_normal);
+    let lock = Rect::from_center_size(bar.center() - vec2((4.0 + said.size().x) / 2.0, 0.0), vec2(16.0, 16.0));
+    super::server_settings::lock(ui, lock, t.text_normal);
+    ui.painter().galley(pos2(lock.right() + 4.0, bar.center().y - said.size().y / 2.0), said, t.text_normal);
 }
 
 /// One of the round buttons in a card's banner (32 px, black 56% with a
@@ -955,18 +966,33 @@ impl RustCord {
         }
     }
 
-    /// Discord's box on the profile of somebody whose friend request waits for
-    /// your answer (web module 477534): that `name` sent it, 14 px on 18, and
-    /// 8 px under it Accept and Ignore, 32 px high. 12 px in, 10 from above.
-    fn request_box(&self, ui: &mut Ui, t: &crate::style::Theme, user: Id, name: &str, kind: CardKind, themed: bool, out: &mut CardOut) {
-        // (--user-profile-overlay-background, a surface of its own on a theme.)
+    /// A box on a profile (--user-profile-overlay-background, a surface of its
+    /// own on a theme): 8 px corners, 12 px in, 10 from above.
+    fn box_on_card(&self, t: &crate::style::Theme, themed: bool) -> Frame {
         let (fill, edge) = match (themed, t.light) {
             (true, false) => (crate::style::rgba(151, 151, 159, 41), Color32::TRANSPARENT),
             (true, true) => (crate::style::rgba(255, 255, 255, 61), t.border_subtle),
             (false, light) => (surface_highest(&self.theme), if light { t.border_subtle } else { Color32::TRANSPARENT }),
         };
+        Frame::none().fill(fill).stroke(Stroke::new(1.0_f32, edge)).rounding(8.0).inner_margin(Margin::symmetric(12.0, 10.0))
+    }
+
+    /// What Discord says on a private profile (web module 501193), 14 px on 18.
+    fn private_box(&self, ui: &mut Ui, t: &crate::style::Theme, name: &str, themed: bool) {
+        let said = crate::i18n::trf("{username}'s profile is private, so some info is hidden. Add them as a friend to see more.", &[("username", &name)]);
+        self.box_on_card(t, themed).show(ui, |ui| {
+            let text = super::button::wrapped(ui, &said, FontId::proportional(14.0), 18.0, t.text_normal, ui.available_width());
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
+            ui.painter().galley(r.min, text, t.text_normal);
+        });
+    }
+
+    /// Discord's box on the profile of somebody whose friend request waits for
+    /// your answer (web module 477534): that `name` sent it, 14 px on 18, and
+    /// 8 px under it Accept and Ignore, 32 px high.
+    fn request_box(&self, ui: &mut Ui, t: &crate::style::Theme, user: Id, name: &str, kind: CardKind, themed: bool, out: &mut CardOut) {
         let said = crate::i18n::trf("{username} sent you a friend request.", &[("username", &name)]);
-        Frame::none().fill(fill).stroke(Stroke::new(1.0_f32, edge)).rounding(8.0).inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
+        self.box_on_card(t, themed).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             let text = super::button::wrapped(ui, &said, FontId::proportional(14.0), 18.0, t.text_normal, ui.available_width());
@@ -1430,7 +1456,12 @@ impl RustCord {
         // The full profile (not expandable) is bigger, like Discord's. The
         // small cards' 105 px banner sits inside their padding.
         let (banner_h, av_size) = if expandable { (BANNER_H + inset, 80.0) } else { (FULL_BANNER_H, 120.0) };
-        let (slot, _) = ui.allocate_exact_size(vec2(w, banner_h), Sense::hover());
+        // (A private profile says so above its banner.)
+        let private = !is_me && kind != CardKind::Account && profile.is_some_and(|p| p.is_private());
+        let bar_h = if private { PRIVATE_BAR } else { 0.0 };
+        let (slot, _) = ui.allocate_exact_size(vec2(w, bar_h + banner_h), Sense::hover());
+        let bar = Rect::from_min_size(slot.min + vec2(inset, inset), vec2(w - 2.0 * inset, bar_h));
+        let slot = slot.with_min_y(slot.top() + bar_h);
         let banner = Rect::from_min_max(slot.min + vec2(inset, inset), pos2(slot.right() - inset, slot.bottom()));
         // Painted strictly inside its slot (a cover-cropped GIF never spills
         // over the card's border).
@@ -1439,7 +1470,10 @@ impl RustCord {
             CardKind::Panel => 4.0,
             _ => (8.0 - inset).max(0.0),
         };
-        let top = Rounding { nw: corner, ne: corner, sw: 0.0, se: 0.0 };
+        let mut top = Rounding { nw: corner, ne: corner, sw: 0.0, se: 0.0 };
+        if private {
+            private_bar(ui, t, bar, std::mem::replace(&mut top, Rounding::ZERO));
+        }
         let banner_color = profile
             .and_then(|p| p.accent_color())
             .map(rgb)
@@ -1683,7 +1717,7 @@ impl RustCord {
             // A long name ends with "…", with room for what sits beside it. (The
             // DM panel has the height for all of it, on more lines, which leave
             // room for the note button as Discord's do.)
-            let staff = self.staff_tag(guild, self.current_channel, user.id, member.as_ref().map(|m| m.roles.as_slice()).unwrap_or_default());
+            let staff = self.staff_tag(guild, self.current_channel, &user, member.as_ref().map(|m| m.roles.as_slice()).unwrap_or_default());
             let badge_w = if kind == CardKind::Account { None } else { super::bot_badge_width(ui.painter(), &user) };
             let room = name_rect.width() - badge_w.map_or(0.0, |w| w + 4.0) - if staff.is_some() { 20.0 } else { 0.0 };
             let can_note = expandable && kind != CardKind::Account && !is_me && !user.bot && !self.prefs.streaming_hides(|p| p.streamer_hide_personal);
@@ -1741,10 +1775,10 @@ impl RustCord {
                 }
             }
             // Rencord's StaffTag.
-            if let Some((tag, color)) = staff {
+            if let Some(staff) = staff {
                 let badge = Rect::from_min_size(pos2(beside, name_rect.center().y - 8.0), vec2(16.0, 16.0));
-                ui.painter().text(badge.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(15.0), color);
-                ui.interact(badge, ui.id().with(("staff", user.id)), Sense::hover()).on_hover_text(tag);
+                ui.painter().text(badge.center(), Align2::CENTER_CENTER, staff.icon, icon_font(15.0), staff.color);
+                ui.interact(badge, ui.id().with(("staff", user.id)), Sense::hover()).on_hover_text(staff.label);
                 beside += 20.0;
             }
             // Discord's note button (web module 243166) sits beside the name
@@ -1995,21 +2029,22 @@ impl RustCord {
                 });
             }
 
-            match data {
-                // Still loading: Discord's placeholder lines where the rest will be.
-                None if profile.is_none() => {
-                    ui.add_space(12.0);
-                    for part in [0.62, 0.9, 0.74] {
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() * part, 12.0), Sense::hover());
-                        ui.painter().rect_filled(r, 6.0, overlay(0.1));
-                        ui.add_space(8.0);
-                    }
+            // Still loading: Discord's placeholder lines where the rest will be.
+            // (One that Discord doesn't give out is drawn with what is known of
+            // them, without a word about it, as Discord does.)
+            if data.is_none() && profile.is_none() {
+                ui.add_space(12.0);
+                for part in [0.62, 0.9, 0.74] {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() * part, 12.0), Sense::hover());
+                    ui.painter().rect_filled(r, 6.0, overlay(0.1));
+                    ui.add_space(8.0);
                 }
-                None => {}
-                Some(Err(e)) => {
-                    ui.label(RichText::new(crate::i18n::trf("Couldn't load the full profile: {error}", &[("error", &e)])).size(12.0).color(t.text_muted));
-                }
-                Some(Ok(_)) => {}
+            }
+
+            let themed = self.theme_colors(user.id, guild).is_some();
+            if private && kind == CardKind::Full {
+                ui.add_space(16.0);
+                self.private_box(ui, t, &display, themed);
             }
 
             // The full profile: Message, Friend and More under the badges.
@@ -2027,11 +2062,7 @@ impl RustCord {
                         let fill = if resp.hovered() { brand.lerp_to_gamma(Color32::BLACK, 0.19) } else { brand };
                         ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
                         let slot = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(16.0, 16.0));
-                        if glyph == icon::MESSAGE {
-                            egui::Image::new(egui::ImageSource::Bytes { uri: "bytes://chat.svg".into(), bytes: egui::load::Bytes::Static(CHAT_SVG.as_bytes()) }).paint_at(ui, slot);
-                        } else {
-                            super::paint_icon(ui.painter(), slot, glyph, Color32::WHITE);
-                        }
+                        super::paint_icon(ui.painter(), slot, glyph, Color32::WHITE);
                         ui.painter().galley(pos2(r.left() + 32.0, r.center().y - label.size().y / 2.0), label, Color32::WHITE);
                         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
                     };
@@ -2040,9 +2071,9 @@ impl RustCord {
                             out.friend = Some(true);
                         }
                         let (mr, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                        out.message |= card_button(ui, mr, egui::Id::new(("profile_message_full", user.id.0)), Face::Glyph(icon::MESSAGE), "Message", Some(t.header_primary)).clicked();
+                        out.message |= card_button(ui, mr, egui::Id::new(("profile_message_full", user.id.0)), Face::Glyph(icon::CHAT), "Message", Some(t.header_primary)).clicked();
                     } else {
-                        out.message |= primary(ui, icon::MESSAGE, "Message").clicked();
+                        out.message |= primary(ui, icon::CHAT, "Message").clicked();
                         let (fr, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
                         self.friend_button(ui, fr, user.id, kind, t.header_primary, &mut out);
                     }
@@ -2056,7 +2087,6 @@ impl RustCord {
             // Their friend request, to answer: right under the name, or under the
             // mutuals beside a DM.
             let asked = !is_me && edit.is_none() && self.store.relationships.get(&user.id).is_some_and(|r| r.kind == 3);
-            let themed = self.theme_colors(user.id, guild).is_some();
             if asked && kind != CardKind::Panel {
                 ui.add_space(if kind == CardKind::Full { 16.0 } else { 12.0 });
                 self.request_box(ui, t, user.id, &display, kind, themed, &mut out);
@@ -2079,6 +2109,10 @@ impl RustCord {
             if asked && kind == CardKind::Panel {
                 ui.add_space(16.0);
                 self.request_box(ui, t, user.id, &display, kind, themed, &mut out);
+            }
+            if private && kind != CardKind::Full {
+                ui.add_space(if kind == CardKind::Panel { 16.0 } else { 12.0 });
+                self.private_box(ui, t, &display, themed);
             }
 
             // An app's popout offers "Add App": Discord's 32 px secondary
@@ -2347,7 +2381,7 @@ impl RustCord {
             if kind == CardKind::Popout {
                 // (Less what its frame takes above and below it.)
                 let frame = self.frame_overflow(ui.ctx(), profile.and_then(|p| p.profile_frame()), w);
-                let room = (ui.ctx().screen_rect().height() - 2.0 * POPOUT_MARGIN - frame.top - frame.bottom - (BANNER_H + 43.0 + inset) - (16.0 + 46.0 + 16.0 + inset)).max(120.0);
+                let room = (ui.ctx().screen_rect().height() - 2.0 * POPOUT_MARGIN - frame.top - frame.bottom - (bar_h + BANNER_H + 43.0 + inset) - (16.0 + 46.0 + 16.0 + inset)).max(120.0);
                 crate::ui::scroll::vertical().id_salt(("profile_popout_body", user.id.0)).max_height(room).auto_shrink([false, true]).show(ui, |ui| sections(ui));
             } else {
                 sections(ui);
@@ -3722,7 +3756,12 @@ impl RustCord {
         let pad = if vw >= 1025.0 { 48.0 } else { 32.0 };
         let bar = if short { super::TITLE_BAR } else { 0.0 };
         let profile_w = (if narrow { 0.455 * vw } else { 0.455 * vw - 43.68 }).clamp(300.0, 400.0);
-        let profile = self.profiles.get(&(user.id, guild)).and_then(|r| r.as_ref().ok()).cloned();
+        let profile = match self.profiles.get(&(user.id, guild)) {
+            Some(Ok(p)) => Some(p.clone()),
+            // (Nothing more will come: its tabs are empty, they don't wait.)
+            Some(Err(_)) => Some(self.profile_for(user.id, guild).cloned().unwrap_or_else(|| discord::model::UserProfile::of_stranger(user.clone()))),
+            None => None,
+        };
         let bg = self.popout_background(user.id, guild);
         // On a profile theme the whole window is in the theme's colours:
         // its text follows the theme, not the app.
@@ -4010,7 +4049,7 @@ impl RustCord {
                                 ui.label(RichText::new(crate::i18n::tr("No activity shared yet – drop them a friendly hello to start chatting")).size(14.0).color(t.text_normal));
                                 if !is_me {
                                     ui.add_space(16.0);
-                                    let b = Button::new(RichText::new(format!("{}  {}", icon::MESSAGE, crate::i18n::tr("Message"))).font(icon_font(14.0)).color(t.header_primary)).fill(overlay(0.16)).rounding(8.0).min_size(vec2(0.0, 32.0));
+                                    let b = Button::new(RichText::new(format!("{}  {}", icon::CHAT, crate::i18n::tr("Message"))).font(icon_font(14.0)).color(t.header_primary)).fill(overlay(0.16)).rounding(8.0).min_size(vec2(0.0, 32.0));
                                     message |= ui.add(b).clicked();
                                 }
                             });
@@ -4418,7 +4457,7 @@ impl RustCord {
             let msg_r = Rect::from_min_max(pos2(add_r.left() - 8.0 - 34.0, by), pos2(add_r.left() - 8.0, by + 34.0));
             let msg_resp = ui.interact(msg_r, egui::Id::new("bot_message"), Sense::click()).on_hover_text(crate::i18n::tr("Message")).on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.painter().rect_filled(msg_r, 8.0, overlay(if msg_resp.hovered() { 0.24 } else { 0.16 }));
-            ui.painter().text(msg_r.center(), Align2::CENTER_CENTER, icon::MESSAGE, icon_font(15.0), t.header_primary);
+            ui.painter().text(msg_r.center(), Align2::CENTER_CENTER, icon::CHAT, icon_font(15.0), t.header_primary);
             message = msg_resp.clicked();
 
             // Name, username, tabs, content.

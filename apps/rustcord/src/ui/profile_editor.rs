@@ -553,7 +553,7 @@ impl RustCord {
 
     /// Nitro itself, which banners, themes, name styles, moving pictures and
     /// server profiles need (not Nitro Basic).
-    pub(super) fn full_nitro(&self) -> bool {
+    pub(crate) fn full_nitro(&self) -> bool {
         self.store.me.as_ref().and_then(|u| u.premium_type) == Some(2)
     }
 

@@ -1007,7 +1007,7 @@ impl RustCord {
     /// Give several people a role with one request, as Discord does it in
     /// Server Settings. (Someone with other changes on their way gets it after
     /// those.)
-    pub(super) fn mod_give_role(&mut self, guild: Id, role: Id, mut users: Vec<Id>) {
+    pub(crate) fn mod_give_role(&mut self, guild: Id, role: Id, mut users: Vec<Id>) {
         users.retain(|user| self.store.change_role(guild, *user, role, true));
         if users.is_empty() {
             return;
@@ -1109,7 +1109,7 @@ impl RustCord {
 
     /// Whether the role hierarchy lets you act on `user`: not yourself, never
     /// the owner, and their highest role below yours unless you own the server.
-    pub(super) fn mod_outranks(&self, guild: Id, user: Id) -> bool {
+    pub(crate) fn mod_outranks(&self, guild: Id, user: Id) -> bool {
         let (Some(gs), Some(me)) = (self.store.guilds.get(&guild), self.store.me_id()) else { return false };
         if user == me || gs.guild.owner_id == Some(user) {
             return false;
@@ -1129,7 +1129,7 @@ impl RustCord {
     }
 
     /// The voice channel `user` is in on `guild`, if any.
-    fn mod_voice_channel(&self, guild: Id, user: Id) -> Option<Id> {
+    pub(crate) fn mod_voice_channel(&self, guild: Id, user: Id) -> Option<Id> {
         self.store
             .voice
             .iter()

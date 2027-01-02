@@ -304,6 +304,8 @@ fn snippet(text: &str, words: &[String]) -> String {
 #[derive(Default)]
 pub struct PluginSearch {
     pub(super) profiles: super::plugin_profiles::Editor,
+    /// Connecting AI apps (see `mcp_page.rs`).
+    pub(super) mcp: crate::mcp::setup::Setup,
     /// "Resource Use…" is open (see `plugin_use.rs`).
     pub(super) used: bool,
     pub query: String,
@@ -562,7 +564,11 @@ fn suggestion(ui: &Ui, t: &Theme, r: Rect, e: &Entry, hit: &Hit, words: &[String
     let settings = e.settings.defs();
     let why = match hit.place {
         Place::Name => None,
-        Place::Author => Some(crate::i18n::trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))])),
+        // (Only who was looked for: a line with all of them may end before.)
+        Place::Author => {
+            let found = |a: &&&str| words.iter().any(|w| text_rank(a, w, 0, 0).is_some());
+            Some(crate::i18n::trf("by {authors}", &[("authors", &e.meta.authors.iter().filter(found).copied().collect::<Vec<_>>().join(" & "))]))
+        }
         Place::Setting => hit.settings.first().and_then(|&i| settings.get(i)).map(|d| crate::i18n::trf("Setting: {name}", &[("name", &d.label)])),
         Place::Description => Some(snippet(e.meta.description, words)),
     };

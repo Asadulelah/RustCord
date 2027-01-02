@@ -248,6 +248,8 @@ pub enum Command {
     /// Who READY tells Rich Presence programs they talk to. They can connect
     /// from then on; `Null` closes the pipe again.
     RpcUser(serde_json::Value),
+    /// AI apps can connect to RustCord from now on, or no longer (see `mcp`).
+    Mcp(bool),
     /// The games' Rich Presence activities now (application ID, RPC activity):
     /// resolved (name, images) and put in your presence. Empty clears them.
     RpcActivities(Vec<(String, serde_json::Value)>),
@@ -377,6 +379,8 @@ fn looked_up<E: std::fmt::Display>(result: Result<discord::http::InviteLookup, E
 
 pub enum Event {
     Gateway(GatewayEvent),
+    /// Something a tool of an AI app needs the window's thread for.
+    Mcp(crate::mcp::Job),
     /// Discord refused the login on a request: the session is over, as
     /// with the gateway's `AuthFailed` (see `Http::login_refused`).
     LoginRefused,
@@ -1226,6 +1230,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut gateway: Option<UnboundedSender<GatewayCommand>> = None;
     let mut member_search = MemberSearch::default();
     let mut registry: Option<JoinHandle<()>> = None;
+    let mut mcp = crate::mcp::server::Server::default();
     // Searches on their way, by place (None: all your DMs).
     let mut searching: HashMap<Option<Id>, JoinHandle<()>> = HashMap::new();
     // The voice call, and where you are (to resend op 4 on mute / deafen).
@@ -1786,6 +1791,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 }
             }
+            Command::Mcp(on) => mcp.set(on, &base),
             Command::RpcUser(user) => {
                 if user.is_null() {
                     if let Some(server) = rpc_server.take() {
@@ -2392,9 +2398,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
             Command::Search { guild, channel, dms, query, filters } => {
                 let (http, em) = (http.clone(), em.clone());
-                // (The one before in the same place isn't waited for any more.)
+                // (The one before in the same place isn't waited for any more,
+                // unless one of the two is an AI app's.)
                 let place = search_place(guild, channel, dms);
-                if let Some(before) = searching.remove(&place) {
+                let of_window = !query.starts_with(crate::mcp::SEARCH);
+                if let Some(before) = of_window.then(|| searching.remove(&place)).flatten() {
                     before.abort();
                 }
                 let search = tokio::spawn(async move {
@@ -2405,7 +2413,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     };
                     em.emit(Event::Search { place, query, filters, result, channels });
                 });
-                searching.insert(place, search);
+                if of_window {
+                    searching.insert(place, search);
+                }
             }
             Command::FetchMentions { before, guild, roles, everyone } => {
                 let (http, em) = (http.clone(), em.clone());

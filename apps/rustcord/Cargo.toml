@@ -162,6 +162,8 @@ dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "o
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry",
     # Sealing the on-disk caches (DPAPI, see src/cache.rs).
     "Win32_Security", "Win32_Security_Cryptography",
+    # Who may open the pipe AI apps talk to RustCord through (src/mcp/pipe.rs).
+    "Win32_Security_Authorization",
     # Clips' frames in memory of their own (src/video.rs).
     "Win32_System_Memory",
     # Where the window's picture is drawn (src/window_frame.rs).

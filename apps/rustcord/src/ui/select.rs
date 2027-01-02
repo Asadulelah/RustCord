@@ -19,7 +19,7 @@ use eframe::egui::{
 use std::sync::Arc;
 
 /// A row's height (and the field's, by default).
-const ROW: f32 = 40.0;
+pub const ROW: f32 = 40.0;
 
 /// Where `Theme::apply` leaves the theme for widgets nobody hands one to.
 pub fn theme_id() -> egui::Id {

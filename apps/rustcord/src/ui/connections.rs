@@ -650,7 +650,7 @@ fn copy_field(ui: &mut Ui, t: &Theme, label: &str, value: &str) {
 }
 
 /// Discord's inline notice (info, or critical in red).
-fn notice(ui: &mut Ui, t: &Theme, text: &str, critical: bool) {
+pub(super) fn notice(ui: &mut Ui, t: &Theme, text: &str, critical: bool) {
     let (fill, line) = if critical { (crate::style::rgba(218, 62, 68, 26), t.danger) } else { (t.accent_alpha(26), t.accent) };
     egui::Frame::none().fill(fill).stroke(Stroke::new(1.0_f32, line)).rounding(8.0).inner_margin(egui::Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());

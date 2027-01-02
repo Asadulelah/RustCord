@@ -1923,7 +1923,7 @@ impl Http {
     /// (`before`) wait their turn (see `ratelimit::history_page`).
     pub async fn messages(&self, channel: Id, before: Option<Id>, limit: u8) -> Result<Vec<Message>> {
         let held = match before {
-            Some(_) => ratelimit::history_page().await,
+            Some(_) => ratelimit::history_page(channel).await,
             None => Duration::ZERO,
         };
         message_page(&self.send_json(Method::GET, &messages_path(channel, before, None, None, limit), None, &[], held).await?)
@@ -1932,7 +1932,7 @@ impl Http {
     /// A page of messages after `after` (newer than the history a jump
     /// loaded), paced like history.
     pub async fn messages_after(&self, channel: Id, after: Id, limit: u8) -> Result<Vec<Message>> {
-        let held = ratelimit::history_page().await;
+        let held = ratelimit::history_page(channel).await;
         message_page(&self.send_json(Method::GET, &messages_path(channel, None, Some(after), None, limit), None, &[], held).await?)
     }
 
@@ -1940,11 +1940,12 @@ impl Http {
     /// previews, which Discord web loads around your last read message),
     /// paced like history.
     pub async fn messages_around(&self, channel: Id, around: Id, limit: u8) -> Result<Value> {
-        let held = ratelimit::history_page().await;
+        let held = ratelimit::history_page(channel).await;
         self.send_json(Method::GET, &messages_path(channel, None, None, Some(around), limit), None, &[], held).await
     }
 
     pub async fn send_message(&self, msg: &OutgoingMessage) -> Result<Message> {
+        ratelimit::sent();
         let body = serde_json::to_value(msg)?;
         let path = format!("/channels/{}/messages", msg.channel_id);
         // Files go the way the official client sends them: straight to
@@ -1960,6 +1961,7 @@ impl Http {
     async fn send_with_stored_files(&self, path: &str, mut payload: Value, msg: &OutgoingMessage) -> Result<Message> {
         payload["attachments"] = Value::Array(self.store_files(msg.channel_id, &msg.uploads, msg.voice.as_ref()).await?);
         let extra: Vec<_> = msg.location.map(context_header).into_iter().collect();
+        ratelimit::sent();
         let message = self.request_with(Method::POST, path, Some(payload), &extra).await?;
         if msg.voice.is_some() {
             log_voice_message(&message);

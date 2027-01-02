@@ -167,6 +167,8 @@ pub struct VoiceSession {
     pub pings: VecDeque<(Instant, u32)>,
     /// The connection stats popover is open.
     pub stats_open: bool,
+    /// Everybody's face shows, not only the one row (`ui/call_faces.rs`).
+    pub faces_open: bool,
     alone_since: Option<Instant>,
     quality: quality::Quality,
     /// When the call connected (the call view's timer).
@@ -219,6 +221,7 @@ impl VoiceSession {
             speaking: HashSet::new(),
             pings: VecDeque::with_capacity(PING_HISTORY),
             stats_open: false,
+            faces_open: false,
             alone_since: None,
             quality: Default::default(),
             connected_at: None,
@@ -368,7 +371,7 @@ fn explain_failure(reason: &str) -> String {
 }
 
 /// "c-lhr09-6118dde8.discord.media:443" → "c-lhr09-6118dde8" (the name Discord shows).
-fn endpoint_name(endpoint: &str) -> String {
+pub(crate) fn endpoint_name(endpoint: &str) -> String {
     let host = endpoint.trim().trim_start_matches("wss://");
     let host = host.split([':', '/']).next().unwrap_or(host);
     host.strip_suffix(".discord.media").unwrap_or(host).to_string()
@@ -1497,7 +1500,7 @@ impl RustCord {
         // Notifications → Sounds: Incoming Ring, and the switch for all sounds.
         let ring = ring.filter(|c| *c != crate::audio::Cue::Ringing || self.prefs.quiet.calls || !self.prefs.quiet.now());
         let ring = ring.filter(|c| self.prefs.sounds_allowed() && (*c != crate::audio::Cue::Ringing || self.prefs.sound_ring) && !self.prefs.muted_cues.iter().any(|m| m == c.name()));
-        self.audio.set_ring(ring, ring.map_or(0.0, |cue| self.cue_volume(cue)));
+        self.ring_with(ring);
         self.check_alone();
     }
 
@@ -1793,7 +1796,7 @@ impl RustCord {
     /// Why Discord wouldn't let you into a voice channel. It doesn't answer
     /// such a join at all: RustCord kept asking, and each try looked like
     /// being thrown out of the call.
-    fn join_refused(&self, channel: Id) -> Option<&'static str> {
+    pub(crate) fn join_refused(&self, channel: Id) -> Option<&'static str> {
         let ch = self.store.channels.get(&channel)?;
         if ch.guild_id.is_some_and(|g| self.held_by_timeout(g).is_some()) {
             return Some(crate::i18n::tr("You can not chat, reply, react, or join voice channels during timeout."));
@@ -1841,7 +1844,7 @@ impl RustCord {
         }
     }
 
-    fn join_voice_inner(&mut self, channel: Id, confirmed: bool) {
+    pub(crate) fn join_voice_inner(&mut self, channel: Id, confirmed: bool) {
         // The screenshot aid never touches the account's real voice connection.
         if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
             log::info!("voice: RUSTCORD_DEV_CALL is set; not joining {channel}");
@@ -2535,6 +2538,7 @@ impl RustCord {
             ui.painter().text(pos2(row.left() + 6.0, row.center().y), Align2::LEFT_CENTER, format!("Connected for {time}"), FontId::monospace(12.0), t.text_muted);
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
+        self.call_faces(ui, t);
         // Discord's row of call buttons under it: camera, Share Your Screen and the
         // Soundboard (Activities aren't in RustCord, so they aren't shown).
         ui.add_space(7.0);

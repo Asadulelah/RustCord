@@ -520,6 +520,9 @@ fn bar_menu<A: Copy>(ctx: &egui::Context, t: &Theme, name: &str, toggled: Option
     crate::ui::guild_menu::draw_menu(ctx, t, id.with("area"), pos2(corner.x - width, corner.y), &rows, 0, &mut picked, &mut rects);
     if let Some(r) = rects.first() {
         ctx.data_mut(|d| d.insert_temp(id.with("w"), r.width()));
+        if (r.width() - width).abs() > 0.5 {
+            ctx.request_discard("the menu has another width");
+        }
     }
     let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
     if picked.is_some() || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {

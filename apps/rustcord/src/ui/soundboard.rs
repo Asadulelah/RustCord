@@ -783,12 +783,36 @@ impl RustCord {
         }
     }
 
+    /// Play `sound` for everyone in the call, or say why it can't be.
+    fn send_sound(&mut self, sound: &Sound) {
+        if let Err(why) = self.play_in_call(sound) {
+            self.toast(crate::i18n::tr(why), true);
+        }
+    }
+
+    /// Ask for Discord's own sounds and your servers', once.
+    pub(crate) fn ask_for_sounds(&mut self) {
+        self.want_default_sounds();
+        self.request_guild_sounds();
+    }
+
+    /// Discord and every server have said which sounds there are.
+    pub(crate) fn sounds_are_here(&self) -> bool {
+        self.default_sounds().is_some() && (self.demo || self.store.guilds.keys().all(|g| self.soundboard.guild_sounds.contains_key(g)))
+    }
+
+    /// Discord's own sounds and your servers', as far as they are here.
+    pub(crate) fn all_sounds(&self) -> Vec<Sound> {
+        let mut all = self.default_sounds().unwrap_or_default();
+        all.extend(self.soundboard.guild_sounds.values().flatten().cloned());
+        all
+    }
+
     /// Play `sound` for everyone in the call: through Discord's soundboard,
     /// or with MicSoundboard on, where Discord's won't play it, through your mic.
-    fn send_sound(&mut self, sound: &Sound) {
+    pub(crate) fn play_in_call(&mut self, sound: &Sound) -> Result<(), &'static str> {
         let Some(call @ (_, channel)) = self.mic_call() else {
-            self.toast(crate::i18n::tr("Join a voice channel to use the soundboard."), true);
-            return;
+            return Err("Join a voice channel to use the soundboard.");
         };
         let plugin = self.mic_soundboard();
         let route = match (&plugin, self.sound_facts(sound)) {
@@ -797,10 +821,7 @@ impl RustCord {
             _ => Route::Discord,
         };
         match route {
-            Route::Blocked(why) => {
-                self.toast(crate::i18n::tr(blocked_note(why)), true);
-                return;
-            }
+            Route::Blocked(why) => return Err(blocked_note(why)),
             Route::Mic => {}
             Route::Discord => {
                 let custom = |id: Id| self.store.guilds.values().flat_map(|g| &g.guild.emojis).find(|e| e.id == Some(id)).and_then(|e| e.name.clone());
@@ -825,6 +846,7 @@ impl RustCord {
         if let (Route::Mic, Some(o)) = (route, plugin) {
             self.sound_to_mic(sound, &o);
         }
+        Ok(())
     }
 
     /// Keep the backend's live application audio capture in step with the

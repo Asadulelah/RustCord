@@ -110,7 +110,7 @@ pub struct Scheduled {
 }
 
 impl Scheduled {
-    fn parse(v: &Value, me: Option<&discord::model::User>) -> Option<Scheduled> {
+    pub(crate) fn parse(v: &Value, me: Option<&discord::model::User>) -> Option<Scheduled> {
         let id = Id::from_value(&v["scheduled_message_id"])?;
         let args = &v["create_args"];
         let channel = Id::from_value(&args["channel_id"])?;

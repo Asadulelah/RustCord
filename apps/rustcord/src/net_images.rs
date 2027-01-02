@@ -117,6 +117,12 @@ enum Entry {
 /// RustCord's own URI tweaks live in the fragment (`#.gif`, `#still`, `#fit=`): the server
 /// never sees it, so cache and fetch by the URL without it.
 fn without_fragment(uri: &str) -> &str {
+    // The still of a GIF has an extra '?' so egui won't play it itself.
+    // The player takes it back off. Use the same address here, or the two
+    // downloads can run side by side, each keeping the whole file in RAM.
+    if let Some(key) = uri.strip_suffix("#still") {
+        return crate::video::clip_source(key);
+    }
     uri.split('#').next().unwrap_or(uri)
 }
 
@@ -551,8 +557,15 @@ impl LruTextures {
         let mut gone_clips = HashSet::new();
         let still_used: HashSet<String> = {
             let mut cache = self.cache.lock().expect("textures");
+            // When the window loses focus a playing GIF shows its still.
+            // Keep that texture with the clip. Expiring it after 45 seconds
+            // meant downloading the whole GIF again on a change of focus.
+            let playing: HashSet<_> = cache.iter()
+                .filter(|((uri, _), tex)| tex.frame.is_some() && !drop(uri, tex))
+                .map(|((uri, _), _)| crate::video::clip_source(uri).to_owned())
+                .collect();
             cache.retain(|(uri, _), tex| {
-                let keep = !drop(uri, tex);
+                let keep = !drop(uri, tex) || (uri.ends_with("#still") && playing.contains(without_fragment(uri)));
                 if !keep {
                     gone += 1;
                     if tex.frame.is_some() {
@@ -572,6 +585,12 @@ impl LruTextures {
         }
         gone
     }
+}
+
+/// What a nearby copy of this clip can show without changing its texture.
+pub fn shown_frame(clip: &str) -> Option<usize> {
+    let cache = TEXTURES.get()?.cache.lock().ok()?;
+    cache.iter().find_map(|((uri, _), tex)| if uri == clip { tex.frame } else { None })
 }
 
 /// The picture at `uri` in another size, if one is loaded already: the
@@ -601,13 +620,11 @@ fn same_picture(a: &str, b: &str) -> bool {
 pub fn show_picture(clip: &str, idx: usize, image: impl FnOnce() -> Arc<egui::ColorImage>) {
     let Some(textures) = TEXTURES.get() else { return };
     let mut cache = textures.cache.lock().expect("textures");
-    let mut behind: Vec<_> = cache.iter_mut().filter(|((uri, _), tex)| uri == clip && tex.frame.is_some_and(|f| f != idx)).collect();
-    if behind.is_empty() {
-        return;
-    }
-    let image = image();
-    for ((_, options), tex) in &mut behind {
-        tex.put(image.clone(), *options);
+    // Usually just one texture. Share the pixels if it has several, and
+    // don't decode anything if they're already showing this frame.
+    let image = std::cell::LazyCell::new(image);
+    for ((_, options), tex) in cache.iter_mut().filter(|((uri, _), tex)| uri == clip && tex.frame.is_some_and(|f| f != idx)) {
+        tex.put(Arc::clone(&image), *options);
         tex.frame = Some(idx);
         (tex.used, tex.seen) = (Instant::now(), Instant::now());
     }
@@ -1285,6 +1302,33 @@ mod tests {
     use super::{addresses, ask, asked_for, fit_of, is_svg, log_url, same_picture, shrink_to_cover};
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn the_still_and_the_clip_share_one_download() {
+        for url in ["https://example.org/a.gif", "https://example.org/a.gif?size=64", "https://example.org/a.webp?animated=true", "https://example.org/img?name=a.gif"] {
+            let key = crate::video::clip_key(url);
+            let still = format!("{key}#still");
+            assert_eq!(super::without_fragment(&still), url);
+            assert_eq!(super::without_fragment(&still), crate::video::clip_source(&key));
+        }
+        assert_eq!(super::without_fragment("https://example.org/a.gif?#fit=100x100"), "https://example.org/a.gif?");
+    }
+
+    #[test]
+    fn a_playing_gif_keeps_its_still_until_it_leaves() {
+        use super::{egui, Instant, LruTextures, Texture};
+        let ctx = egui::Context::default();
+        let cache = LruTextures { cache: Default::default(), last_sweep: std::sync::Mutex::new(Instant::now()) };
+        let still = "https://example.org/a.gif?#still";
+        for (uri, frame) in [(still, None), ("https://example.org/a.gif?#@shown=480x270", Some(1)), ("https://example.org/b.gif?#still", None)] {
+            let handle = ctx.load_texture(uri, egui::ColorImage::new([1, 1], egui::Color32::WHITE), Default::default());
+            let tex = Texture { handle, used: Instant::now(), seen: Instant::now(), frame };
+            cache.cache.lock().unwrap().insert((uri.into(), Default::default()), tex);
+        }
+        assert_eq!(cache.evict(&ctx, |_, tex| tex.frame.is_none(), true), 1);
+        assert!(cache.cache.lock().unwrap().contains_key(&(still.into(), Default::default())));
+        assert_eq!(cache.evict(&ctx, |_, _| true, true), 2);
+    }
 
     #[test]
     fn a_picture_that_came_whole_is_shrunk_as_discord_would_have() {

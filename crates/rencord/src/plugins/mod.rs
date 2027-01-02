@@ -16,6 +16,8 @@ pub mod fake_message;
 mod game_activity_toggle;
 mod member_count;
 mod image_zoom;
+pub mod hide_chats_on_stream;
+pub mod mcp_server;
 pub mod message_filter;
 pub mod message_logger;
 pub mod message_select;
@@ -196,6 +198,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(music_rich_presence::MusicRichPresence),
         Box::new(one_ping_per_dm::OnePingPerDM),
         Box::new(streamer_mode_on_stream::StreamerModeOnStream),
+        Box::new(hide_chats_on_stream::HideChatsOnStream),
         Box::new(more_vencord::IrcColors),
         Box::new(more_vencord::RoleColorEverywhere),
         Box::new(more_vencord::MessageClickActions),
@@ -215,6 +218,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(BetterSessions),
         Box::new(auto_claim_gifts::AutoClaimGifts),
         Box::new(quest_helper::QuestHelper),
+        Box::new(mcp_server::McpServer),
     ]
 }
 

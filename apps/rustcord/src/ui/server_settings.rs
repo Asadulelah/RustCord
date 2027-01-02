@@ -10,7 +10,7 @@ use crate::i18n::{tr, trf};
 use crate::app::RustCord;
 use crate::store::Store;
 use crate::style::{bold, bold_font, icon, icon_font, medium, overlay, rgb, POPOUT_SHADOW, Theme};
-use discord::model::permissions::{MANAGE_CHANNELS, MANAGE_GUILD, MANAGE_ROLES, VIEW_CHANNEL};
+use discord::model::permissions::{CONNECT, MANAGE_CHANNELS, MANAGE_GUILD, MANAGE_ROLES, VIEW_CHANNEL};
 use discord::model::{channel_kind, Channel, GuildEmoji, Id, PermissionOverwrite, User};
 use eframe::egui::{
     self, epaint::Shadow, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon,
@@ -52,8 +52,12 @@ pub(super) use mod_view_page::WIDTH as MOD_VIEW_WIDTH;
 pub(super) use forum_settings::{choice, ARCHIVE_CHOICES};
 pub(super) use community_pages::{nag_save_bar, save_bar as page_save_bar};
 use forum_settings::TagForm;
-use roles_page::{tag_role_members, AddMembers};
+use roles_page::{tag_role_members, AddMembers, Giver};
 use profile_page::ProfileDraft;
+pub(super) use tag_page::lock;
+pub(crate) use expression_pages::{sound_upload, sticker_upload};
+pub(crate) use roles_page::roles_moved;
+pub(crate) use safety_pages::audit_action;
 use tag_page::{TagDraft, TagUi};
 
 /// The role editor's tabs.
@@ -254,6 +258,13 @@ const PERM_GROUPS: &[(&str, &[PermDef])] = &[
     ),
 ];
 
+/// The name of the permission with this bit (one of a channel's may have a
+/// name of its own there), if Discord's pages list it.
+pub(crate) fn permission_name(bit: u32, channel: bool) -> Option<&'static str> {
+    let def = PERM_GROUPS.iter().flat_map(|(_, list)| list.iter()).find(|d| d.bit == 1u64 << bit)?;
+    Some(if channel { def.channel_name } else { def.name })
+}
+
 // ---- constants -----------------------------------------------------------------
 
 /// Discord's slowmode choices.
@@ -336,7 +347,7 @@ fn tag_ch_invites(c: Id) -> String {
     format!("ss:channel-invites:{c}")
 }
 /// Discord's voice regions, for a voice channel's Region Override.
-const TAG_REGIONS: &str = "ss:voice-regions";
+const TAG_REGIONS: &str = super::region::TAG;
 
 /// Discord's names for its Server Settings sections (as in its server
 /// context menu's "Server Settings ›" ids), to RustCord's pages.
@@ -667,6 +678,8 @@ enum Pending {
     SaveRole,
     CreateRole,
     DeleteRole(Id),
+    /// A linked role asks for no connection any more, and is deleted next.
+    UnlinkRole(Id),
     /// With the places the moved roles had, should Discord refuse.
     MoveRoles(Vec<(Id, i64)>),
     UploadEmoji,
@@ -696,7 +709,7 @@ impl Pending {
             Pending::SaveTag => "Couldn't save the Server Tag",
             Pending::SaveRole => "Couldn't save the role",
             Pending::CreateRole => "Couldn't create a role",
-            Pending::DeleteRole(_) => "Couldn't delete the role",
+            Pending::DeleteRole(_) | Pending::UnlinkRole(_) => "Couldn't delete the role",
             Pending::MoveRoles(_) => "Couldn't move the role",
             Pending::UploadEmoji => "Couldn't upload the emoji",
             Pending::RenameEmoji => "Couldn't rename the emoji",
@@ -923,6 +936,8 @@ enum Act {
     RemoveOverwrite(Id),
     SyncPerms,
     SetPrivate(bool),
+    /// "Add members or roles" to a private channel.
+    LetIn,
     DeleteChannel,
     /// The open tag dialog's Save.
     SaveForumTag,
@@ -951,7 +966,7 @@ struct RoleRow {
     name: String,
     color: u32,
     position: i64,
-    managed: bool,
+    giver: Option<Giver>,
 }
 
 fn parse_roles(v: &Value) -> Vec<RoleRow> {
@@ -965,7 +980,7 @@ fn parse_roles(v: &Value) -> Vec<RoleRow> {
                 name: vstr(r, "name").to_string(),
                 color: vu64(r, "color") as u32,
                 position: r.get("position").and_then(Value::as_i64).unwrap_or(0),
-                managed: vbool(r, "managed"),
+                giver: Giver::of(r),
             })
         })
         .collect();
@@ -1341,10 +1356,7 @@ impl RustCord {
     }
 
     fn ss_can_edit_role(&self, g: Id, r: &RoleRow) -> bool {
-        if r.managed || self.store.guild_perms(g) & MANAGE_ROLES == 0 {
-            return false;
-        }
-        r.id == g || crate::store::RoleRank::new(r.position, r.id) < self.store.my_top_role(g)
+        roles_page::can_edit(&self.store, g, r)
     }
 
     /// Start a Discord call; `ss_poll` handles its answer.
@@ -1529,6 +1541,10 @@ impl RustCord {
                     st.role_tab = TAB_DISPLAY;
                 }
                 st.role = Some(Edit::new(d));
+            }
+            Pending::UnlinkRole(id) => {
+                let Some(g) = guild else { return };
+                self.ss_send(st, Pending::DeleteRole(id), Method::DELETE, format!("/guilds/{g}/roles/{id}"), None);
             }
             Pending::DeleteRole(id) => {
                 let Some(g) = guild else { return };
@@ -1751,7 +1767,12 @@ impl RustCord {
             }
             Act::DeleteRole(id) => {
                 let Some(g) = guild else { return };
-                self.ss_send(st, Pending::DeleteRole(id), Method::DELETE, format!("/guilds/{g}/roles/{id}"), None);
+                let path = format!("/guilds/{g}/roles/{id}");
+                if self.store.guilds.get(&g).is_some_and(|gs| gs.guild.roles.iter().any(|r| r.id == id && r.is_linked())) {
+                    self.ss_send(st, Pending::UnlinkRole(id), Method::PUT, format!("{path}/connections/configuration"), Some(json!([])));
+                } else {
+                    self.ss_send(st, Pending::DeleteRole(id), Method::DELETE, path, None);
+                }
             }
             Act::MoveRoles(moves) => {
                 let Some(g) = guild else { return };
@@ -1846,17 +1867,20 @@ impl RustCord {
             }
             Act::SetPrivate(on) => {
                 let (Some(c), Some(g)) = (channel, guild) else { return };
-                let (allow, deny) = self
-                    .store
-                    .channels
-                    .get(&c)
-                    .and_then(|ch| ch.permission_overwrites.iter().find(|o| o.id == g && !o.is_member()))
-                    .map(|o| (o.allow_bits(), o.deny_bits()))
-                    .unwrap_or((0, 0));
-                let (allow, deny) = tri_set(allow, deny, VIEW_CHANNEL, if on { -1 } else { 0 });
+                let Some(ch) = self.store.channels.get(&c) else { return };
+                let everyone = ch.permission_overwrites.iter().find(|o| o.id == g && !o.is_member());
+                let (allow, deny) = everyone.map_or((0, 0), |o| (o.allow_bits(), o.deny_bits()));
+                // (Like Discord's switch: nobody joins a private voice channel either.)
+                let what = if channel_kind::is_voice(ch.kind) { VIEW_CHANNEL | CONNECT } else { VIEW_CHANNEL };
+                let (allow, deny) = tri_set(allow, deny, what, if on { -1 } else { 0 });
                 let d = OwDraft { id: g, kind: 0, allow, deny };
                 let body = json!({ "type": 0, "allow": allow.to_string(), "deny": deny.to_string() });
                 self.ss_send(st, Pending::SetPrivate(d), Method::PUT, format!("/channels/{c}/permissions/{g}"), Some(body));
+            }
+            Act::LetIn => {
+                if let Some(c) = channel {
+                    self.open_channel_access(c);
+                }
             }
             Act::DeleteChannel => {
                 let Some(c) = channel else { return };
@@ -2688,6 +2712,7 @@ impl RustCord {
         }
         let editable = self.ss_can_edit_role(g, role);
         let everyone = sel == g;
+        let mut to_integrations = false;
         let grant = self.store.guild_perms(g);
         let full = ui.available_width();
         let left_w = 180.0;
@@ -2741,6 +2766,10 @@ impl RustCord {
                     acts.push(Act::ViewAs(sel));
                 }
                 ui.add_space(8.0);
+                if let Some(giver) = role.giver {
+                    to_integrations = self.ss_role_giver(ui, t, giver);
+                    ui.add_space(12.0);
+                }
                 let names: &[&str] = if everyone { &["Permissions"] } else { &["Display", "Permissions", "Manage Members"] };
                 let current = if everyone { 0 } else { *role_tab };
                 if let Some(i) = tabs(ui, t, names, current) {
@@ -2749,22 +2778,17 @@ impl RustCord {
                 }
                 ui.add_space(20.0);
                 if !editable {
-                    let why = if role.managed {
-                        "This role is managed by an integration, so it can't be edited here."
-                    } else {
-                        "You can only edit roles below your highest role."
-                    };
-                    notice(ui, t, why);
+                    notice(ui, t, "You can only edit roles below your highest role.");
                     ui.add_space(16.0);
                 }
                 if !everyone && *role_tab == TAB_MEMBERS {
-                    self.ss_role_members(ui, t, acts, modal, members_search, g, sel, editable);
+                    self.ss_role_members(ui, t, acts, modal, members_search, g, sel, editable && role.giver.is_none());
                 } else if everyone || *role_tab == TAB_PERMS {
                     perms_tab(ui, t, &mut edit.cur.perms, perm_search, grant, editable);
                 } else {
                     let perks = self.store.guilds.get(&g).map(|gs| role_display::Perks::of(&gs.guild)).unwrap_or_default();
                     ui.add_enabled_ui(editable, |ui| display_tab(ui, t, &mut edit.cur, hex, perks, role_styles, modal, acts));
-                    if editable {
+                    if editable && Giver::lets_go(role.giver) {
                         divider(ui, t);
                         if btn(ui, t, Btn::Critical, "Delete Role", true).clicked() {
                             *modal = Some(Modal::DeleteRole { id: sel, name: role.name.clone() });
@@ -2773,6 +2797,9 @@ impl RustCord {
                 }
             });
         });
+        if to_integrations && st.can_leave(now) {
+            st.page = Page::Integrations;
+        }
     }
 
     // ---- Server → Emoji --------------------------------------------------------------------
@@ -3266,6 +3293,12 @@ impl RustCord {
         let changed = ui.add_enabled_ui(!st.saving() && grant & VIEW_CHANNEL != 0, |ui| switch_row(ui, t, label, Some(about), &mut on)).inner;
         if changed {
             acts.push(Act::SetPrivate(on));
+        }
+        if private {
+            ui.add_space(8.0);
+            if Button::secondary("Add members or roles").size(super::button::Size::Sm).icon(icon::PEOPLE).show(ui, t).clicked() {
+                acts.push(Act::LetIn);
+            }
         }
         divider(ui, t);
         section(ui, t, "ADVANCED PERMISSIONS");
@@ -4365,7 +4398,7 @@ fn tri_set(allow: u64, deny: u64, bit: u64, state: i8) -> (u64, u64) {
 }
 
 /// Same overwrites (order doesn't matter) = "synced with category".
-pub(super) fn overwrites_synced(a: &[PermissionOverwrite], b: &[PermissionOverwrite]) -> bool {
+pub(crate) fn overwrites_synced(a: &[PermissionOverwrite], b: &[PermissionOverwrite]) -> bool {
     a.len() == b.len()
         && a.iter().all(|x| {
             b.iter().any(|y| y.id == x.id && y.is_member() == x.is_member() && y.allow_bits() == x.allow_bits() && y.deny_bits() == x.deny_bits())
@@ -4373,7 +4406,7 @@ pub(super) fn overwrites_synced(a: &[PermissionOverwrite], b: &[PermissionOverwr
 }
 
 /// Text channel names the way Discord types them: lower case, dashes for spaces.
-fn channel_slug(s: &str) -> String {
+pub(crate) fn channel_slug(s: &str) -> String {
     s.chars().flat_map(|c| if c.is_whitespace() { vec!['-'] } else { c.to_lowercase().collect() }).collect()
 }
 
@@ -4439,15 +4472,15 @@ fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// An image file ready to send: a `data:` URI, plus the bytes for a preview.
-pub(super) struct Picked {
-    pub(super) data_uri: String,
+pub(crate) struct Picked {
+    pub(crate) data_uri: String,
     pub(super) bytes: Arc<[u8]>,
     stem: String,
 }
 
 /// Read an image for upload. PNG / JPEG / GIF up to `max_bytes` go as they
 /// are; anything else (WEBP, too big) is shrunk to `max_dim` and re-encoded.
-pub(super) fn prepare_image(path: &std::path::Path, max_dim: u32, max_bytes: usize) -> Result<Picked, String> {
+pub(crate) fn prepare_image(path: &std::path::Path, max_dim: u32, max_bytes: usize) -> Result<Picked, String> {
     let bytes = std::fs::read(path).map_err(|e| trf("Couldn't read the file: {e}", &[("e", &e)]))?;
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mime = sniff_mime(&bytes);

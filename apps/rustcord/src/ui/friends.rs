@@ -11,12 +11,6 @@ use eframe::egui::{
     RichText, Rounding, Sense, SidePanel, Stroke, TopBottomPanel, Ui,
 };
 
-/// Discord's ChatIcon, filled: a round speech bubble, its bottom-left corner square.
-fn paint_chat_bubble(p: &egui::Painter, bubble: Rect, color: Color32) {
-    let r = bubble.height() / 2.0;
-    p.rect_filled(bubble, egui::Rounding { nw: r, ne: r, sw: r * 0.22, se: r }, color);
-}
-
 /// Discord's "Active Now" column: 30% of the page, 360 to 420 px (its
 /// stylesheet, read 2026-12-28); the list beside it gets what is left.
 fn active_now_width(page: f32) -> f32 {
@@ -154,8 +148,6 @@ fn round_button(ui: &mut Ui, t: &Theme, center: egui::Pos2, id: egui::Id, glyph:
         _ => t.interactive_normal,
     };
     match glyph {
-        // Discord's Message button is its filled bubble (17 × 16), not the font's outline.
-        Some(g) if g == icon::MESSAGE => paint_chat_bubble(ui.painter(), Rect::from_center_size(center + vec2(0.0, 0.5), vec2(17.0, 16.0)), color),
         Some(g) => {
             ui.painter().text(center, Align2::CENTER_CENTER, g, icon_font(20.0), color);
         }

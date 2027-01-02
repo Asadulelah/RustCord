@@ -10,6 +10,7 @@ use super::soundboard::MicApps;
 use super::toggle_switch;
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
+use crate::mcp::{setup::Setup, State};
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontId, Galley, Key, Layout, Painter, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
 use rencord::{Category, Entry, SettingDef, SettingValue};
@@ -49,6 +50,7 @@ fn about(section: Section) -> (&'static str, &'static str, &'static str) {
 #[derive(Default)]
 struct Asked {
     rpc: Option<(usize, super::rpc_profiles::Change)>,
+    mcp: Option<super::mcp_page::Act>,
     /// Plugins switched on or off, by index.
     toggles: Vec<(usize, bool)>,
     /// Settings changed: the plugin's index, the setting and its new value.
@@ -136,13 +138,15 @@ impl RustCord {
         }
 
         // The open plugin's window.
+        self.mcp_page_poll(ui.ctx(), self.plugin_search.window == Some(rencord::plugins::mcp_server::ID));
         let entries = self.rencord.entries();
         if let Some(id) = self.plugin_search.window {
             match entries.iter().position(|e| e.meta.id == id) {
                 Some(i) => {
                     // (The message log opens over it, and takes the keys and clicks.)
                     let covered = super::message_log::is_open(ui.ctx());
-                    if plugin_window(ui.ctx(), t, i, &entries[i], &words, &mut self.soundboard.mic_apps, &mut asked) && !covered {
+                    let ai_apps = (&self.plugin_search.mcp, &self.mcp);
+                    if plugin_window(ui.ctx(), t, i, &entries[i], &words, &mut self.soundboard.mic_apps, ai_apps, &mut asked) && !covered {
                         self.plugin_search.window = None;
                     }
                 }
@@ -155,27 +159,28 @@ impl RustCord {
         if let Some((i, change)) = asked.rpc {
             self.switch_rpc(i, change);
         }
-        let mut custom_rpc_changed = false;
-        let changed = !asked.changes.is_empty();
+        if let Some(act) = asked.mcp {
+            self.mcp_page_act(ui.ctx(), act);
+        }
         for (i, on) in asked.toggles {
             self.switch_plugin(i, on);
         }
         for (i, key, value) in asked.changes {
-            if self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID) {
-                custom_rpc_changed = true;
-            }
-            self.rencord.set_setting(i, key, value);
+            self.set_plugin(i, key, value);
         }
-        if changed {
-            self.apply_audio_plugins();
-        }
-        if custom_rpc_changed {
+    }
+
+    /// Change a setting of plugin number `i`, with what hangs on it.
+    pub(crate) fn set_plugin(&mut self, i: usize, key: &str, value: SettingValue) {
+        self.rencord.set_setting(i, key, value);
+        self.apply_audio_plugins();
+        if self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID) {
             self.custom_rpc_refresh();
         }
     }
 
     /// Turn plugin number `i` on or off, with what hangs on it.
-    pub(super) fn switch_plugin(&mut self, i: usize, on: bool) {
+    pub(crate) fn switch_plugin(&mut self, i: usize, on: bool) {
         self.rencord.set_enabled(i, on);
         let id = self.rencord.entries().get(i).map_or("", |e| e.meta.id);
         if on && id == "UserHistory" {
@@ -372,9 +377,29 @@ fn tile(ui: &mut Ui, t: &Theme, rect: Rect, e: &Entry, hit: &Hit, words: &[Strin
         right -= 22.0;
     }
     let line = trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))]);
-    let g = fit(ui, plugin_search::marked(t, &line, words, false, FontId::proportional(12.0), t.text_muted, right - inner.left()), 1);
+    let g = credits(ui, t, &line, words, right - inner.left());
+    let cut = g.elided;
     p.galley(pos2(inner.left(), mid - g.size().y / 2.0), g, t.text_muted);
+    if cut {
+        let strip = Rect::from_min_max(pos2(rect.left(), mid - 12.0), pos2(right, rect.bottom()));
+        ui.interact(strip, id.with("by"), Sense::hover()).on_hover_text(line);
+    }
     (resp.clicked(), toggled)
+}
+
+/// Who made a plugin, on one line of a tile: a little smaller if everybody
+/// fits then, and cut if not (pointing at it names them all).
+fn credits(ui: &Ui, t: &Theme, line: &str, words: &[String], room: f32) -> Arc<Galley> {
+    let sized = |size: f32| {
+        let mut job = plugin_search::marked(t, line, words, false, FontId::proportional(size), t.text_muted, room);
+        job.wrap.break_anywhere = true;
+        fit(ui, job, 1)
+    };
+    let usual = sized(12.0);
+    if !usual.elided {
+        return usual;
+    }
+    Some(sized(11.0)).filter(|smaller| !smaller.elided).unwrap_or(usual)
 }
 
 /// A small tag at `x`, centred on `mid`, which ends before `end`. Returns its
@@ -389,7 +414,8 @@ fn chip(ui: &Ui, p: &Painter, (x, end): (f32, f32), mid: f32, text: &str, fill: 
 
 /// A plugin's window: what it does, who made it, its switch and its
 /// settings. Returns true when it's closed.
-fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[String], mic_apps: &mut MicApps, asked: &mut Asked) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[String], mic_apps: &mut MicApps, (setup, mcp): (&Setup, &State), asked: &mut Asked) -> bool {
     // The settings take up to this much of the window's height, scrolling past
     // it. (Asked for outright: the window keeps the size of its first, sizing
     // frame, which would cut the list short.)
@@ -458,6 +484,9 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
                 if let Some(v) = changed {
                     asked.changes.push((i, def.key, v));
                 }
+            }
+            if e.meta.id == rencord::plugins::mcp_server::ID {
+                asked.mcp = super::mcp_page::show(ui, t, e, setup, mcp);
             }
         });
     });

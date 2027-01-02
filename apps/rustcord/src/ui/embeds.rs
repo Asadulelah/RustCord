@@ -628,7 +628,11 @@ impl RustCord {
             if !super::vencord_extras::cover_blurred(ui, rect, 8.0, media.placeholder.as_deref()) {
                 let px = rect.size() * ui.ctx().pixels_per_point();
                 let url = match video.as_deref().map(|v| crate::video::shown_key(v, px.x, px.y)) {
-                    Some(v) if !crate::video::failed(&v) => crate::video::current_frame(ui.ctx(), &v, super::chat_gif_plays(ui, rect)).unwrap_or_else(|| still.clone()),
+                    Some(v) if !crate::video::failed(&v) => {
+                        let play = super::chat_gif_plays(ui, rect);
+                        let frame = if play && !ui.is_rect_visible(rect) { crate::video::nearby_frame(&v) } else { crate::video::current_frame(ui.ctx(), &v, play) };
+                        frame.unwrap_or_else(|| still.clone())
+                    }
                     _ => super::animated_or_still(ui, rect, e.gif_url().as_deref(), &still),
                 };
                 egui::Image::new(url).rounding(8.0).paint_at(ui, rect);
@@ -2136,7 +2140,7 @@ pub(super) struct MenuBox<'a> {
 }
 
 /// How many entries of a menu, or boxes of a group, can be picked.
-pub(super) fn most_picks(c: &Component) -> usize {
+pub(crate) fn most_picks(c: &Component) -> usize {
     const CHECKBOX_GROUP: u8 = 22;
     let all = if c.kind == CHECKBOX_GROUP { usize::MAX } else { 1 };
     c.max_values.map_or(all, |n| n.max(1) as usize)
@@ -2144,7 +2148,7 @@ pub(super) fn most_picks(c: &Component) -> usize {
 
 /// Whether a menu or a group may be left with `n` picks: none where that is
 /// fine (`in_form`: wherever it isn't required), else as many as its app asks for.
-pub(super) fn picks_allowed(c: &Component, n: usize, in_form: bool) -> bool {
+pub(crate) fn picks_allowed(c: &Component, n: usize, in_form: bool) -> bool {
     match n {
         0 if in_form => !c.required.unwrap_or(false),
         0 => c.min_values == Some(0),

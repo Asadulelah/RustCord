@@ -17,15 +17,15 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, EventFilter, FontId, Key, 
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
-pub(super) const STRING: u64 = 3;
-pub(super) const INTEGER: u64 = 4;
-pub(super) const BOOLEAN: u64 = 5;
-pub(super) const USER: u64 = 6;
-pub(super) const CHANNEL: u64 = 7;
-pub(super) const ROLE: u64 = 8;
-pub(super) const MENTIONABLE: u64 = 9;
-pub(super) const NUMBER: u64 = 10;
-pub(super) const ATTACHMENT: u64 = 11;
+pub(crate) const STRING: u64 = 3;
+pub(crate) const INTEGER: u64 = 4;
+pub(crate) const BOOLEAN: u64 = 5;
+pub(crate) const USER: u64 = 6;
+pub(crate) const CHANNEL: u64 = 7;
+pub(crate) const ROLE: u64 = 8;
+pub(crate) const MENTIONABLE: u64 = 9;
+pub(crate) const NUMBER: u64 = 10;
+pub(crate) const ATTACHMENT: u64 = 11;
 
 /// Discord's limits on what a pill and the text after the pills hold.
 const MAX_VALUE: usize = 6000;
@@ -47,7 +47,7 @@ const AUTOCOMPLETE_KEPT: usize = 64;
 const ERROR_RED: Color32 = Color32::from_rgb(218, 62, 68);
 
 /// The option's type (3: string when it says nothing).
-pub(super) fn kind(def: &Value) -> u64 {
+pub(crate) fn kind(def: &Value) -> u64 {
     def["type"].as_u64().unwrap_or(STRING)
 }
 
@@ -67,7 +67,7 @@ pub(super) fn first_pills(defs: &[Value]) -> Vec<CommandOption> {
 /// What typed values are looked up in. Built when values are checked (the
 /// caret leaving a pill, Enter), never every frame.
 #[derive(Default)]
-pub(super) struct Lookup {
+pub(crate) struct Lookup {
     /// (ID, username, the other names they go by here: display name, nickname).
     pub users: Vec<(Id, String, Vec<String>)>,
     pub roles: Vec<(Id, String)>,
@@ -203,7 +203,7 @@ fn bad_length(def: &Value, text: &str) -> Option<String> {
 
 /// The value an option sends, checked as Discord checks it: Ok(None) when an
 /// optional one is left empty, the message to show when it can't go.
-pub(super) fn check(def: &Value, opt: Option<&CommandOption>, look: &Lookup) -> Result<Option<Value>, String> {
+pub(crate) fn check(def: &Value, opt: Option<&CommandOption>, look: &Lookup) -> Result<Option<Value>, String> {
     let missing = || if required(def) { Err(crate::i18n::tr("This option is required. Specify a value.").to_string()) } else { Ok(None) };
     let Some(opt) = opt else { return missing() };
     if let Some(p) = &opt.pick {
@@ -499,7 +499,7 @@ impl RustCord {
     }
 
     /// Everything a typed value can name in this channel (see [`Lookup`]).
-    pub(super) fn command_lookup(&self, ch: Id) -> Lookup {
+    pub(crate) fn command_lookup(&self, ch: Id) -> Lookup {
         let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id);
         let users = self
             .mention_pool(ch)
@@ -1676,7 +1676,7 @@ fn file_target(d: &CommandDraft, defs: &[Value]) -> Option<usize> {
 }
 
 /// "/name group sub", as the command shows in the box.
-pub(super) fn command_label(cmd: &Value, path: &[String]) -> String {
+pub(crate) fn command_label(cmd: &Value, path: &[String]) -> String {
     let mut s = format!("/{}", cmd["name"].as_str().unwrap_or(""));
     for p in path {
         s.push(' ');

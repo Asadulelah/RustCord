@@ -20,7 +20,7 @@ use eframe::egui::{
 use reqwest::Method;
 use serde_json::{json, Value};
 
-const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
+pub(crate) const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
 const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
 const CREATE_PRIVATE_THREADS: u64 = 1 << 36;
 const SEND_POLLS: u64 = 1 << 49;
@@ -326,12 +326,12 @@ fn reaction_image(e: &discord::model::ReactionEmoji) -> Option<String> {
 }
 
 /// A slash command (or one of its subcommands) as the launcher lists it.
-struct CommandEntry {
-    app: String,
+pub(crate) struct CommandEntry {
+    pub app: String,
     app_icon: Option<String>,
-    cmd: Value,
-    path: Vec<String>,
-    description: String,
+    pub cmd: Value,
+    pub path: Vec<String>,
+    pub description: String,
     /// The app's own description (Discord's search looks in it too).
     app_description: String,
 }
@@ -344,7 +344,7 @@ impl CommandEntry {
 
 /// Chat-input commands from an application-command-index reply, with
 /// subcommands spread out like Discord's list.
-fn command_entries(index: &Value) -> Vec<CommandEntry> {
+pub(crate) fn command_entries(index: &Value) -> Vec<CommandEntry> {
     let mut apps = HashMap::new();
     for app in index["applications"].as_array().into_iter().flatten() {
         if let Some(id) = app["id"].as_str() {
@@ -848,7 +848,7 @@ fn typed_command(entries: &[CommandEntry], draft: &str) -> Option<usize> {
 }
 
 /// The value options of a command at `path` (below its subcommands).
-pub(super) fn option_defs(cmd: &Value, path: &[String]) -> Vec<Value> {
+pub(crate) fn option_defs(cmd: &Value, path: &[String]) -> Vec<Value> {
     let mut opts = cmd["options"].as_array().cloned().unwrap_or_default();
     for seg in path {
         opts = opts
@@ -1502,7 +1502,7 @@ impl RustCord {
     }
 
     /// Make `answers` your votes in a poll here; gives back the ones before.
-    fn set_poll_answers(&mut self, ch: Id, msg: Id, answers: &[u32]) -> Vec<u32> {
+    pub(crate) fn set_poll_answers(&mut self, ch: Id, msg: Id, answers: &[u32]) -> Vec<u32> {
         let mut before = Vec::new();
         let mut vote = |m: &mut Message| {
             let Some(poll) = m.poll.as_mut() else { return };
@@ -2207,6 +2207,11 @@ impl RustCord {
             self.send_message(d.channel, text);
             return Ok(());
         }
+        self.send_command(d, values).map(|_| ())
+    }
+
+    /// Sends an app's command; gives back the interaction's nonce.
+    pub(crate) fn send_command(&mut self, d: &CommandDraft, values: &[(String, Value)]) -> Result<String, String> {
         let guild = self.store.channels.get(&d.channel).and_then(|c| c.guild_id);
         let session_id = self.store.session_id.clone().ok_or(crate::i18n::tr("Not connected yet, try again in a moment."))?;
         let defs = option_defs(&d.cmd, &d.path);
@@ -2244,12 +2249,13 @@ impl RustCord {
         }
         let mut data = super::slash::command_data(&d.cmd, &d.path, opts);
         data["attachments"] = json!([]);
+        let nonce = crate::app::new_nonce().to_string();
         let mut body = json!({
             "type": 2,
             "application_id": d.cmd["application_id"],
             "channel_id": d.channel.to_string(),
             "session_id": session_id,
-            "nonce": crate::app::new_nonce().to_string(),
+            "nonce": nonce,
             "analytics_location": "slash_ui",
             "data": data,
         });
@@ -2261,19 +2267,20 @@ impl RustCord {
             self.api_in(d.channel, "cmd:run", Method::POST, "/interactions", Some(body));
         } else {
             self.rencord.name_uploads(&mut uploads);
-            let tag = format!("cmd:files:{}", body["nonce"].as_str().unwrap_or_default());
+            let tag = format!("cmd:files:{nonce}");
             self.api_results.remove(&tag);
             self.api_pending.insert(tag.clone());
             self.backend.send(crate::backend::Command::StoreFiles { tag: tag.clone(), channel: d.channel, uploads });
             self.compose.command_files.push((tag, body));
         }
-        Ok(())
+        Ok(nonce)
     }
 
     // ---- results ------------------------------------------------------------
 
-    /// Finish what the tools started once Discord answers.
-    pub(super) fn compose_tick(&mut self) {
+    /// Finish what the tools started once Discord answers (also while the
+    /// window is in the tray).
+    pub(crate) fn compose_tick(&mut self) {
         for i in (0..self.compose.removing.len()).rev() {
             let Some(result) = self.api_results.remove(&self.compose.removing[i].0) else { continue };
             let (_, ch, msg, id) = self.compose.removing.swap_remove(i);

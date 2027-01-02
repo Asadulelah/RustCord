@@ -123,14 +123,14 @@ impl RustCord {
             add(label, keys, glyph(act), Cmd::Run(act));
         }
         let home = || tr("Direct Messages").to_string();
-        add("New Message", home(), icon::MESSAGE, Cmd::NewMessage);
+        add("New Message", home(), icon::CHAT, Cmd::NewMessage);
         add("Friends", home(), icon::FRIENDS, Cmd::Friends(FriendsTab::Online));
         add("Add Friend", tr("Friends").to_string(), icon::USER_PLUS, Cmd::Friends(FriendsTab::AddFriend));
         add("Message Requests", home(), icon::MAIL, Cmd::Requests);
         add("Shop", home(), icon::SHOP, Cmd::Store(StorePage::Shop));
         add("Quests", home(), icon::BOLT, Cmd::Store(StorePage::Quests));
         if self.rencord.enabled("MessageLogger").is_some() {
-            add("Message Log", "MessageLogger".into(), icon::MESSAGE, Cmd::MessageLog);
+            add("Message Log", "MessageLogger".into(), icon::CHAT, Cmd::MessageLog);
         }
         for (name, base) in [("Dark", "dark"), ("Ash", "ash"), ("Onyx", "onyx"), ("Light", "light")] {
             if self.rencord.theme.base != base {

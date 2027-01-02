@@ -8,6 +8,11 @@ use std::collections::BTreeMap;
 
 pub type Profile = BTreeMap<String, Preferences>;
 
+/// The plugin no profile and no backup holds: what AI apps may do on this
+/// computer is said in its window and nowhere else, so a file from somebody
+/// can't let them in.
+const STAYS_HERE: &str = crate::plugins::mcp_server::ID;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preferences {
@@ -25,6 +30,7 @@ fn secret(name: &str) -> bool {
 /// other secrets, and without what plugins recorded.
 pub fn for_backup(file: &[u8]) -> Option<Vec<u8>> {
     let mut config: ConfigFile = serde_json::from_slice(file).ok()?;
+    config.plugins.remove(STAYS_HERE);
     for p in config.plugins.values_mut() {
         p.state = None;
         p.settings.retain(|k, _| !secret(k));
@@ -42,6 +48,7 @@ pub fn for_backup(file: &[u8]) -> Option<Vec<u8>> {
 pub fn restored(backup: &[u8], current: Option<&[u8]>, theme_file: impl FnOnce(&str) -> Option<String>) -> Option<Vec<u8>> {
     use std::collections::btree_map::Entry::{Occupied, Vacant};
     let mut config: ConfigFile = serde_json::from_slice(backup).ok()?;
+    config.plugins.remove(STAYS_HERE);
     let current: ConfigFile = current.and_then(|now| serde_json::from_slice(now).ok()).unwrap_or_default();
     let theme = &mut config.theme.source;
     if *theme != current.theme.source && theme.as_ref().is_some_and(|source| !source.starts_with("https://")) {
@@ -85,12 +92,17 @@ fn preferences(e: &Entry, source: Option<&Preferences>, file: bool) -> Preferenc
 }
 
 impl Rencord {
+    /// The plugins a profile holds.
+    fn profiled(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().filter(|e| e.meta.id != STAYS_HERE)
+    }
+
     pub fn snapshot(&self) -> Profile {
-        self.entries.iter().map(|e| (e.meta.id.to_owned(), preferences(e, None, false))).collect()
+        self.profiled().map(|e| (e.meta.id.to_owned(), preferences(e, None, false))).collect()
     }
 
     fn validated(&self, profile: &Profile, file: bool) -> Profile {
-        self.entries.iter().filter_map(|e| {
+        self.profiled().filter_map(|e| {
             let p = profile.get(e.meta.id)?;
             Some((e.meta.id.to_owned(), preferences(e, Some(p), file)))
         }).collect()
@@ -160,6 +172,26 @@ fn a_backup_leaves_the_plugins_it_does_not_know() {
     assert_eq!((old.settings.get("size"), old.settings.get("apiKey")), (Some(&SettingValue::Number(2.0)), Some(&SettingValue::Text("mine".into()))));
     assert!(new.enabled && new.state.as_deref() == Some("its own"));
     assert_eq!(new.settings.get("size"), Some(&SettingValue::Number(3.0)));
+}
+
+#[test]
+fn what_ai_apps_may_do_is_in_no_profile_and_no_backup() {
+    let mut r = Rencord::load(None);
+    let i = r.entries.iter().position(|e| e.meta.id == STAYS_HERE).unwrap();
+    assert!(!r.snapshot().contains_key(STAYS_HERE));
+    let theirs = br#"{"McpServer":{"enabled":true,"settings":{"mode":"all"}},"MessageLogger":{"enabled":true,"settings":{}}}"#;
+    let parsed: Profile = serde_json::from_slice(theirs).unwrap();
+    assert!(!r.import_profile(theirs).unwrap().contains_key(STAYS_HERE));
+    r.apply_profile(&parsed);
+    assert!(!r.entries[i].enabled && r.entries[i].settings.text("mode") == "ask");
+
+    let all = br#"{"plugins":{"McpServer":{"enabled":true,"settings":{"mode":"all"}}}}"#;
+    let mine = br#"{"plugins":{"McpServer":{"enabled":true,"settings":{"mode":"look"}}}}"#;
+    let plugins = |file: Vec<u8>| serde_json::from_slice::<ConfigFile>(&file).unwrap().plugins;
+    assert!(plugins(for_backup(all).unwrap()).is_empty());
+    assert!(plugins(restored(all, Some(b"{}"), |_| None).unwrap()).is_empty());
+    let kept = plugins(restored(all, Some(mine), |_| None).unwrap());
+    assert_eq!(kept[STAYS_HERE].settings.get("mode"), Some(&SettingValue::Text("look".into())));
 }
 
 #[test]

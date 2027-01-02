@@ -502,7 +502,7 @@ fn voice_widget(ui: &mut Ui, input: &Input, flipped: bool, out: &mut Output) {
         ui.allocate_ui_with_layout(vec2(column, 0.0), Layout::top_down(Align::Max), body);
         if (widest - column).abs() > 0.5 {
             ui.data_mut(|d| d.insert_temp(column_id, widest));
-            ui.ctx().request_repaint();
+            ui.ctx().request_discard("the voice list has another width");
         }
     } else {
         ui.with_layout(Layout::top_down(Align::Min), body);

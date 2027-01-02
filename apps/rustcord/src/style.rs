@@ -2199,7 +2199,7 @@ pub mod icon {
     pub const STICKER_SMALL: &str = "\u{F1028}";
     /// CrownIcon: the group owner in a group DM's member list.
     pub const CROWN: &str = "\u{F1029}";
-    /// ChatIcon (solid bubble): the Message button on a friends-list row.
+    /// ChatIcon, the solid bubble: everything about messages and chats.
     pub const CHAT: &str = "\u{F102A}";
     /// DpadIcon, UserPlayIcon and EyeIcon: the "+" menu's invites to play,
     /// listen along and watch.
@@ -2250,7 +2250,6 @@ pub mod icon {
     pub const ADD: &str = "\u{E710}";
     pub const MORE: &str = "\u{E712}";
     pub const PLUGIN: &str = "\u{EA86}";
-    pub const MESSAGE: &str = "\u{E8BD}";
     pub const FILE: &str = "\u{E8A5}";
     pub const AUDIO: &str = "\u{E8D6}";
     pub const FOLDER: &str = "\u{E8B7}";

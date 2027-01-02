@@ -265,14 +265,15 @@ pub fn close_other_instances() {
             }
         }
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let me = std::process::id().to_string();
+        // (The ones AI apps started have no window, and find the new RustCord
+        // by themselves.)
+        let bridges = crate::games::running("rustcord.exe").into_iter().filter(|pid| crate::mcp::bridge::is_bridge(*pid));
+        let stay: Vec<String> = bridges.chain([std::process::id()]).map(|pid| format!("PID ne {pid}")).collect();
         let run = |force: bool| {
             // Exactly this program: not its setup, uninstaller or anything
             // else whose name starts the same.
             let mut args = vec!["/FI", "IMAGENAME eq rustcord.exe"];
-            let pid_filter = format!("PID ne {me}");
-            args.push("/FI");
-            args.push(&pid_filter);
+            args.extend(stay.iter().flat_map(|pid| ["/FI", pid.as_str()]));
             if force {
                 args.push("/F");
             }

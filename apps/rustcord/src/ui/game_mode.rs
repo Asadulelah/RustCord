@@ -110,6 +110,10 @@ impl RustCord {
             CentralPanel::default().frame(Frame::none().fill(fill)).show(ctx, |_| {});
             return;
         };
+        if self.chat_covered(channel) {
+            CentralPanel::default().frame(Frame::none().fill(fill)).show(ctx, |ui| self.chat_cover_ui(ui, &t, channel));
+            return;
+        }
         self.ensure_loaded(channel);
         self.text_chat_box(ctx, channel, fill);
         CentralPanel::default().frame(Frame::none().fill(fill).inner_margin(egui::Margin { left: 12.0, right: 4.0, top: 0.0, bottom: 0.0 })).show(ctx, |ui| {

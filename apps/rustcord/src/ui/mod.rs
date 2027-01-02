@@ -3,13 +3,17 @@
 mod badge_notice;
 mod call;
 mod captcha;
+pub(crate) mod channel_access;
 pub(crate) mod call_popout;
-mod chat;
+pub(crate) mod chat;
 mod code_view;
 mod conversation;
+pub(crate) mod create_channel;
 mod crop;
 pub(crate) mod picture_editor;
 pub(crate) mod chat_cache;
+mod channel_rank;
+mod channel_start;
 mod chat_placeholder;
 pub mod account_alerts;
 pub mod checks;
@@ -18,7 +22,7 @@ pub(crate) mod compose_tools;
 mod format_bar;
 pub mod applications;
 mod connections;
-mod embeds;
+pub(crate) mod embeds;
 pub mod reactions;
 mod expression;
 mod picker_keys;
@@ -48,7 +52,10 @@ mod members;
 mod mentions;
 pub(crate) mod mic_notice;
 pub(crate) mod report;
+pub mod mcp;
+mod mcp_page;
 pub mod message_keys;
+pub mod picked_messages;
 mod plugin_page;
 mod plugin_profiles;
 pub mod quests;
@@ -77,19 +84,26 @@ mod profile;
 mod wishlist;
 pub use profile::ReplySource;
 pub use profile::ProfileMore;
+pub use profile::TAB_FIRST;
 pub mod profile_editor;
 pub use settings::mic_meter;
 mod profile_effect;
 mod profile_frame;
 pub(crate) mod profile_theme;
 mod server;
-pub use server::new_channel_name_id;
-mod server_settings;
+pub use create_channel::name_id as new_channel_name_id;
+pub(crate) mod server_settings;
 pub mod tag_badges;
 pub mod guild_badge;
 pub mod home_button;
+pub mod home_rows;
 pub mod favorites;
 mod staff;
+mod viewers;
+mod call_faces;
+mod chat_cover;
+mod region;
+pub use chat_cover::ChatCovers;
 pub mod stage;
 pub mod gate;
 pub mod super_reactions;
@@ -109,7 +123,7 @@ pub(crate) mod gif_folders;
 pub mod inbox;
 pub use guild_badge::GuildBadge;
 pub mod tag_adopt;
-mod settings;
+pub(crate) mod settings;
 pub(crate) mod nitro;
 mod nitro_home;
 mod nitro_settings;
@@ -124,7 +138,7 @@ mod shortcuts;
 mod brand_icons;
 pub mod sidebar;
 mod spine;
-mod slash;
+pub(crate) mod slash;
 mod typing_dots;
 mod typing_fx;
 pub mod typing_style;
@@ -789,7 +803,6 @@ impl RustCord {
         self.dm_menu_ui(ctx);
         self.group_admin_ui(ctx);
         self.app_directory_ui(ctx);
-        self.compose_tick();
         self.attachment_dialogs_ui(ctx);
         self.plus_menu_ui(ctx);
         if !matches!((&self.call_popout, &self.compose.poll), (Some(window), Some(poll)) if window.channel == poll.channel) {
@@ -972,7 +985,7 @@ impl RustCord {
     /// "Voice Connected"'s full height in the user panel (0 outside a call).
     fn voice_panel_full(&self) -> f32 {
         let timer = if self.call_timer_since().is_some() { crate::voice_call::CALL_TIMER_LINE } else { 0.0 };
-        if self.voice.is_some() { crate::voice_call::VOICE_PANEL_H + timer } else { 0.0 }
+        if self.voice.is_some() { crate::voice_call::VOICE_PANEL_H + timer + self.call_faces_height() } else { 0.0 }
     }
 
     /// How far "Voice Connected" has risen into the user panel, 0 to 1: as
@@ -1004,16 +1017,24 @@ impl RustCord {
         self.user_panel_height() + 8.0 - under
     }
 
+    /// (A part of the page, though it has a layer of its own.)
+    pub(crate) fn user_panel_layer() -> egui::LayerId {
+        egui::LayerId::new(Order::Middle, egui::Id::new("floating_user_panel"))
+    }
+
     fn floating_user_panel(&mut self, ctx: &egui::Context, sidebar_right: f32) {
         let t = self.theme.clone();
         let screen = ctx.screen_rect();
         // In a call, Discord's "Voice Connected" box sits on top of it.
         let in_voice = self.voice.is_some();
-        let h = self.user_panel_height();
         // 8 px in from the window's left edge and the sidebar's right edge.
-        let rect = Rect::from_min_size(pos2(screen.left() + 8.0, screen.bottom() - 8.0 - h), vec2((sidebar_right - screen.left() - 16.0).max(200.0), h));
-        egui::Area::new(egui::Id::new("floating_user_panel"))
-            .order(Order::Middle)
+        let w = (sidebar_right - screen.left() - 16.0).max(200.0);
+        self.call_faces_width(w - 12.0);
+        let h = self.user_panel_height();
+        let rect = Rect::from_min_size(pos2(screen.left() + 8.0, screen.bottom() - 8.0 - h), vec2(w, h));
+        let layer = Self::user_panel_layer();
+        egui::Area::new(layer.id)
+            .order(layer.order)
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
                 motion::tag(ui, motion::Motion::Still, 0);
@@ -1244,7 +1265,7 @@ pub fn chat_anim(ui: &Ui, rect: Rect, url: &str) -> String {
     if url.starts_with("bytes://") {
         return url.to_string();
     }
-    anim_if(url, chat_gif_plays(ui, rect))
+    anim_sized(url, chat_gif_plays(ui, rect), None, ui.is_rect_visible(rect))
 }
 
 /// [`chat_anim`] for a picture that is shown whole at `rect`: a GIF then has
@@ -1253,7 +1274,7 @@ fn chat_anim_whole(ui: &Ui, rect: Rect, url: &str) -> String {
     if url.starts_with("bytes://") {
         return url.to_string();
     }
-    anim_sized(url, chat_gif_plays(ui, rect), Some(rect.size() * ui.ctx().pixels_per_point()))
+    anim_sized(url, chat_gif_plays(ui, rect), Some(rect.size() * ui.ctx().pixels_per_point()), ui.is_rect_visible(rect))
 }
 
 /// Whether a GIF in chat drawn at `rect` plays right now.
@@ -1285,11 +1306,11 @@ fn asks_for_frames(url: &str) -> bool {
 }
 
 fn anim_if(url: &str, play: bool) -> String {
-    anim_sized(url, play, None)
+    anim_sized(url, play, None, true)
 }
 
 /// [`anim_if`], playing at the size it is `shown` at (px of the screen).
-fn anim_sized(url: &str, play: bool, shown: Option<egui::Vec2>) -> String {
+fn anim_sized(url: &str, play: bool, shown: Option<egui::Vec2>, visible: bool) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     if !path.ends_with(".gif") && !asks_for_frames(url) {
         return url.to_string();
@@ -1316,7 +1337,8 @@ fn anim_sized(url: &str, play: bool, shown: Option<egui::Vec2>) -> String {
     }
     // Playing: through the shared animation player (bounded memory, one clock).
     let key = shown.map_or(base.into(), |px| crate::video::shown_key(base, px.x, px.y));
-    crate::video::frame_uri(&key, true).unwrap_or(still)
+    let frame = if visible { crate::video::frame_uri(&key, true) } else { crate::video::nearby_frame(&key) };
+    frame.unwrap_or(still)
 }
 
 /// The surfaces Discord lays its client-theme overlays on.

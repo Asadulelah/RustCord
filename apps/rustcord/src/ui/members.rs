@@ -111,6 +111,7 @@ impl RustCord {
                         if !ui.is_rect_visible(rect) {
                             continue;
                         }
+                        crate::mcp::arrow::drawn(ui, crate::mcp::arrow::Place::Person(user.id), rect);
                         let inner = rect.shrink2(vec2(8.0, 1.0));
                         // Nameplate under the row; filled in once the name's width is known.
                         let plate_slot = ui.painter().add(egui::Shape::Noop);
@@ -130,6 +131,7 @@ impl RustCord {
                         let av = Rect::from_center_size(pos2(inner.left() + 24.0, inner.center().y), vec2(32.0, 32.0));
                         let own = discord::looks::of(user.id).unwrap_or_default();
                         let name = own.name.map(String::from).or_else(|| nick.clone()).unwrap_or_else(|| crate::streamer::name(user).into_owned());
+                        super::a11y(&resp, egui::WidgetType::Button, &name);
                         paint_avatar(ui, av, Some(super::avatar_uri(user, 64, resp.hovered())), &name);
                         if let Some(deco) = super::decoration_uri(user, resp.hovered()) {
                             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
@@ -156,10 +158,12 @@ impl RustCord {
                         // What stands after the name keeps its room: a long
                         // name ends in "…" before it, as in Discord.
                         let server_tag = user.server_tag();
-                        let staff = self.staff_tag(Some(gid), self.current_channel, user.id, member_roles);
+                        let staff = self
+                            .staff_tag(Some(gid), self.current_channel, user, member_roles)
+                            .or_else(|| (crowned == Some(user.id)).then(super::staff::StaffMark::owner));
                         let after = server_tag.as_ref().map_or(0.0, |(tag, badge)| 8.0 + super::tag_chip_width(&painter, tag, badge.is_some()))
                             + super::bot_badge_width(&painter, user).map_or(0.0, |w| w + 4.0)
-                            + if staff.is_some() || crowned == Some(user.id) { 18.0 } else { 0.0 }
+                            + if staff.is_some() { 18.0 } else { 0.0 }
                             + if boosting_since.is_some() { 17.0 } else { 0.0 }
                             + if platform_cfg.is_some() { super::platform_indicators_width(&presence.client_status) } else { 0.0 }
                             + if in_voice.is_some() { super::vencord_extras::SPEAKER } else { 0.0 };
@@ -186,12 +190,11 @@ impl RustCord {
                         if let Some(right) = super::paint_bot_badge(&painter, x + 4.0, y, user, &t) {
                             x = right;
                         }
-                        if staff.is_some() || crowned == Some(user.id) {
-                            let (label, badge_color) = staff.unwrap_or((crate::i18n::tr("Server Owner"), super::group_dm::CROWN));
+                        if let Some(staff) = staff {
                             let crown = Rect::from_min_size(pos2(x + 4.0, y - 7.0), vec2(14.0, 14.0));
-                            painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), badge_color);
+                            painter.text(crown.center(), Align2::CENTER_CENTER, staff.icon, icon_font(14.0), staff.color);
                             if eframe::pointer_over(ui, crown) {
-                                resp.clone().on_hover_text(label);
+                                resp.clone().on_hover_text(staff.label);
                             }
                             x = crown.right();
                         }
@@ -443,6 +446,7 @@ impl RustCord {
     pub fn pins_popout(&mut self, ctx: &egui::Context) {
         self.pins_list_ui(ctx);
         self.pin_confirm_ui(ctx);
+        self.picked_ask_ui(ctx);
     }
 
     /// Open the pins popout for `ch` under the header's pin button (the
@@ -1007,7 +1011,7 @@ fn pins_empty(ui: &mut Ui, t: &crate::style::Theme, in_dm: bool) {
 impl RustCord {
     /// Open `channel` at `msg` (Discord's "Jump"): now if the channel's
     /// messages are here, else once they've loaded.
-    pub(super) fn jump_to(&mut self, channel: Id, msg: Id) {
+    pub(crate) fn jump_to(&mut self, channel: Id, msg: Id) {
         if let Some(user) = self.store.closed_dm_with(channel) {
             // (A DM you've closed, found by a search, opens again first.)
             self.open_dm_with(user, String::new());

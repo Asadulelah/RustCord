@@ -528,29 +528,26 @@ impl RustCord {
         out
     }
 
-    /// The list for "#query": names starting with it, then containing it,
-    /// then merely having its letters in order ("#te" finds "thesis"), as
-    /// Discord's does.
+    /// The list for "#query": channels whose name starts with it, then those
+    /// that have it in theirs, then threads and posts that do, and last what
+    /// merely has its letters in order ("#te" finds "thesis", as on Discord).
     fn channel_entries(&self, ch: Id, query: &str) -> Vec<Entry> {
         let q = query.to_lowercase();
         let mut hits: Vec<(u8, &discord::model::Channel)> = self
             .channel_pool(ch)
             .into_iter()
             .filter_map(|c| {
-                let name = c.name.as_deref()?.to_lowercase();
-                let rank = if name.starts_with(&q) {
-                    0
-                } else if name.contains(&q) {
-                    1
-                } else if in_order(&name, &q) {
-                    2
-                } else {
-                    return None;
+                let name = c.name.as_deref()?;
+                let rank = match super::channel_rank::fits(name, &q) {
+                    Some(fit) => super::channel_rank::place(c.kind, fit),
+                    None if in_order(&name.to_lowercase(), &q) => 4,
+                    None => return None,
                 };
                 Some((rank, c))
             })
             .collect();
-        // (A stable sort: sidebar order survives within a rank.)
+        // (A stable sort: within a rank the sidebar's order stays, channels
+        // before threads.)
         hits.sort_by_key(|(rank, _)| *rank);
         hits.into_iter()
             .take(MAX_TEXT)

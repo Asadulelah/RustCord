@@ -112,8 +112,8 @@ pub struct ChannelMessages {
     /// What arrived meanwhile, since the page on its way was asked for: it goes
     /// under that one, if that reaches the newest message.
     passed: Vec<Message>,
-    /// Messages only RustCord has (see `keep_message`), older than others that
-    /// aren't loaded: back in their places with the pages they belong to.
+    /// Messages only RustCord has (see `keep_message`) from where the list
+    /// doesn't reach: back in their places with the pages they belong to.
     apart: Vec<Message>,
 }
 
@@ -121,6 +121,17 @@ impl ChannelMessages {
     /// Whether a page is on its way.
     pub fn loading(&self) -> bool {
         self.awaited.is_some()
+    }
+
+    /// Where a message you sent may wait for Discord's answer.
+    pub fn unsent_mut(&mut self) -> impl Iterator<Item = &mut Message> {
+        self.list.iter_mut().chain(&mut self.apart).filter(|m| unsent(m))
+    }
+
+    /// As while its first page loads, for a chat that waits for its newest
+    /// messages before it shows any.
+    pub fn without_messages(&self) -> Self {
+        Self { awaited: self.awaited, ..Default::default() }
     }
 
     /// Show the page cached on disk, above what has come in already.
@@ -1710,6 +1721,11 @@ impl Store {
     pub fn closed_dm_with(&self, id: Id) -> Option<Id> {
         let dm = self.closed_dms.get(&id).filter(|c| c.kind == channel_kind::DM && !self.channels.contains_key(&id))?;
         dm.recipients.first().map(|u| u.id)
+    }
+
+    /// The DM with someone that you've closed, if RustCord has come across it.
+    pub fn closed_dm_of(&self, user: Id) -> Option<Id> {
+        self.closed_dms.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id)
     }
 
     /// CHANNEL_RECIPIENT_ADD / CHANNEL_RECIPIENT_REMOVE: someone joined or
@@ -3786,6 +3802,20 @@ impl Store {
         self.voice_flags.get(&(channel, user)).copied().unwrap_or_default()
     }
 
+    /// Who is in a voice channel, in Discord's order: whoever is live first,
+    /// then by the name shown for them (its SortedVoiceStateStore).
+    pub fn voice_order(&self, channel: Id) -> Vec<Id> {
+        let mut users = self.voice.get(&channel).cloned().unwrap_or_default();
+        if users.len() > 1 {
+            let guild = self.channels.get(&channel).and_then(|c| c.guild_id);
+            users.sort_by_cached_key(|u| {
+                let name = self.users.get(u).map(|user| self.name_in(guild, Some(channel), user).to_lowercase());
+                (!self.voice_flags_in(channel, *u).streaming, name.unwrap_or_else(|| "...".into()), *u)
+            });
+        }
+        users
+    }
+
     /// People in voice channels of `guild` RustCord has no user / member info for.
     pub fn unknown_voice_members(&self, guild: Id) -> Vec<Id> {
         let gs = match self.guilds.get(&guild) {
@@ -4072,11 +4102,18 @@ impl Store {
         let Some(cm) = self.messages.get_mut(&m.channel_id) else { return false };
         // Replace RustCord's optimistic copy when the gateway echoes it back.
         if let Some(nonce) = m.nonce_string() {
-            cm.list.retain(|x| !(unsent(x) && x.author.id == m.author.id && x.nonce_string().as_deref() == Some(nonce.as_str())));
+            for list in [&mut cm.list, &mut cm.apart] {
+                list.retain(|x| !(unsent(x) && x.author.id == m.author.id && x.nonce_string().as_deref() == Some(nonce.as_str())));
+            }
         }
         // Reading history a jump left short of the present: a new message
         // isn't put after it (it would look like the next one), and the
-        // present kept for Jump To Present is out of date now.
+        // present kept for Jump To Present is out of date now. (One you send
+        // from there is with the newest messages once you go to them.)
+        if cm.newer && unsent(&m) {
+            cm.apart = merge_page(std::mem::take(&mut cm.apart), vec![m]);
+            return true;
+        }
         if cm.newer && cm.list.binary_search_by_key(&m.id, |x| x.id).is_err() {
             cm.present.clear();
             if cm.loading() {
@@ -4126,7 +4163,7 @@ impl Store {
     /// tell of it.)
     pub fn message_sent(&mut self, mut m: Message) {
         let waits = |x: &Message| unsent(x) && x.nonce_string() == m.nonce_string();
-        if self.messages.get(&m.channel_id).is_some_and(|cm| cm.list.iter().any(waits)) {
+        if self.messages.get(&m.channel_id).is_some_and(|cm| cm.list.iter().chain(&cm.apart).any(waits)) {
             m.meta.answered = true;
             self.insert_message(m);
         }
@@ -4139,6 +4176,14 @@ impl Store {
         let Some(cm) = self.messages.get_mut(&channel).filter(waits) else { return false };
         cm.show_cached(page);
         true
+    }
+
+    /// Whether there are newer messages than a chat's copy from last time has
+    /// (or its list from before the connection was lost).
+    pub fn is_behind(&self, channel: Id) -> bool {
+        let known = self.messages.get(&channel).and_then(|cm| cm.from_cache.or(cm.stale));
+        let last = self.channels.get(&channel).and_then(|c| c.last_message_id);
+        known.zip(last).is_some_and(|(known, last)| last > known)
     }
 
     /// A page of a channel's messages is asked for: the number its answer has.
@@ -5553,6 +5598,20 @@ mod tests {
 
     /// Voice channel statuses and calls, as Discord's stores keep them.
     #[test]
+    fn people_in_a_voice_channel_are_listed_by_name() {
+        let (mut store, _) = listed_server();
+        let channel = Id(13);
+        for (id, name, nick, live) in [(1, "zoe", None, false), (2, "ben", Some("Yan"), false), (3, "Anna", None, false), (4, "carl", None, true), (5, "anna", None, false)] {
+            store.voice_state_update(&json!({
+                "guild_id": "500", "channel_id": "13", "user_id": id.to_string(), "self_stream": live,
+                "member": { "nick": nick, "roles": [], "user": { "id": id.to_string(), "username": name } },
+            }));
+        }
+        assert_eq!(store.voice_order(channel), [4, 3, 5, 2, 1].map(Id), "live first, then by name or nickname, the same name by ID");
+        assert!(store.voice_order(Id(14)).is_empty());
+    }
+
+    #[test]
     fn voice_channel_statuses_and_calls() {
         let mut store = Store::default();
         store.upsert_guild(&json!({ "id": "500", "name": "S", "channels": [
@@ -6073,6 +6132,54 @@ mod tests {
         store.message_sent(mine(45, false));
         store.add_page(ch, Page::Latest, 10, rpage(91..=100));
         assert_eq!(listed(&store, ch), (91..=100).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_message_sent_from_old_history_is_with_the_newest_ones() {
+        let ch = Id(9);
+        let mine = |id, pending| Message { id: Id(id), channel_id: ch, nonce: Some(json!("a")), meta: LocalMeta { pending, ..Default::default() }, ..Default::default() };
+        let reading = || {
+            let mut store = Store::default();
+            store.add_page(ch, Page::Latest, 50, rpage(951..=1000));
+            store.add_page(ch, Page::Around(Id(500)), 30, rpage(485..=514));
+            assert!(store.insert_message(mine(1100, true)));
+            assert_eq!(listed(&store, ch), (485..=514).collect::<Vec<_>>());
+            store
+        };
+        // Still on its way: the last one once you go down.
+        let mut store = reading();
+        assert!(store.back_to_present(ch));
+        assert_eq!(listed(&store, ch), (951..=1000).chain([1100]).collect::<Vec<_>>());
+        // Discord has it, as the gateway tells or in its answer: it isn't there twice.
+        let told: [fn(&mut Store, Message); 2] = [|store, m| _ = store.insert_message(m), Store::message_sent];
+        for tell in told {
+            let mut store = reading();
+            tell(&mut store, mine(1001, false));
+            assert!(store.messages.get_mut(&ch).unwrap().unsent_mut().next().is_none());
+            assert!(!store.back_to_present(ch), "the newest page is asked for");
+            store.add_page(ch, Page::Latest, 50, rpage(952..=1001));
+            assert_eq!(listed(&store, ch), (952..=1001).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_copy_from_last_time_is_behind_once_people_have_written() {
+        let ch = Id(9);
+        let mut store = Store::default();
+        store.channels.insert(ch, Channel { id: ch, last_message_id: Some(Id(50)), ..Default::default() });
+        store.page_asked(ch, Page::Latest);
+        assert!(!store.is_behind(ch), "there is no copy yet");
+        store.add_cached(ch, page(&(41..=50).collect::<Vec<_>>()));
+        assert!(!store.is_behind(ch));
+        store.channels.get_mut(&ch).unwrap().last_message_id = Some(Id(51));
+        assert!(store.is_behind(ch));
+        store.add_page(ch, Page::Latest, 10, rpage(42..=51));
+        assert!(!store.is_behind(ch));
+        // From before the connection was lost.
+        store.messages.get_mut(&ch).unwrap().stale = Some(Id(51));
+        assert!(!store.is_behind(ch));
+        store.channels.get_mut(&ch).unwrap().last_message_id = Some(Id(60));
+        assert!(store.is_behind(ch));
     }
 
     #[test]

@@ -239,12 +239,23 @@ impl RustCord {
             return;
         }
         let Some(m) = self.any_copy(channel, msg) else { return };
-        let (application, flags) = (m.application_id.unwrap_or(m.author.id), m.flags);
-        let nonce = crate::app::new_nonce().to_string();
-        let Some(mut body) = self.interaction_base(channel, application, &nonce) else {
+        let of = (m.application_id.unwrap_or(m.author.id), m.flags);
+        if self.interact((channel, msg), of, component_type, custom_id, values).is_none() {
             self.toast(crate::i18n::tr("Not connected yet, try again in a moment."), true);
-            return;
-        };
+        }
+    }
+
+    /// Is a click still waiting for its app?
+    pub(crate) fn interaction_waits(&self) -> bool {
+        self.interaction.as_ref().is_some_and(|p| p.at.elapsed() < GIVE_UP)
+    }
+
+    /// Sends the click to the app that wrote the message, whose ID and the
+    /// message's flags are `of`. Gives back its nonce (None: not connected).
+    pub(crate) fn interact(&mut self, (channel, msg): (Id, Id), of: (Id, u64), component_type: u8, custom_id: String, values: Option<Vec<SelectOption>>) -> Option<String> {
+        let (application, flags) = of;
+        let nonce = crate::app::new_nonce().to_string();
+        let mut body = self.interaction_base(channel, application, &nonce)?;
         let mut data = json!({ "component_type": component_type, "custom_id": custom_id });
         if let Some(picks) = values {
             data["type"] = json!(component_type);
@@ -258,6 +269,7 @@ impl RustCord {
         self.interaction_failed = None;
         self.interaction = Some(PendingInteraction { nonce: nonce.clone(), msg: Some(msg), custom_id, at: Instant::now() });
         self.api_in(channel, &format!("interact:{nonce}"), reqwest::Method::POST, "/interactions", Some(body));
+        Some(nonce)
     }
 
     /// The app answered (`ok`) or failed to. True when `nonce` was one of

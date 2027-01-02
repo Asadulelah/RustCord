@@ -26,6 +26,11 @@ use discord::settings_proto::Leaf;
 use rencord::{SettingDef, SettingKind, SettingValue};
 use serde_json::{json, Value};
 
+/// Whether Discord has this language.
+pub(crate) fn is_locale(locale: &str) -> bool {
+    LOCALES.iter().any(|(k, ..)| *k == locale)
+}
+
 /// Discord's interface languages: locale, flag (a pair of regional
 /// indicators; Mexico's stands for Latin American Spanish) and name.
 const LOCALES: &[(&str, &str, &str)] = &[
@@ -114,9 +119,14 @@ pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingD
         SettingKind::Select { options, .. } => {
             let cur = value_text(&current);
             let cur_label = options.iter().find(|(v, _)| *v == cur).map(|(_, l)| *l).unwrap_or(cur.as_str());
-            ui.horizontal(|ui| {
-                ui.label(label(t.header_primary));
-                crate::ui::select::Select::from_id_salt(("setting", salt, def.key)).width(220.0).selected_text(cur_label).show_ui(ui, |ui| {
+            // Beside each other, or one under the other where the name is too long for that.
+            const FIELD: f32 = 220.0;
+            let name = ui.fonts(|f| f.layout_job(label(t.header_primary)));
+            let beside = name.size().x + ui.spacing().item_spacing.x + FIELD <= ui.available_width();
+            let (high, layout) = if beside { (crate::ui::select::ROW, Layout::left_to_right(Align::Center)) } else { (0.0, Layout::top_down(Align::Min)) };
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), high), layout, |ui| {
+                ui.label(name);
+                crate::ui::select::Select::from_id_salt(("setting", salt, def.key)).width(FIELD).selected_text(cur_label).show_ui(ui, |ui| {
                     for (value, label) in options.iter() {
                         if crate::ui::select::option(ui, cur == *value, *label).clicked() {
                             out = Some(SettingValue::Text(value.to_string()));
@@ -739,7 +749,7 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::Notifications, 2, &["Let Calls Ring", "Quiet Hours"]),
     (SettingsTab::Notifications, 3, &["Enable Unread Message Badge"]),
     (SettingsTab::VoiceVideo, 0, &["Microphone Volume", "Speaker Volume", "Microphone Boost", "Input Sensitivity", "Input Profile"]),
-    (SettingsTab::VoiceVideo, 0, &["Noise Suppression", "Echo Cancellation", "Automatic Gain Control", "Input Mode", "Push to Talk Release Delay", "Speaking Ring"]),
+    (SettingsTab::VoiceVideo, 0, &["Noise Suppression", "Echo Cancellation", "Automatic Gain Control", "Input Mode", "Push to Talk Release Delay", "Speaking Ring", "Show who is in your call"]),
     (SettingsTab::VoiceVideo, 1, &["Always preview video", "Mirror my own camera"]),
     (SettingsTab::VoiceVideo, 2, &["Show Stream Previews", "Stream Info Overlay", "Click for Grid View", "Double-Click for Full Screen", "Switch Voice Channel Warning"]),
     (SettingsTab::VoiceVideo, 3, &["Voice chimes"]),
@@ -747,8 +757,9 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::VoiceVideo, 6, &["Leave calls when alone", "Debug logging"]),
     (SettingsTab::Appearance, 0, &["Same as Device Theme", "Default Themes", "Colour Themes", "Accent Colour", "Single Colours", "Font"]),
     (SettingsTab::Appearance, 0, &["Background Picture", "Share Your Look", "Zoom Level", "Emoji Style", "Window Transparency"]),
+    (SettingsTab::Appearance, 8, &["Rows Above Your Direct Messages"]),
     (SettingsTab::Appearance, 3, &["Show spoiler content", "Show user avatars", "Show Favourites server"]),
-    (SettingsTab::Appearance, 4, &["Spellcheck", "Show send message button"]),
+    (SettingsTab::Appearance, 4, &["Spellcheck", "Show send message button", "Scroll down when you send a message"]),
     (SettingsTab::Accessibility, 0, &["Text size in chat", "Always underline links", "Display Name Styles"]),
     (SettingsTab::Accessibility, 1, &["Chat Message Display", "Space Between Message Groups", "Rounded Corners"]),
     (SettingsTab::Accessibility, 2, &["Saturation", "Enable High Contrast Mode", "Role Colours"]),
@@ -784,22 +795,22 @@ fn listed(tab: SettingsTab) -> bool {
 }
 
 /// Every page of Settings (its name and icon), for the command palette.
-pub(super) fn pages() -> impl Iterator<Item = (SettingsTab, &'static str, &'static str)> {
+pub(crate) fn pages() -> impl Iterator<Item = (SettingsTab, &'static str, &'static str)> {
     std::iter::once((SettingsTab::Profiles, "Profiles", icon::PROFILE)).chain(NAV.iter().flat_map(|(_, pages)| pages.iter()).filter(|p| listed(p.tab)).map(|p| (p.tab, p.label, p.icon)))
 }
 
 /// Every section of them: its page (with name and icon), number and title.
-pub(super) fn sections() -> impl Iterator<Item = (SettingsTab, &'static str, &'static str, usize, &'static str)> {
+pub(crate) fn sections() -> impl Iterator<Item = (SettingsTab, &'static str, &'static str, usize, &'static str)> {
     NAV.iter().flat_map(|(_, pages)| pages.iter()).filter(|p| listed(p.tab)).flat_map(|p| p.subs.iter().enumerate().map(move |(i, s)| (p.tab, p.label, p.icon, i, *s)))
 }
 
 /// The single settings as well (`SINGLE`), as `sections` gives them.
-pub(super) fn single_settings() -> impl Iterator<Item = (SettingsTab, &'static str, &'static str, usize, &'static str)> {
+pub(crate) fn single_settings() -> impl Iterator<Item = (SettingsTab, &'static str, &'static str, usize, &'static str)> {
     NAV.iter().flat_map(|(_, pages)| pages.iter()).filter(|p| listed(p.tab)).flat_map(|p| singles(p.tab).map(move |(i, s)| (p.tab, p.label, p.icon, i, s)))
 }
 
 /// Has Settings open at section `i` of the page it's about to show.
-pub(super) fn jump_to(ctx: &egui::Context, i: usize) {
+pub(crate) fn jump_to(ctx: &egui::Context, i: usize) {
     super::standing::close_page(ctx);
     ctx.data_mut(|d| {
         d.insert_temp(jump_id(), i);
@@ -831,7 +842,7 @@ fn sought_id() -> egui::Id {
 }
 
 /// Has Settings open at the setting `name`, in section `i` of its page.
-pub(super) fn jump_to_setting(ctx: &egui::Context, i: usize, name: &'static str) {
+pub(crate) fn jump_to_setting(ctx: &egui::Context, i: usize, name: &'static str) {
     jump_to(ctx, i);
     let asked = ctx.input(|i| i.time);
     ctx.data_mut(|d| d.insert_temp(sought_id(), Sought { name, asked, found: None }));
@@ -2704,6 +2715,29 @@ impl RustCord {
 
     // ---- Experience -----------------------------------------------------------
 
+    /// Light, Ash, Dark or Onyx, picked by hand.
+    pub(crate) fn pick_base_theme(&mut self, k: &str) {
+        // Like Discord: a plain theme drops the Nitro colour theme.
+        self.prefs.theme_color = Some("none".into());
+        // Picking one yourself stops following Windows.
+        self.prefs.theme_follow_device = false;
+        if k != "light" {
+            self.prefs.theme_dark = k.to_owned();
+        }
+        self.save_prefs();
+        self.set_base_theme(k);
+        // Discord's names for the same themes.
+        let discord = match k {
+            "light" => "light",
+            "ash" => "dark",
+            "onyx" => "midnight",
+            _ => "darker",
+        };
+        if self.prefs.sync_theme && matches!(self.api_results.get("us:settings"), Some(Ok(_))) {
+            self.set_discord_setting("theme", json!(discord));
+        }
+    }
+
     fn appearance_tab(&mut self, ui: &mut Ui, t: &Theme) {
         let ready = matches!(self.api_results.get("us:settings"), Some(Ok(_)));
         section(ui, t, 0, "Theme");
@@ -2738,25 +2772,7 @@ impl RustCord {
         });
         ui.add_space(16.0);
         if let Some(k) = pick {
-            // Like Discord: a plain theme drops the Nitro colour theme.
-            self.prefs.theme_color = Some("none".into());
-            // Picking one yourself stops following Windows.
-            self.prefs.theme_follow_device = false;
-            if k != "light" {
-                self.prefs.theme_dark = k.clone();
-            }
-            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
-            self.set_base_theme(&k);
-            // Discord's names for the same themes.
-            let discord = match k.as_str() {
-                "light" => "light",
-                "ash" => "dark",
-                "onyx" => "midnight",
-                _ => "darker",
-            };
-            if ready && self.prefs.sync_theme {
-                self.set_discord_setting("theme", json!(discord));
-            }
+            self.pick_base_theme(&k);
         }
         // Discord's Nitro colour themes.
         subheading(ui, t, "Colour Themes");
@@ -2964,6 +2980,11 @@ impl RustCord {
             self.prefs.send_button = v;
             self.save_prefs();
         }
+        let about = "When you've scrolled up in a chat. Off, the chat stays where you are, and a button tells you that there are new messages below.";
+        if let Some(v) = toggle_row(ui, t, "Scroll down when you send a message", about, self.prefs.send_goes_down) {
+            self.prefs.send_goes_down = v;
+            self.save_prefs();
+        }
         let mut buttons = self.prefs.box_buttons;
         for (label, shown) in [
             ("Show gift button", &mut buttons.gift),
@@ -3047,6 +3068,18 @@ impl RustCord {
                 self.save_prefs();
             }
             ui.add_space(8.0);
+        }
+        subheading(ui, t, "Rows Above Your Direct Messages");
+        note(ui, t, "A right click on one of them hides it, too.");
+        let mut rows = self.prefs.home_rows;
+        for (label, shown) in rows.each() {
+            if let Some(v) = toggle_row(ui, t, label, "", *shown) {
+                *shown = v;
+            }
+        }
+        if rows != self.prefs.home_rows {
+            self.prefs.home_rows = rows;
+            self.save_prefs();
         }
     }
 
@@ -4738,6 +4771,7 @@ impl RustCord {
         }
         ui.add_space(12.0);
         self.speaking_ring_ui(ui, t);
+        self.proto_toggle(ui, t, super::call_faces::SHOWN, "Show who is in your call", "Their pictures at the bottom left, under Voice Connected, with who talks and who is muted.", false, false, true);
 
         section(ui, t, 1, "Camera");
         self.camera_settings(ui, t);
@@ -4793,10 +4827,7 @@ impl RustCord {
                 let r = volume_slider(ui, t, value, 100.0, w);
                 if super::slider_keys::let_go(&r) {
                     self.voice_ui.changed();
-                    // (A ring loops until it's answered: no preview.)
-                    if cue != Cue::Ringing {
-                        self.voice_cue(cue);
-                    }
+                    self.voice_cue(cue);
                 }
                 ui.add_space(8.0);
             }
@@ -4818,7 +4849,7 @@ impl RustCord {
                             flip = Some((cue.name(), v));
                         }
                         let play = ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Preview")).size(13.0).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if play.clicked() && self.prefs.sounds_allowed() && !matches!(cue, crate::audio::Cue::Calling | crate::audio::Cue::Ringing) {
+                        if play.clicked() && self.prefs.sounds_allowed() {
                             self.audio.cue(cue, self.cue_volume(cue));
                         }
                     });

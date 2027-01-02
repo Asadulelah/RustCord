@@ -128,8 +128,12 @@ pub mod permissions {
     pub const MOVE_MEMBERS: u64 = 1 << 24;
     pub const CHANGE_NICKNAME: u64 = 1 << 26;
     pub const MANAGE_ROLES: u64 = 1 << 28;
+    pub const MANAGE_WEBHOOKS: u64 = 1 << 29;
     pub const MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30;
+    pub const MANAGE_EVENTS: u64 = 1 << 33;
     pub const MANAGE_THREADS: u64 = 1 << 34;
+    pub const CREATE_GUILD_EXPRESSIONS: u64 = 1 << 43;
+    pub const CREATE_EVENTS: u64 = 1 << 44;
     pub const USE_EXTERNAL_STICKERS: u64 = 1 << 37;
 }
 
@@ -862,7 +866,9 @@ pub struct UserProfile {
     pub user_profile: Option<ProfileMeta>,
     pub guild_member_profile: Option<ProfileMeta>,
     pub guild_member: Option<ProfileMember>,
+    #[serde(deserialize_with = "readable_items")]
     pub badges: Vec<ProfileBadge>,
+    #[serde(deserialize_with = "readable_items")]
     pub guild_badges: Vec<ProfileBadge>,
     pub premium_since: Option<String>,
     /// Servers and friends you share: None where they weren't asked for
@@ -870,12 +876,14 @@ pub struct UserProfile {
     pub mutual_guilds: Option<Vec<MutualGuild>>,
     pub mutual_friends: Option<Vec<User>>,
     pub mutual_friends_count: Option<u32>,
+    #[serde(deserialize_with = "readable_items")]
     pub connected_accounts: Vec<ConnectedAccount>,
     /// Profile widgets (favourite / current / played games: "Game Collection").
+    #[serde(deserialize_with = "readable_items")]
     pub widgets: Vec<ProfileWidget>,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub wishlist_settings: Value,
-    #[serde(default)]
+    /// They show most of it to friends only: what is hidden is left out.
     pub private: Option<bool>,
 }
 
@@ -1003,6 +1011,16 @@ impl UserProfile {
             self.mutual_friends = self.mutual_friends.take().or_else(|| before.mutual_friends.clone());
             self.mutual_friends_count = self.mutual_friends_count.or(before.mutual_friends_count);
         }
+    }
+
+    /// What is known of somebody whose profile Discord doesn't give out (you
+    /// share no server and no friend): who they are, as web's client has it.
+    pub fn of_stranger(user: User) -> Self {
+        Self { user, mutual_guilds: Some(Vec::new()), mutual_friends: Some(Vec::new()), mutual_friends_count: Some(0), ..Default::default() }
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.private == Some(true)
     }
 
     /// Nitro profile theme (primary, accent).
@@ -2989,6 +3007,21 @@ mod guild_image_tests {
             guild.banner_url(480).as_deref(),
             Some("https://cdn.discordapp.com/banners/42/a_def.gif?size=480")
         );
+    }
+
+    #[test]
+    fn a_private_profile_is_read_with_what_it_leaves_out() {
+        // (A badge of a kind nobody knows yet costs only itself.)
+        let read = |v: serde_json::Value| serde_json::from_value::<UserProfile>(v).expect("a profile");
+        let p = read(json!({
+            "user": { "id": "5", "username": "private_field" }, "user_profile": null, "guild_member": null, "private": true,
+            "badges": null, "guild_badges": null, "connected_accounts": null, "widgets": null, "mutual_guilds": null, "mutual_friends_count": 0,
+        }));
+        assert!(p.is_private() && p.badges.is_empty() && p.widgets.is_empty() && p.bio().is_none());
+        let p = read(json!({ "user": { "id": "5", "username": "a" }, "badges": [{ "id": 7 }, { "id": "premium", "description": "Nitro", "icon": "x" }], "private": null }));
+        assert!(!p.is_private() && p.badges.len() == 1);
+        let stranger = UserProfile::of_stranger(p.user);
+        assert!(!stranger.is_private() && stranger.shared_friend_count() == 0 && stranger.shared_guilds().is_empty() && stranger.mutual_friends.is_some());
     }
 
     #[test]

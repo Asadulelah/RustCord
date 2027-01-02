@@ -792,7 +792,7 @@ impl fmt::Debug for StreamConfig {
 }
 
 /// A monitor or window that can be shared.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScreenSource {
     /// Opaque: `display:<handle>`, `window:<handle>`, `portal`, or on Linux `x11-desktop`.
     pub id: String,

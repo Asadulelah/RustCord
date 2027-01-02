@@ -566,11 +566,10 @@ pub struct AccountMenu {
 #[derive(Clone, Debug)]
 pub enum ServerDialog {
     EditChannel { channel: Id, name: String, topic: String, slowmode: u32, nsfw: bool, confirm_delete: bool },
-    /// `category`: making a category rather than a channel.
-    /// `kind`: 0 text, 2 voice, 15 forum. `private`: hidden from @everyone.
-    /// `clone`: Duplicate Channel (its permissions, bitrate and user limit
-    /// are copied, the type and category kept).
-    CreateChannel { guild: Id, parent: Option<Id>, name: String, kind: u8, private: bool, category: bool, clone: Option<Id> },
+    /// Create Channel, Create Category and Duplicate Channel.
+    CreateChannel(crate::ui::create_channel::NewChannel),
+    /// "Add members or roles" to a private channel.
+    Access(crate::ui::channel_access::ChannelAccess),
     LeaveServer { guild: Id },
     /// The channel menu's "Delete Channel" confirmation.
     DeleteChannel { channel: Id, category: bool },
@@ -787,6 +786,8 @@ pub struct LocalPrefs {
     pub show_dm_profile: bool,
     /// Which side of the chat the member list is on (see `ui::layout`).
     pub member_list_side: crate::ui::layout::Side,
+    /// The rows above your direct messages that show.
+    pub home_rows: crate::ui::home_rows::HomeRows,
     /// Tell the RustCord registry you use RustCord (the RustCord badge on
     /// your profile, as other RustCord users see it).
     pub share_rustcord: bool,
@@ -931,6 +932,9 @@ pub struct LocalPrefs {
     pub sync_theme: bool,
     /// A send button in the message box.
     pub send_button: bool,
+    /// Scrolled up in a chat, sending a message takes you down to it. Off, you
+    /// stay where you read, and a button below says there is something new.
+    pub send_goes_down: bool,
     /// Ctrl + Enter (Cmd + Enter on a Mac) sends and Enter is a new line, so
     /// the Enter that confirms an IME candidate can never send by mistake.
     pub ctrl_enter_send: bool,
@@ -1110,6 +1114,7 @@ impl Default for LocalPrefs {
             show_group_members: true,
             show_dm_profile: true,
             member_list_side: Default::default(),
+            home_rows: Default::default(),
             // Off until switched on: it contacts RustCord's own server.
             share_rustcord: false,
             badge_offered: false,
@@ -1173,6 +1178,7 @@ impl Default for LocalPrefs {
             box_buttons: BoxButtons::default(),
             sync_theme: true,
             send_button: false,
+            send_goes_down: false,
             ctrl_enter_send: false,
             streamer_mode: false,
             streamer_mode_for_stream: false,
@@ -1661,8 +1667,8 @@ impl RustCord {
             }
             (PickerTarget::NewChannelName, PickedEmoji::Unicode(e)) => {
                 let ctx = self.ctx.clone();
-                if let Some(ServerDialog::CreateChannel { name, .. }) = self.server_dialog.as_mut() {
-                    crate::ui::insert_at_caret(&ctx, crate::ui::new_channel_name_id(), name, e, 100);
+                if let Some(ServerDialog::CreateChannel(new)) = self.server_dialog.as_mut() {
+                    crate::ui::insert_at_caret(&ctx, crate::ui::new_channel_name_id(), &mut new.name, e, 100);
                     ctx.memory_mut(|m| m.request_focus(crate::ui::new_channel_name_id()));
                 }
             }
