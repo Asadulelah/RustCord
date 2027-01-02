@@ -13,8 +13,9 @@ const AHEAD = 24 * 3600;
 const signedText = ({ sent, until, text }) => `RustCord team message 1\n${sent}\n${until}\n${text}`;
 // The invite its "Join Server" button opens, together with the message it belongs to.
 const signedInvite = ({ sent, until, text, invite }) => `RustCord team message invite 1\n${sent}\n${until}\n${invite.code}\n${text}`;
-// The bar's colour.
-const signedColor = ({ sent, until, text, color }) => `RustCord team message color 1\n${sent}\n${until}\n${color.name}\n${text}`;
+// What versions from 0.4.68 on read besides: the bar's colour, and the server its button leads to
+// ("" without one), which whoever closes the bar isn't invited to again.
+const signedBar = ({ sent, until, text, bar }) => `RustCord team message bar 1\n${sent}\n${until}\n${bar.color}\n${bar.server}\n${text}`;
 // A message that isn't for the people in `server`, which its invite leads to.
 const signedInvitation = ({ sent, until, server, invite, question, color, text }) =>
   `RustCord team invitation 1\n${sent}\n${until}\n${server}\n${invite}\n${question}\n${color}\n${text}`;
@@ -45,10 +46,11 @@ function genuine(entry, now, key) {
     if (!isServer(server) || !isInvite(invite) || typeof question !== "boolean" || !isColor(color)) return null;
     return signed(signedInvitation(entry), signature) ? { invitation: entry } : null;
   }
-  const { invite, color } = entry;
-  if (!only(entry, ["sent", "until", "text", "signature", "invite", "color"]) || !signed(signedText(entry), signature)) return null;
+  const { invite, bar } = entry;
+  if (!only(entry, ["sent", "until", "text", "signature", "invite", "bar"]) || !signed(signedText(entry), signature)) return null;
   if (invite !== undefined && !(only(invite, ["code", "signature"]) && isInvite(invite.code) && signed(signedInvite(entry), invite.signature))) return null;
-  if (color !== undefined && !(only(color, ["name", "signature"]) && isColor(color.name) && signed(signedColor(entry), color.signature))) return null;
+  const isBar = () => only(bar, ["color", "server", "signature"]) && isColor(bar.color) && (bar.server === "" || isServer(bar.server));
+  if (bar !== undefined && !(isBar() && signed(signedBar(entry), bar.signature))) return null;
   return { message: entry };
 }
 

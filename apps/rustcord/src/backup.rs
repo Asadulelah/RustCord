@@ -212,6 +212,19 @@ fn with_own(restored: &[u8], now: Option<&[u8]>) -> Option<Vec<u8>> {
             map.insert(key.into(), v.clone());
         }
     }
+    // (A message from the team that you closed, and an invitation that you turned down, here or
+    // before the backup, don't come back.)
+    for key in ["team_message_seen", "team_message_closed"] {
+        let newest = [map.get(key), now.get(key)].into_iter().flatten().filter_map(Value::as_u64).max();
+        map.insert(key.into(), newest.unwrap_or_default().into());
+    }
+    let mut settled: Vec<Value> = Vec::new();
+    for server in [map.get("team_questions"), now.get("team_questions")].into_iter().flatten().filter_map(Value::as_array).flatten() {
+        if !settled.contains(server) {
+            settled.push(server.clone());
+        }
+    }
+    map.insert("team_questions".into(), settled.into());
     serde_json::to_vec_pretty(&restored).ok()
 }
 
@@ -264,6 +277,19 @@ mod tests {
         for dir in [from, to] {
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    /// An invitation turned down here or before the backup was made stays turned down.
+    #[test]
+    fn what_the_team_was_answered_is_kept() {
+        let old = br#"{"zoom":1.5,"team_message_seen":30,"team_message_closed":20,"team_questions":["1","2"]}"#;
+        let restored = |now: Option<&[u8]>| serde_json::from_slice::<Value>(&with_own(old, now).unwrap()).unwrap();
+        let both = restored(Some(br#"{"zoom":1,"team_message_seen":25,"team_message_closed":25,"team_questions":["2","3"]}"#));
+        assert_eq!((&both["team_message_seen"], &both["team_message_closed"]), (&30.into(), &25.into()));
+        assert_eq!(both["team_questions"], serde_json::json!(["1", "2", "3"]));
+        assert_eq!(both["zoom"], 1.5);
+        // (Onto a computer that had none of it.)
+        assert_eq!(restored(None)["team_questions"], serde_json::json!(["1", "2"]));
     }
 
     #[test]

@@ -2452,8 +2452,9 @@ impl RustCord {
         self.api_results.remove("us:connections");
         self.api_results.remove("spotify:playlists");
         self.conn = ConnState::Offline;
-        // (The next account's servers aren't known yet, nor whether the team's bar is for it.)
+        // (Whether the team's invitation is for the next account isn't known yet.)
         self.team_bar = 0;
+        self.team_question = Default::default();
         self.current_guild = None;
         self.current_channel = None;
         self.last_channel.clear();
@@ -2530,6 +2531,7 @@ impl RustCord {
         match event {
             Event::Gateway(g) => match g {
                 GatewayEvent::Connecting => {
+                    self.store.servers_known = false;
                     if self.conn != ConnState::Online {
                         self.conn = ConnState::Connecting;
                     }
@@ -2540,6 +2542,7 @@ impl RustCord {
                 }
                 GatewayEvent::Disconnected { reason } => {
                     log::warn!("gateway: disconnected: {reason}");
+                    self.store.servers_known = false;
                     self.conn = ConnState::Reconnecting(reason)
                 }
                 // Discord replaced this login's token (READY brought the new
@@ -2557,6 +2560,7 @@ impl RustCord {
                 }
                 GatewayEvent::Fatal(e) => {
                     log::error!("gateway: fatal: {e}");
+                    self.store.servers_known = false;
                     self.conn = ConnState::Failed(e)
                 }
                 GatewayEvent::AuthFailed => {
@@ -3139,6 +3143,7 @@ impl RustCord {
                 self.api(crate::saved::ALL_TAG, reqwest::Method::GET, "/users/@me/saved-messages?bookmark_ids=true", None);
                 log::info!("gateway: READY received ({} ms after start), loading account data", crate::diagnostics::ms_since_start());
                 self.store.load_ready(&d);
+                self.store.servers_known = true;
                 // (Your age decides the content filters' defaults.)
                 self.sensitive_masks.set(None);
                 self.scans.clear();
@@ -3227,6 +3232,8 @@ impl RustCord {
             "VOICE_CHANNEL_STATUS_UPDATE" => self.store.voice_status_update(&d),
             "VOICE_CHANNEL_START_TIME_UPDATE" => self.store.voice_start_time_update(&d),
             "RESUMED" => {
+                // (What you missed came before this.)
+                self.store.servers_known = true;
                 // (Discord asks again after a resume.)
                 self.store.channel_info_asked.clear();
                 self.voice_after_resume();

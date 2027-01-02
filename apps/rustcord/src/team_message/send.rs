@@ -4,7 +4,7 @@
 //! which checks the message and puts it on rustcord.app. RustCord sees no GitHub login, and
 //! there is no address that takes messages in.
 
-use super::{now, signed_color, signed_invitation, signed_invite, signed_text, BarColor, Mailbox, TeamMessage, KEY};
+use super::{now, signed_bar, signed_invitation, signed_invite, signed_text, BarColor, Mailbox, TeamMessage, KEY};
 use ed25519_dalek::{Signer, SigningKey};
 use eframe::egui;
 use std::io::{Read, Write};
@@ -54,7 +54,8 @@ pub struct Desk {
     pub draft: String,
     /// It's asked in a window with Yes and No, not shown in the bar.
     pub question: bool,
-    /// The bar also shows to people who are in the server its button leads to.
+    /// The bar also shows to people who are in the server its button leads to. (Chosen anew for
+    /// every message.)
     pub members_too: bool,
     /// How long it stays up is typed, not one of [`TIMES`].
     pub custom: bool,
@@ -122,7 +123,7 @@ fn deliver(message: &TeamMessage, mailbox: &Mailbox) -> Result<(), String> {
     let signature = |what: String| -> String { key.sign(what.as_bytes()).to_bytes().iter().map(|b| format!("{b:02x}")).collect() };
     let (sent, until, text, color) = (message.sent, message.until, &message.text, message.color.name());
     let (invite, question) = (message.invite.as_deref(), message.question);
-    let (place, entry) = match message.outside {
+    let (place, entry) = match message.server.filter(|_| message.outside) {
         Some(server) => {
             let signature = signature(signed_invitation(sent, until, server, invite.unwrap_or_default(), question, color, text));
             ("invitation", serde_json::json!({ "sent": sent, "until": until, "text": text, "server": server.to_string(), "invite": invite, "question": question, "color": color, "signature": signature }))
@@ -132,8 +133,10 @@ fn deliver(message: &TeamMessage, mailbox: &Mailbox) -> Result<(), String> {
             if let Some(code) = invite {
                 entry["invite"] = serde_json::json!({ "code": code, "signature": signature(signed_invite(sent, until, code, text)) });
             }
-            if message.color != BarColor::default() {
-                entry["color"] = serde_json::json!({ "name": color, "signature": signature(signed_color(sent, until, color, text)) });
+            if message.color != BarColor::default() || message.server.is_some() {
+                let server = message.server.map(|server| server.to_string()).unwrap_or_default();
+                let signature = signature(signed_bar(sent, until, color, &server, text));
+                entry["bar"] = serde_json::json!({ "color": color, "server": server, "signature": signature });
             }
             ("message", entry)
         }

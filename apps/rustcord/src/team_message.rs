@@ -17,7 +17,7 @@
 //!   invite, signed for this very message, and does what a click on the invite in a chat does:
 //!   it goes to the server if you are in it, and asks whether you want to join if you aren't.
 //! - **It can leave out the people who are in that server**, and whoever has closed an invitation
-//!   to it before. Then it can also be a question whether you want to join it, in a window with
+//!   to it before, be it one to everyone. Then it can also be a question whether you want to join it, in a window with
 //!   Yes and No, where Yes is the button. The server's ID is signed with it, so nothing needs to
 //!   be looked up to know who is in there. Such a message is in `latest.json` under "invitation",
 //!   not "message": versions before 0.4.68 only read "message", and they would show it to everyone.
@@ -57,11 +57,12 @@ pub struct TeamMessage {
     pub until: u64,
     /// Empty: the message before it was taken back.
     pub text: String,
-    /// The invite its "Join Server" button opens (a key of `crate::invites`), if it has one.
+    /// The invite its "Join Server" button opens (a key of `crate::invites`), if it has one, and
+    /// the server that one leads to.
     pub invite: Option<String>,
-    /// It isn't for the people in this server, the one its invite leads to, nor for those who
-    /// have said no to it.
-    pub outside: Option<Id>,
+    pub server: Option<Id>,
+    /// It isn't for the people in that server, nor for those who have said no to it.
+    pub outside: bool,
     /// It asks them whether they want to join it, in a window.
     pub question: bool,
     pub color: BarColor,
@@ -176,9 +177,10 @@ fn signed_invite(sent: u64, until: u64, invite: &str, text: &str) -> String {
     format!("RustCord team message invite 1\n{sent}\n{until}\n{invite}\n{text}")
 }
 
-/// What the signature of the bar's colour covers.
-fn signed_color(sent: u64, until: u64, color: &str, text: &str) -> String {
-    format!("RustCord team message color 1\n{sent}\n{until}\n{color}\n{text}")
+/// What the signature covers of what versions from 0.4.68 on read besides: the bar's colour, and
+/// the server its button leads to ("" without one).
+fn signed_bar(sent: u64, until: u64, color: &str, server: &str, text: &str) -> String {
+    format!("RustCord team message bar 1\n{sent}\n{until}\n{color}\n{server}\n{text}")
 }
 
 /// What the signature of a message covers that isn't for the people in `server`. (One for all
@@ -208,7 +210,7 @@ fn only(entry: &Value, parts: &[&str]) -> bool {
 
 /// `latest.json`'s "message", if it's genuine.
 fn for_everyone(entry: &Value, key: &[u8; 32]) -> Option<TeamMessage> {
-    if !only(entry, &["sent", "until", "text", "signature", "invite", "color"]) {
+    if !only(entry, &["sent", "until", "text", "signature", "invite", "bar"]) {
         return None;
     }
     let (sent, until) = (entry["sent"].as_u64()?, entry["until"].as_u64()?);
@@ -223,14 +225,18 @@ fn for_everyone(entry: &Value, key: &[u8; 32]) -> Option<TeamMessage> {
         }
         _ => return None,
     };
-    let color = match &entry["color"] {
-        Value::Null => BarColor::default(),
-        color if only(color, &["name", "signature"]) => {
-            BarColor::named(color["name"].as_str().filter(|name| genuine(key, signed_color(sent, until, name, text), &color["signature"]))?)
+    let (color, server) = match &entry["bar"] {
+        Value::Null => Default::default(),
+        bar if only(bar, &["color", "server", "signature"]) => {
+            let (color, id) = (bar["color"].as_str()?, bar["server"].as_str()?);
+            if !genuine(key, signed_bar(sent, until, color, id, text), &bar["signature"]) {
+                return None;
+            }
+            (BarColor::named(color), if id.is_empty() { None } else { Some(server(id)?) })
         }
         _ => return None,
     };
-    Some(TeamMessage { sent, until, text: text.to_string(), invite: invite.map(str::to_string), outside: None, question: false, color })
+    Some(TeamMessage { sent, until, text: text.to_string(), invite: invite.map(str::to_string), server, outside: false, question: false, color })
 }
 
 /// `latest.json`'s "invitation", if it's genuine.
@@ -249,7 +255,8 @@ fn for_outsiders(entry: &Value, key: &[u8; 32]) -> Option<TeamMessage> {
         until,
         text: text.to_string(),
         invite: Some(invite.to_string()),
-        outside: Some(server),
+        server: Some(server),
+        outside: true,
         question,
         color: BarColor::named(color),
     })
@@ -336,11 +343,10 @@ mod tests {
         entry
     }
 
-    /// [`signed`] for a bar in `color`.
-    fn in_color(sent: u64, until: u64, text: &str, color: &str) -> Value {
-        let mut entry = signed(sent, until, text);
-        let signature = hex(&key().sign(signed_color(sent, until, color, text).as_bytes()).to_bytes());
-        entry["color"] = json!({ "name": color, "signature": signature });
+    /// `entry` for a bar in `color` whose button leads to `server` ("" without one).
+    fn in_color(mut entry: Value, color: &str, server: &str) -> Value {
+        let signed = signed_bar(entry["sent"].as_u64().unwrap(), entry["until"].as_u64().unwrap(), color, server, entry["text"].as_str().unwrap());
+        entry["bar"] = json!({ "color": color, "server": server, "signature": hex(&key().sign(signed.as_bytes()).to_bytes()) });
         entry
     }
 
@@ -437,9 +443,9 @@ mod tests {
         let read_as = |entry: &Value| read(&json!({ "stable": "0.4.68", "invitation": entry }), &public(), NOW);
         let question = invitation(NOW - 60, NOW + 3600, "Do you want to join?", "rust-lounge", SERVER, true);
         let m = read_as(&question).unwrap();
-        assert_eq!((m.outside, m.question, m.invite.as_deref(), m.text.as_str()), (Some(Id(SERVER)), true, Some("rust-lounge"), "Do you want to join?"));
+        assert_eq!((m.server, m.outside, m.question, m.invite.as_deref(), m.text.as_str()), (Some(Id(SERVER)), true, true, Some("rust-lounge"), "Do you want to join?"));
         let bar = read_as(&invitation(NOW - 60, NOW + 3600, "Come and say hello!", "rust-lounge", SERVER, false)).unwrap();
-        assert_eq!((bar.outside, bar.question, bar.color), (Some(Id(SERVER)), false, BarColor::Blue));
+        assert_eq!((bar.server, bar.outside, bar.question, bar.color), (Some(Id(SERVER)), true, false, BarColor::Blue));
         // All of it is signed.
         for (field, value) in [
             ("sent", json!(NOW - 59)),
@@ -480,15 +486,37 @@ mod tests {
     #[test]
     fn the_bar_has_a_color_of_a_few() {
         let color = |entry: &Value| message(entry).map(|m| m.color);
+        let hello = || signed(NOW - 60, NOW + 3600, "Hello");
         for one in BarColor::ALL {
-            assert_eq!(color(&in_color(NOW - 60, NOW + 3600, "Hello", one.name())), Some(one));
+            assert_eq!(color(&in_color(hello(), one.name(), "")), Some(one));
         }
         // (As every version before there was a choice shows it, and one that a later one added.)
-        assert_eq!(color(&signed(NOW - 60, NOW + 3600, "Hello")), Some(BarColor::Orange));
-        assert_eq!(color(&in_color(NOW - 60, NOW + 3600, "Hello", "Turquoise")), Some(BarColor::Orange));
-        let mut red = in_color(NOW - 60, NOW + 3600, "Hello", "Blue");
-        red["color"]["name"] = json!("Red");
+        assert_eq!(color(&hello()), Some(BarColor::Orange));
+        assert_eq!(color(&in_color(hello(), "Turquoise", "")), Some(BarColor::Orange));
+        let mut red = in_color(hello(), "Blue", "");
+        red["bar"]["color"] = json!("Red");
         assert_eq!(color(&red), None);
+    }
+
+    /// One to everyone says where its button leads, so that closing it is a no to that server.
+    #[test]
+    fn a_message_to_everyone_names_its_server() {
+        let good = in_color(with_button(NOW - 60, NOW + 3600, "Hello", "rust-lounge"), "Blue", "123456789012345678");
+        let m = message(&good).unwrap();
+        assert_eq!((m.server, m.outside, m.color, m.invite.as_deref()), (Some(Id(123456789012345678)), false, BarColor::Blue, Some("rust-lounge")));
+        for (field, value) in [
+            ("server", json!("123456789012345679")),
+            ("server", json!("")),
+            ("server", json!(123456789012345678u64)),
+            ("server", Value::Null),
+            ("signature", good["signature"].clone()),
+            ("signature", Value::Null),
+        ] {
+            let mut bad = good.clone();
+            bad["bar"][field] = value.clone();
+            assert!(!opens(&bad), "{field} = {value}");
+        }
+        assert!(!opens(&in_color(signed(NOW - 60, NOW + 3600, "Hello"), "Blue", "5")));
     }
 
     /// What this version doesn't know may say who it isn't for.
@@ -634,14 +662,14 @@ mod tests {
         assert!(site.contains(&format!("\"{}\"", hex(&KEY))), "website/lib/team-message.js has another key");
         assert!(site.contains("`RustCord team message 1\\n${sent}\\n${until}\\n${text}`"));
         assert!(site.contains("`RustCord team message invite 1\\n${sent}\\n${until}\\n${invite.code}\\n${text}`"));
-        assert!(site.contains("`RustCord team message color 1\\n${sent}\\n${until}\\n${color.name}\\n${text}`"));
+        assert!(site.contains("`RustCord team message bar 1\\n${sent}\\n${until}\\n${bar.color}\\n${bar.server}\\n${text}`"));
         assert!(site.contains("`RustCord team invitation 1\\n${sent}\\n${until}\\n${server}\\n${invite}\\n${question}\\n${color}\\n${text}`"));
         // The same examples as its test (website/lib/team-message.test.mjs).
         let example = with_button(1_800_000_000, 1_800_003_600, "Voice is back. Thanks for waiting, für alle!", "rust-lounge?event=123456789012345678");
-        let green = in_color(1_800_000_000, 1_800_003_600, "Voice is back. Thanks for waiting, für alle!", "Green");
+        let green = in_color(example.clone(), "Green", "123456789012345678");
         let question = invitation(1_800_000_000, 1_800_003_600, "Do you want to join?", "rust-lounge", 123456789012345678, true);
         let test = include_str!("../../../website/lib/team-message.test.mjs");
-        assert!(test.contains(green["color"]["signature"].as_str().unwrap()), "{green}");
+        assert!(test.contains(green["bar"]["signature"].as_str().unwrap()), "{green}");
         assert!(test.contains(example["signature"].as_str().unwrap()), "{example}");
         assert!(test.contains(example["invite"]["signature"].as_str().unwrap()), "{example}");
         assert!(test.contains(question["signature"].as_str().unwrap()), "{question}");

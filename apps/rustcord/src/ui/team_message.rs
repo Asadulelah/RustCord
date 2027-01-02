@@ -6,7 +6,7 @@ use super::button::{Alert, Button};
 use super::select::{self, Select};
 use super::settings::{heading, note, subheading, toggle_row, COMMUNITY_INVITE};
 use super::voice_notice::{button_size, notice_button, notice_dismiss, notice_row, Nagbar, BUTTON_GAP, HEIGHT};
-use crate::app::{ConnState, RustCord, Screen};
+use crate::app::{RustCord, Screen};
 use crate::backend::Command;
 use crate::features::LocalPrefs;
 use crate::i18n::{tr, trf};
@@ -63,12 +63,23 @@ struct Lead {
 /// as a bar: when it was sent, and the server it is about.
 const FIRST_QUESTION: (u64, Id) = (1_798_851_562, Id(1578413456925663434));
 
-/// Whoever closed that bar has answered the question.
+/// Whoever closed that bar has answered the question. `prefs` are from a version before 0.4.68,
+/// which only kept the last message you closed: with a later one, this may have been among them.
 pub fn take_over_answer(prefs: &mut LocalPrefs) {
     let (sent, server) = FIRST_QUESTION;
-    if prefs.team_message_closed == sent && !prefs.team_questions.contains(&server) {
+    if prefs.team_message_closed >= sent {
+        settle(prefs, server);
+    }
+}
+
+/// Nothing invites you to `server` from now on, whether you said no or are in it: neither with
+/// another account on this PC, nor after you leave the server. Whether that is new.
+fn settle(prefs: &mut LocalPrefs, server: Id) -> bool {
+    let new = !prefs.team_questions.contains(&server);
+    if new {
         prefs.team_questions.push(server);
     }
+    new
 }
 
 /// Whether an invitation to a server is for you: `settled` if you have had one before or were in
@@ -187,12 +198,11 @@ impl RustCord {
         if !self.prefs.team_messages || m.text.is_empty() || m.sent <= self.prefs.team_message_closed || now() >= m.until {
             return false;
         }
-        // (Your servers are only known for certain while you're connected. What is up by then
-        // stays up if the connection drops.)
-        if let Some(server) = m.outside {
-            let member = (self.conn == ConnState::Online).then(|| in_server(&self.store, server));
-            if member == Some(true) {
-                self.settle_invitation(server);
+        // (What is up stays up while the connection drops.)
+        if let Some(server) = m.server.filter(|_| m.outside) {
+            let member = self.store.servers_known.then(|| in_server(&self.store, server));
+            if member == Some(true) && settle(&mut self.prefs, server) {
+                self.save_prefs();
             }
             if !invites(self.prefs.team_questions.contains(&server), member, self.team_bar == m.sent) {
                 return false;
@@ -200,13 +210,14 @@ impl RustCord {
             self.team_bar = m.sent;
         }
         let answer = bar(ctx, &t, &m.text, m.invite.is_some(), m.color);
-        // (Once its button was used, it has done its work.)
+        // (Once its button was used, it has done its work. Either way you have had the invitation,
+        // also if it was one to everyone.)
         if answer.action || answer.dismiss {
             self.prefs.team_message_closed = m.sent;
-            self.save_prefs();
-            if let Some(server) = m.outside {
-                self.settle_invitation(server);
+            if let Some(server) = m.server {
+                settle(&mut self.prefs, server);
             }
+            self.save_prefs();
             self.team_message_join(m.invite.clone().filter(|_| answer.action));
         }
         // (Gone when its time is up, not with the next thing that moves.)
@@ -227,7 +238,7 @@ impl RustCord {
         if m.sent > 0 {
             // (You're in a call or in the server by now, it was taken back, or its time is up.)
             let open = self.team_messages.newest().is_some_and(|newest| newest == m) && now() < m.until && self.prefs.team_messages;
-            if !open || self.in_call() || m.outside.is_some_and(|server| in_server(&self.store, server)) {
+            if !open || self.in_call() || m.server.is_some_and(|server| in_server(&self.store, server)) {
                 self.team_question = Question::default();
                 return;
             }
@@ -253,9 +264,8 @@ impl RustCord {
             return Some(test);
         }
         let m = self.team_messages.newest().filter(|m| m.question && self.prefs.team_messages && now() < m.until)?;
-        let server = m.outside.filter(|server| !self.prefs.team_questions.contains(server))?;
-        if self.conn != ConnState::Online {
-            // (Your servers aren't known for certain yet.)
+        let server = m.server.filter(|server| !self.prefs.team_questions.contains(server))?;
+        if !self.store.servers_known {
             self.team_question = Question::default();
             return None;
         }
@@ -276,17 +286,9 @@ impl RustCord {
             }
         }
         // (Before it shows, so that it never comes twice, whatever happens then.)
-        self.settle_invitation(server);
+        settle(&mut self.prefs, server);
+        self.save_prefs();
         (!member).then_some(m)
-    }
-
-    /// Nothing invites you to `server` from now on, whether you said no or are in it: neither
-    /// with another account on this PC, nor after you leave the server.
-    fn settle_invitation(&mut self, server: Id) {
-        if !self.prefs.team_questions.contains(&server) {
-            self.prefs.team_questions.push(server);
-            self.save_prefs();
-        }
     }
 
     /// "Join Server" or the question's "Yes" was clicked: to the server, or to the question
@@ -400,7 +402,7 @@ impl RustCord {
             ui.add(egui::Label::new(RichText::new(about).size(13.0).color(t.text_muted)).wrap());
             return;
         }
-        let about = "It isn't shown to anyone who is in this server or closed an invitation to it before.";
+        let about = "Leaves out everyone who is in this server or has closed an invitation to it before.";
         if let Some(skip) = toggle_row(ui, t, "Skip people who are in the server or said no", about, !desk.members_too) {
             desk.members_too = !skip;
         }
@@ -426,11 +428,13 @@ impl RustCord {
                             ui.memory_mut(|m| m.request_focus(egui::Id::new("team_message_link")));
                         }
                         desk.invite = invite;
+                        desk.members_too = false;
                     }
                 }
             });
             if desk.invite == Invite::Typed && field(ui, t, "team_message_link", &mut desk.invite_link, "https://discord.gg/hTKzmak", 200).changed() {
                 desk.typed = Some(Instant::now());
+                desk.members_too = false;
             }
         });
         let invite = match desk.invite {
@@ -508,7 +512,8 @@ impl RustCord {
         let skips = question || !self.team_desk.members_too;
         let message = lead.clone().ok().filter(|_| refused.is_none()).map(|lead| TeamMessage {
             text: text.clone(),
-            outside: lead.as_ref().filter(|_| skips).map(|lead| lead.server),
+            server: lead.as_ref().map(|lead| lead.server),
+            outside: skips && lead.is_some(),
             question: question && lead.is_some(),
             invite: lead.map(|lead| lead.invite),
             color: BarColor::named(&self.prefs.team_message_color),
@@ -539,7 +544,7 @@ impl RustCord {
             subheading(ui, t, "Up now");
             ui.add(egui::Label::new(RichText::new(&m.text).size(15.0).color(t.text_normal)).wrap());
             if let Some(invite) = &m.invite {
-                let skips = if m.outside.is_some() { ", not for people who are in it or said no" } else { "" };
+                let skips = if m.outside { ", not for people who are in it or said no" } else { "" };
                 ui.label(RichText::new(format!("{}: discord.gg/{invite}{skips}", tr("Join Server"))).size(13.0).color(t.text_muted));
             }
             ui.label(RichText::new(trf("Until {time}", &[("time", &when(m.until))])).size(13.0).color(t.text_muted));
@@ -558,6 +563,7 @@ impl RustCord {
             let answer = alert.show(ui.ctx(), t, |_| {});
             if let (true, Some(time), Some(message)) = (answer.confirm, time, message) {
                 self.team_desk.send(message, time, &self.team_messages, ui.ctx());
+                self.team_desk.members_too = false;
             }
             if answer.confirm || answer.cancel {
                 self.team_desk.confirm = false;
@@ -666,7 +672,9 @@ mod tests {
         };
         assert_eq!(taken_over(sent, &[]), [server]);
         assert_eq!(taken_over(sent, &[server]), [server]);
-        // (Another message, or none.)
+        // (A later message, and perhaps that one before it.)
+        assert_eq!(taken_over(sent + 5000, &[]), [server]);
+        // (An earlier one, or none.)
         assert!(taken_over(sent - 1, &[]).is_empty());
         assert!(taken_over(0, &[]).is_empty());
     }

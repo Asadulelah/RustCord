@@ -1251,7 +1251,10 @@ pub fn load_prefs(dir: Option<&Path>) -> LocalPrefs {
     if saved.is_none() {
         prefs.whats_new_seen = crate::ui::whats_new::VERSION.into();
     }
-    crate::ui::team_message::take_over_answer(&mut prefs);
+    // (Settings from before 0.4.68: every later version writes this one too.)
+    if saved.is_some_and(|s| !s.contains("\"team_message_color\"")) {
+        crate::ui::team_message::take_over_answer(&mut prefs);
+    }
     prefs
 }
 
@@ -2683,6 +2686,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((first.whats_new_seen.as_str(), updated.whats_new_seen.as_str()), (crate::ui::whats_new::VERSION, ""));
         assert!(updated.show_whats_new && updated.announce_updates && updated.team_messages && updated.skin_tone == 3);
+    }
+
+    /// The first question of the team came as a bar to versions before 0.4.68. Their settings are
+    /// read as such once: a bar closed later on has nothing to do with it.
+    #[test]
+    fn who_closed_the_first_question_isnt_asked_again() {
+        let dir = std::env::temp_dir().join(format!("rustcord-first-question-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let answered = |settings: &str| {
+            std::fs::write(dir.join("prefs.json"), settings).unwrap();
+            super::load_prefs(Some(&dir)).team_questions
+        };
+        let server = [discord::model::Id(1578413456925663434)];
+        assert_eq!(answered(r#"{"team_message_closed":1798851562}"#), server);
+        assert!(answered(r#"{"team_message_closed":1798000000}"#).is_empty());
+        assert!(answered(r#"{"team_message_closed":1798999999,"team_message_color":"Green"}"#).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

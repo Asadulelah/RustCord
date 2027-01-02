@@ -618,6 +618,9 @@ pub struct Store {
     pub lurking: HashSet<Id>,
     /// Servers Discord says are down for now (their channels aren't known).
     pub unavailable_guilds: HashSet<Id>,
+    /// Whether you are in these servers and no others right now: Discord has listed them, and the
+    /// connection has held since. (Until then they are the ones from before.)
+    pub servers_known: bool,
     pub users: BoxMap<Id, User>,
     pub typing: HashMap<Id, Vec<Typist>>,
     pub read_states: HashMap<Id, ReadState>,
@@ -1183,6 +1186,7 @@ impl Store {
         self.event_counts.clear();
         self.events_version += 1;
         self.lurking.clear();
+        self.unavailable_guilds.clear();
         // Before the servers: their threads carry your membership (`member`).
         self.joined_threads.clear();
         self.thread_flags.clear();
@@ -1528,6 +1532,7 @@ impl Store {
         self.voice_started.remove(&id);
         self.stage_instances.retain(|_, s| s.guild != Some(id));
         self.lurking.remove(&id);
+        self.unavailable_guilds.remove(&id);
         // Its members and member lists: kept for good before, a server left.
         self.members.retain(|(g, _), _| *g != id);
         self.old_members.retain(|(g, _)| *g != id);
@@ -4984,6 +4989,22 @@ mod tests {
         store.load_ready(&ready(false));
         assert!(store.joined_threads.is_empty(), "a new READY replaces the old memberships");
         assert_eq!(rows(&store, Id(500)), ["general"]);
+    }
+
+    /// A server out of reach is one of yours until you leave it, or a new session no longer
+    /// lists it.
+    #[test]
+    fn a_server_out_of_reach_goes_when_you_do() {
+        let ready = |servers: Value| json!({ "user": { "id": "1", "username": "me" }, "guilds": servers });
+        let out = || json!([{ "id": "500", "unavailable": true }]);
+        let mut store = Store::default();
+        store.load_ready(&ready(out()));
+        assert!(store.unavailable_guilds.contains(&Id(500)));
+        store.load_ready(&ready(json!([])));
+        assert!(store.unavailable_guilds.is_empty());
+        store.load_ready(&ready(out()));
+        store.remove_guild(Id(500));
+        assert!(store.unavailable_guilds.is_empty());
     }
 
     /// `gateway::parse_ready` keeps guild `threads` for live `READY` and cached
