@@ -3262,7 +3262,7 @@
   "Notify everyone who has permission to view this channel.": "Notificar a todos los que tienen permiso para ver este canal.",
   "Notify me when...": "Notificarme cuando...",
   "Notify users with this role who have permission to view this channel.": "Notificar a los usuarios con este rol que tienen permiso para ver este canal.",
-  "Now and then the RustCord team may post a short note in an orange bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "De vez en cuando, el equipo de RustCord puede publicar una nota breve en una barra naranja en la parte superior, por ejemplo, sobre una falla del servicio, o hacer una pregunta en una ventana. Solo texto, nunca un enlace, y RustCord solo muestra lo que el equipo firmó.",
+  "Now and then the RustCord team may post a short note in a bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "De vez en cuando, el equipo de RustCord puede publicar una nota breve en una barra en la parte superior, por ejemplo, sobre una falla del servicio, o hacer una pregunta en una ventana. Solo texto, nunca un enlace, y RustCord solo muestra lo que el equipo firmó.",
   "Now playing!": "¡Jugando!",
   "Now your Quest wins become mega wins with {bonusOrbMultiplier}x rewards when you subscribe to Nitro. Cancel anytime": "Ahora tus victorias de misión se convierten en megavictorias con recompensas de x{bonusOrbMultiplier} al suscribirte a Nitro. Cancela en cualquier momento",
   "Numpad {n}": "Teclado numérico {n}",

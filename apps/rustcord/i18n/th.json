@@ -3267,7 +3267,7 @@
   "Notify everyone who has permission to view this channel.": "แจ้งทุกคนที่มีสิทธิที่จะดูช่องนี้ได้",
   "Notify me when...": "แจ้งฉันเมื่อ...",
   "Notify users with this role who have permission to view this channel.": "แจ้งเตือนผู้ใช้ที่มีบทบาทนี้ซึ่งมีสิทธิในการดูช่องนี้",
-  "Now and then the RustCord team may post a short note in an orange bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "บางครั้งทีม RustCord อาจโพสต์ข้อความสั้นๆ ในแถบสีส้มด้านบน เช่น ข่าวระบบขัดข้อง หรือถามคำถามในหน้าต่าง เป็นข้อความธรรมดาเท่านั้น ไม่มีลิงก์ และ RustCord จะแสดงเฉพาะข้อความที่ทีมลงนามไว้",
+  "Now and then the RustCord team may post a short note in a bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "บางครั้งทีม RustCord อาจโพสต์ข้อความสั้นๆ ในแถบด้านบน เช่น ข่าวระบบขัดข้อง หรือถามคำถามในหน้าต่าง เป็นข้อความธรรมดาเท่านั้น ไม่มีลิงก์ และ RustCord จะแสดงเฉพาะข้อความที่ทีมลงนามไว้",
   "Now playing!": "กำลังเล่น!",
   "Now your Quest wins become mega wins with {bonusOrbMultiplier}x rewards when you subscribe to Nitro. Cancel anytime": "ตอนนี้ชัยชนะจาก Quest ของคุณจะยิ่งใหญ่กว่าเดิม ด้วยรางวัล {bonusOrbMultiplier}x เมื่อสมัคร Nitro ยกเลิกได้ทุกเมื่อ",
   "ONLINE": "ออนไลน์",

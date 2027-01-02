@@ -1,26 +1,26 @@
-//! The RustCord team's message (see `crate::team_message`): an orange bar across the top, in the
-//! place of Discord's notices, or a question in a window, and, on the PC that can send one,
-//! Settings → Team Messages.
+//! The RustCord team's message (see `crate::team_message`): a bar across the top, in the place
+//! of Discord's notices, or a question in a window, and, on the PC that can send one, Settings →
+//! Team Messages.
 
 use super::button::{Alert, Button};
 use super::select::{self, Select};
-use super::settings::{heading, note, subheading, COMMUNITY_INVITE};
+use super::settings::{heading, note, subheading, toggle_row, COMMUNITY_INVITE};
 use super::voice_notice::{button_size, notice_button, notice_dismiss, notice_row, Nagbar, BUTTON_GAP, HEIGHT};
 use crate::app::{ConnState, RustCord, Screen};
 use crate::backend::Command;
+use crate::features::LocalPrefs;
 use crate::i18n::{tr, trf};
 use crate::invites::{self, State};
-use crate::style::{bold_font, medium, rgba, Theme};
+use crate::store::Store;
+use crate::style::{bold_font, medium, rgb, Theme};
 use crate::team_message::send::{stay, Invite, Progress, TIMES};
-use crate::team_message::{check, now, Refused, TeamMessage, MAX_CHARS};
+use crate::team_message::{check, now, BarColor, Refused, TeamMessage, MAX_CHARS};
 use discord::model::Id;
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{self, pos2, vec2, Align, Color32, FontId, Frame, Layout, Margin, Order, Response, RichText, Stroke, TextEdit, TextFormat, TopBottomPanel, Ui};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The orange of RustCord's logo.
-const ORANGE: Color32 = Color32::from_rgb(0xf7, 0x4c, 0x00);
 /// The text's tallest: the longest message in the narrowest window needs fewer.
 const MAX_ROWS: usize = 10;
 /// How long nothing is typed before a link is looked up.
@@ -59,34 +59,77 @@ struct Lead {
     name: String,
 }
 
+/// The first question went out on 2 January 2027, when most people had a version that showed it
+/// as a bar: when it was sent, and the server it is about.
+const FIRST_QUESTION: (u64, Id) = (1_798_851_562, Id(1578413456925663434));
+
+/// Whoever closed that bar has answered the question.
+pub fn take_over_answer(prefs: &mut LocalPrefs) {
+    let (sent, server) = FIRST_QUESTION;
+    if prefs.team_message_closed == sent && !prefs.team_questions.contains(&server) {
+        prefs.team_questions.push(server);
+    }
+}
+
+/// Whether an invitation to a server is for you: `settled` if you have had one before or were in
+/// the server by then, `member` whether you're in it (None while RustCord can't be certain), and
+/// `up` if it's there already.
+fn invites(settled: bool, member: Option<bool>, up: bool) -> bool {
+    !settled && member.map_or(up, |member| !member)
+}
+
+/// Whether you're in `server`, also while Discord can't reach it. (Looking around in one isn't
+/// being in it.)
+fn in_server(store: &Store, server: Id) -> bool {
+    store.guilds.contains_key(&server) && !store.lurking.contains(&server) || store.unavailable_guilds.contains(&server)
+}
+
+/// The bar's background in `color`, and what can be read on it.
+fn colors(color: BarColor) -> (Color32, Color32) {
+    let background = match color {
+        BarColor::Blurple => 0x5865f2,
+        BarColor::Blue => 0x006ce7,
+        BarColor::Green => 0x248046,
+        BarColor::Yellow => 0xf0b232,
+        // (RustCord's logo.)
+        BarColor::Orange => 0xf74c00,
+        BarColor::Red => 0xda373c,
+        BarColor::Pink => 0xc4317f,
+        BarColor::Purple => 0x9147ff,
+        BarColor::Gray => 0x4e5058,
+    };
+    (rgb(background), if color == BarColor::Yellow { Color32::BLACK } else { Color32::WHITE })
+}
+
 /// The bar with `text`, as tall as the text needs, and "Join Server" beside it with `button`.
 ///
 /// RustCord puts "RustCord team message:" in front itself. The text is painted as it is: nothing
 /// looks for links, mentions, markdown or emoji in it, and it can't be clicked.
-fn bar(ctx: &egui::Context, t: &Theme, text: &str, button: bool) -> Nagbar {
-    let format = |font_id| TextFormat { font_id, color: Color32::WHITE, ..Default::default() };
+fn bar(ctx: &egui::Context, t: &Theme, text: &str, button: bool, color: BarColor) -> Nagbar {
+    let (fill, ink) = colors(color);
+    let format = |font_id| TextFormat { font_id, color: ink, ..Default::default() };
     let mut job = LayoutJob::default();
     job.append(tr("RustCord team message:"), 0.0, format(bold_font(14.0)));
     job.append(text, 6.0, format(medium(14.0)));
     job.halign = Align::Center;
-    let button = button.then(|| ctx.fonts(|f| f.layout_no_wrap(tr("Join Server").to_owned(), medium(14.0), Color32::WHITE)));
+    let button = button.then(|| ctx.fonts(|f| f.layout_no_wrap(tr("Join Server").to_owned(), medium(14.0), ink)));
     let beside = button.as_ref().map_or(0.0, |label| BUTTON_GAP + button_size(label).x);
     // (As far from the left edge as the ✕ keeps it from the right one.)
     job.wrap = TextWrapping { max_width: (ctx.available_rect().width() - 80.0 - beside).max(80.0), max_rows: MAX_ROWS, ..Default::default() };
     let spoken = job.text.clone();
     let text = ctx.fonts(|f| f.layout_job(job));
     let height = HEIGHT.max(text.size().y + 20.0);
-    let panel = TopBottomPanel::top("team_message").exact_height(height).show_separator_line(false).frame(Frame::none().fill(ORANGE));
+    let panel = TopBottomPanel::top("team_message").exact_height(height).show_separator_line(false).frame(Frame::none().fill(fill));
     panel
         .show(ctx, |ui| {
             let row = notice_row(ui, t);
             let said = ui.interact(row, egui::Id::new("team_message_text"), egui::Sense::hover());
             super::a11y(&said, egui::WidgetType::Label, &spoken);
             let (middle, width) = (row.center() - vec2(beside / 2.0, 0.0), text.size().x);
-            ui.painter().galley(pos2(middle.x, middle.y - text.size().y / 2.0), text, Color32::WHITE);
+            ui.painter().galley(pos2(middle.x, middle.y - text.size().y / 2.0), text, ink);
             let at = middle + vec2(width / 2.0 + BUTTON_GAP, 0.0);
-            let action = button.is_some_and(|label| notice_button(ui, egui::Id::new("team_message_join"), at, label, Color32::WHITE, rgba(255, 255, 255, 40)));
-            Nagbar { action, dismiss: notice_dismiss(ui, "team_message", row, Color32::WHITE) }
+            let action = button.is_some_and(|label| notice_button(ui, egui::Id::new("team_message_join"), at, label, ink, ink.gamma_multiply(0.16)));
+            Nagbar { action, dismiss: notice_dismiss(ui, "team_message", row, ink) }
         })
         .inner
 }
@@ -132,23 +175,38 @@ impl RustCord {
         }
         let t = self.theme.clone();
         // (A question has a window of its own.)
-        if let Some(m) = self.team_test.clone().filter(|m| m.question.is_none()) {
-            let answer = bar(ctx, &t, &m.text, m.invite.is_some());
+        if let Some(m) = self.team_test.clone().filter(|m| !m.question) {
+            let answer = bar(ctx, &t, &m.text, m.invite.is_some(), m.color);
             if answer.action || answer.dismiss {
                 self.team_test = None;
                 self.team_message_join(m.invite.clone().filter(|_| answer.action));
             }
             return true;
         }
-        let Some(m) = newest.filter(|m| free && m.question.is_none()) else { return false };
+        let Some(m) = newest.filter(|m| free && !m.question) else { return false };
         if !self.prefs.team_messages || m.text.is_empty() || m.sent <= self.prefs.team_message_closed || now() >= m.until {
             return false;
         }
-        let answer = bar(ctx, &t, &m.text, m.invite.is_some());
+        // (Your servers are only known for certain while you're connected. What is up by then
+        // stays up if the connection drops.)
+        if let Some(server) = m.outside {
+            let member = (self.conn == ConnState::Online).then(|| in_server(&self.store, server));
+            if member == Some(true) {
+                self.settle_invitation(server);
+            }
+            if !invites(self.prefs.team_questions.contains(&server), member, self.team_bar == m.sent) {
+                return false;
+            }
+            self.team_bar = m.sent;
+        }
+        let answer = bar(ctx, &t, &m.text, m.invite.is_some(), m.color);
         // (Once its button was used, it has done its work.)
         if answer.action || answer.dismiss {
             self.prefs.team_message_closed = m.sent;
             self.save_prefs();
+            if let Some(server) = m.outside {
+                self.settle_invitation(server);
+            }
             self.team_message_join(m.invite.clone().filter(|_| answer.action));
         }
         // (Gone when its time is up, not with the next thing that moves.)
@@ -169,7 +227,7 @@ impl RustCord {
         if m.sent > 0 {
             // (You're in a call or in the server by now, it was taken back, or its time is up.)
             let open = self.team_messages.newest().is_some_and(|newest| newest == m) && now() < m.until && self.prefs.team_messages;
-            if !open || self.in_call() || m.question.is_some_and(|server| self.in_server(server)) {
+            if !open || self.in_call() || m.outside.is_some_and(|server| in_server(&self.store, server)) {
                 self.team_question = Question::default();
                 return;
             }
@@ -187,21 +245,21 @@ impl RustCord {
         }
     }
 
-    /// The question that comes up now, if there is one: once for each server, and not for those
-    /// who are in it. It waits until nobody has used RustCord for [`QUIET`], with the window in
-    /// sight, no call, no video and nothing else open.
+    /// The question that comes up now, if there is one: not for those who are in the server or
+    /// have had an invitation to it before. It waits until nobody has used RustCord for [`QUIET`],
+    /// with the window in sight, no call, no video and nothing else open.
     fn team_question_due(&mut self, ctx: &egui::Context) -> Option<Arc<TeamMessage>> {
-        if let Some(test) = self.team_test.take_if(|m| m.question.is_some()) {
+        if let Some(test) = self.team_test.take_if(|m| m.question) {
             return Some(test);
         }
-        let m = self.team_messages.newest().filter(|m| self.prefs.team_messages && now() < m.until)?;
-        let server = m.question.filter(|server| !self.prefs.team_questions.contains(server))?;
+        let m = self.team_messages.newest().filter(|m| m.question && self.prefs.team_messages && now() < m.until)?;
+        let server = m.outside.filter(|server| !self.prefs.team_questions.contains(server))?;
         if self.conn != ConnState::Online {
             // (Your servers aren't known for certain yet.)
             self.team_question = Question::default();
             return None;
         }
-        let member = self.in_server(server);
+        let member = in_server(&self.store, server);
         if !member {
             let video = self.video_player.as_ref().is_some_and(|p| !p.is_suspended()) || self.embed_view.as_ref().is_some_and(|v| v.playing.is_some());
             let in_the_way = self.in_call()
@@ -217,16 +275,18 @@ impl RustCord {
                 return None;
             }
         }
-        // (Before it shows, so that it never comes twice, whatever happens then. Members aren't
-        // asked with another account of theirs either, or after leaving the server.)
-        self.prefs.team_questions.push(server);
-        self.save_prefs();
+        // (Before it shows, so that it never comes twice, whatever happens then.)
+        self.settle_invitation(server);
         (!member).then_some(m)
     }
 
-    /// Whether you're in `server`. (One you only look at isn't.)
-    fn in_server(&self, server: Id) -> bool {
-        self.store.guilds.contains_key(&server) && !self.store.lurking.contains(&server) || self.store.unavailable_guilds.contains(&server)
+    /// Nothing invites you to `server` from now on, whether you said no or are in it: neither
+    /// with another account on this PC, nor after you leave the server.
+    fn settle_invitation(&mut self, server: Id) {
+        if !self.prefs.team_questions.contains(&server) {
+            self.prefs.team_questions.push(server);
+            self.save_prefs();
+        }
     }
 
     /// "Join Server" or the question's "Yes" was clicked: to the server, or to the question
@@ -277,9 +337,9 @@ impl RustCord {
         time
     }
 
-    /// "Show it as": the orange bar, or a question in a window.
+    /// "Show it as": the bar, in one of its colours, or a question in a window.
     fn team_message_shape(&mut self, ui: &mut Ui, t: &Theme) {
-        let names = ["Orange bar", "Pop-up with Yes and No"];
+        let names = ["Bar at the top", "Pop-up with Yes and No"];
         let desk = &mut self.team_desk;
         row(ui, t, "Show it as", |ui| {
             Select::from_id_salt("team_message_shape").width(280.0).selected_text(names[usize::from(desk.question)]).show_ui(ui, |ui| {
@@ -297,8 +357,52 @@ impl RustCord {
             });
         });
         if desk.question {
-            let about = "Everyone gets it once, even if you send it again, when they haven't used RustCord for 5 minutes and aren't in a call. Yes opens the invite. Whoever is in the server already doesn't get it. Give it a day or longer, so that it finds its moment.";
+            let about = "Everyone gets it once, even if you send it again, when they haven't used RustCord for 5 minutes and aren't in a call. Yes opens the invite. Give it a day or longer, so that it finds its moment.";
             ui.add(egui::Label::new(RichText::new(about).size(13.0).color(t.text_muted)).wrap());
+            return;
+        }
+        ui.add_space(12.0);
+        let chosen = BarColor::named(&self.prefs.team_message_color);
+        let dot = |color| colors(color).0;
+        let mut picked = None;
+        row(ui, t, "Color", |ui| {
+            let select = Select::from_id_salt("team_message_color").width(180.0).height(400.0).selected_text(chosen.name()).selected_dot(dot(chosen));
+            select.show_ui(ui, |ui| {
+                for color in BarColor::ALL {
+                    if select::option_dot(ui, color == chosen, dot(color), color.name()).clicked() {
+                        picked = Some(color);
+                    }
+                }
+            });
+        });
+        if let Some(color) = picked {
+            self.prefs.team_message_color = color.name().into();
+            self.save_prefs();
+        }
+        let older = if self.team_desk.invite == Invite::None || self.team_desk.members_too {
+            "Versions before 0.4.68 always show it in orange."
+        } else {
+            "Versions before 0.4.68 don't get it, as they can't tell who is in the server."
+        };
+        ui.label(RichText::new(older).size(13.0).color(t.text_muted));
+    }
+
+    /// Whom it isn't for: the people who are in the server it leads to, and those who have said no
+    /// to it. A question never is, and for the bar it's a switch.
+    fn team_message_outside(&mut self, ui: &mut Ui, t: &Theme) {
+        let desk = &mut self.team_desk;
+        if desk.invite == Invite::None {
+            return;
+        }
+        ui.add_space(12.0);
+        if desk.question {
+            let about = "It isn't shown to anyone who is in this server or closed an invitation to it before. Versions before 0.4.68 don't get it, as they can't tell.";
+            ui.add(egui::Label::new(RichText::new(about).size(13.0).color(t.text_muted)).wrap());
+            return;
+        }
+        let about = "It isn't shown to anyone who is in this server or closed an invitation to it before.";
+        if let Some(skip) = toggle_row(ui, t, "Skip people who are in the server or said no", about, !desk.members_too) {
+            desk.members_too = !skip;
         }
     }
 
@@ -398,12 +502,16 @@ impl RustCord {
         let time = self.team_message_time(ui, t);
         ui.add_space(12.0);
         let lead = self.team_message_invite(ui, t);
+        self.team_message_outside(ui, t);
         ui.add_space(16.0);
         let question = self.team_desk.question;
+        let skips = question || !self.team_desk.members_too;
         let message = lead.clone().ok().filter(|_| refused.is_none()).map(|lead| TeamMessage {
             text: text.clone(),
-            question: lead.as_ref().filter(|_| question).map(|lead| lead.server),
+            outside: lead.as_ref().filter(|_| skips).map(|lead| lead.server),
+            question: question && lead.is_some(),
             invite: lead.map(|lead| lead.invite),
+            color: BarColor::named(&self.prefs.team_message_color),
             ..Default::default()
         });
         ui.horizontal(|ui| {
@@ -418,7 +526,7 @@ impl RustCord {
         let (line, color) = match progress {
             Progress::Idle => (String::new(), t.text_muted),
             Progress::Sending => (tr("Sending\u{2026} It takes a minute or two to get onto rustcord.app.").into(), t.text_muted),
-            Progress::Up(true) => (tr("It's up. Everyone who has RustCord open sees it within about 5 minutes.").into(), t.toast.positive),
+            Progress::Up(true) => (tr("It's up. Everyone it's for sees it within about 5 minutes.").into(), t.toast.positive),
             Progress::Up(false) => (tr("Taken back. It's gone everywhere within about 5 minutes.").into(), t.toast.positive),
             Progress::Failed(e) => (format!("{} {e}.", tr("Not sent.")), t.danger),
         };
@@ -431,7 +539,8 @@ impl RustCord {
             subheading(ui, t, "Up now");
             ui.add(egui::Label::new(RichText::new(&m.text).size(15.0).color(t.text_normal)).wrap());
             if let Some(invite) = &m.invite {
-                ui.label(RichText::new(format!("{}: discord.gg/{invite}", tr("Join Server"))).size(13.0).color(t.text_muted));
+                let skips = if m.outside.is_some() { ", not for people who are in it or said no" } else { "" };
+                ui.label(RichText::new(format!("{}: discord.gg/{invite}{skips}", tr("Join Server"))).size(13.0).color(t.text_muted));
             }
             ui.label(RichText::new(trf("Until {time}", &[("time", &when(m.until))])).size(13.0).color(t.text_muted));
             ui.add_space(8.0);
@@ -442,7 +551,8 @@ impl RustCord {
 
         if self.team_desk.confirm {
             let ends = time.map(|s| trf("Until {time}", &[("time", &when(now() + s))])).unwrap_or_default();
-            let button = lead.iter().flatten().map(|lead| format!("{}: {}\n", tr("Join Server"), lead.name)).collect::<String>();
+            let whom = if skips { "Not for people who are in it or said no" } else { "Also for people who are in it or said no" };
+            let button = lead.iter().flatten().map(|lead| format!("{}: {}\n{whom}\n", tr("Join Server"), lead.name)).collect::<String>();
             let whole = format!("{text}\n\n{}{button}{ends}", if question { "Pop-up with Yes and No\n" } else { "" });
             let alert = Alert::new("team_message_send", tr("Send this to everyone?"), Button::primary("Send")).order(Order::Tooltip).subtitle(&whole);
             let answer = alert.show(ui.ctx(), t, |_| {});
@@ -466,7 +576,7 @@ mod tests {
         let mut answer = Nagbar::default();
         let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), events, ..Default::default() };
         let output = ctx.run(input, |ctx| {
-            answer = bar(ctx, &Theme::default(), text, button);
+            answer = bar(ctx, &Theme::default(), text, button, BarColor::Blurple);
             CentralPanel::default().show(ctx, |_| {});
         });
         (answer, output)
@@ -501,6 +611,64 @@ mod tests {
             assert!(words.left() > 0.0 && words.right() < button.left() && button.right() < close.left(), "{width}: {words:?}, {button:?}, {close:?}");
             assert!((words.center().y - button.center().y).abs() < 3.0, "{width}: {words:?}, {button:?}");
         }
+    }
+
+    /// On every colour the words can be read (WCAG asks for 4.5:1, and 3:1 for the orange that
+    /// every message had at first).
+    #[test]
+    fn the_words_stand_out_from_every_color() {
+        let light = |color: Color32| {
+            let c = egui::Rgba::from(color);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+        };
+        for color in BarColor::ALL {
+            let (background, ink) = colors(color);
+            let (a, b) = (light(background), light(ink));
+            let least = if color == BarColor::Orange { 3.0 } else { 4.5 };
+            assert!(a.max(b) / a.min(b) >= least, "{color:?}: {}", a.max(b) / a.min(b));
+        }
+    }
+
+    #[test]
+    fn an_invitation_is_not_for_members_or_whoever_had_one() {
+        assert!(invites(false, Some(false), false));
+        for up in [false, true] {
+            assert!(!invites(false, Some(true), up));
+            assert!(!invites(true, Some(false), up));
+            assert!(!invites(true, None, up));
+        }
+        // Not connected: one that is up stays, and none comes.
+        assert!(!invites(false, None, false));
+        assert!(invites(false, None, true));
+    }
+
+    #[test]
+    fn rustcord_knows_which_servers_you_are_in() {
+        let mut store = Store::default();
+        let ready = serde_json::json!({ "user": { "id": "7", "username": "me" }, "guilds": [{ "id": "123456789012345678", "name": "Rust Lounge" }, { "id": "223456789012345678", "unavailable": true }] });
+        store.load_ready(&ready);
+        let (here, out, other) = (discord::model::Id(123456789012345678), discord::model::Id(223456789012345678), discord::model::Id(323456789012345678));
+        assert!(in_server(&store, here));
+        // Discord can't reach it at the moment: you're in it all the same.
+        assert!(!store.guilds.contains_key(&out) && in_server(&store, out));
+        assert!(!in_server(&store, other));
+        store.lurking.insert(here);
+        assert!(!in_server(&store, here));
+    }
+
+    #[test]
+    fn who_closed_the_first_question_as_a_bar_has_answered_it() {
+        let (sent, server) = FIRST_QUESTION;
+        let taken_over = |closed, asked: &[discord::model::Id]| {
+            let mut prefs = LocalPrefs { team_message_closed: closed, team_questions: asked.to_vec(), ..Default::default() };
+            take_over_answer(&mut prefs);
+            prefs.team_questions
+        };
+        assert_eq!(taken_over(sent, &[]), [server]);
+        assert_eq!(taken_over(sent, &[server]), [server]);
+        // (Another message, or none.)
+        assert!(taken_over(sent - 1, &[]).is_empty());
+        assert!(taken_over(0, &[]).is_empty());
     }
 
     #[test]

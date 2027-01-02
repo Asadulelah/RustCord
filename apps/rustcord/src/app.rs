@@ -934,9 +934,11 @@ pub struct RustCord {
     pub new_year: crate::ui::new_year::NewYear,
     /// The "What's New" window is up (`ui::whats_new`).
     pub whats_new: bool,
-    /// The RustCord team's message (`team_message`), one being tried out here
-    /// only, one that asks, and the page that sends one.
+    /// The RustCord team's message (`team_message`), when one was sent that is in the bar though
+    /// not for everyone, one being tried out here only, one that asks, and the page that sends
+    /// one.
     pub team_messages: crate::team_message::Mailbox,
+    pub team_bar: u64,
     pub team_test: Option<std::sync::Arc<crate::team_message::TeamMessage>>,
     pub team_question: crate::ui::team_message::Question,
     pub team_desk: crate::team_message::send::Desk,
@@ -1558,6 +1560,7 @@ impl RustCord {
             new_year: Default::default(),
             whats_new: false,
             team_messages,
+            team_bar: 0,
             team_test: None,
             team_question: Default::default(),
             team_desk: Default::default(),
@@ -2449,6 +2452,8 @@ impl RustCord {
         self.api_results.remove("us:connections");
         self.api_results.remove("spotify:playlists");
         self.conn = ConnState::Offline;
+        // (The next account's servers aren't known yet, nor whether the team's bar is for it.)
+        self.team_bar = 0;
         self.current_guild = None;
         self.current_channel = None;
         self.last_channel.clear();
@@ -4308,8 +4313,9 @@ impl RustCord {
             "team-message" | "team-question" => {
                 let text = crate::diagnostics::dev_var("RUSTCORD_DEV_TEXT").unwrap_or_else(|_| "Voice calls are failing for some people right now. It's on Discord's side, and it should be fixed soon.".into());
                 let invite = crate::diagnostics::dev_var("RUSTCORD_DEV_INVITE").ok();
-                let question = (dev == "team-question").then_some(Id(1));
-                self.team_test = Some(std::sync::Arc::new(crate::team_message::TeamMessage { text, invite, question, ..Default::default() }));
+                let question = dev == "team-question";
+                let color = crate::team_message::BarColor::named(&crate::diagnostics::dev_var("RUSTCORD_DEV_COLOR").unwrap_or_default());
+                self.team_test = Some(std::sync::Arc::new(crate::team_message::TeamMessage { text, invite, question, color, ..Default::default() }));
                 return;
             }
             // The bar for a version that is ready, out (this copy can install

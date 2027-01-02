@@ -812,12 +812,14 @@ pub struct LocalPrefs {
     pub team_messages: bool,
     pub team_message_seen: u64,
     pub team_message_closed: u64,
-    /// The servers one of them asked about, or that you were in by then: a question comes up
-    /// once, and not for members.
+    /// The servers one of them has invited you to, or that you were in by then: none of them
+    /// does again, whether you said no or joined.
     pub team_questions: Vec<Id>,
     /// Settings → Team Messages: how long the next one stays up, as it was
     /// last picked or typed.
     pub team_message_for: String,
+    /// The bar's colour the last time one was sent or tried out (`team_message::BarColor`).
+    pub team_message_color: String,
     /// The emoji picker's skin tone: 0 none, 1 light … 5 dark.
     pub skin_tone: u8,
     /// Closing the window keeps RustCord running in the notification area:
@@ -1123,6 +1125,7 @@ impl Default for LocalPrefs {
             team_message_closed: 0,
             team_questions: Vec::new(),
             team_message_for: "1 hour".into(),
+            team_message_color: "Blurple".into(),
             skin_tone: 0,
             minimize_to_tray: true,
             windows_title_bar: None,
@@ -1248,6 +1251,7 @@ pub fn load_prefs(dir: Option<&Path>) -> LocalPrefs {
     if saved.is_none() {
         prefs.whats_new_seen = crate::ui::whats_new::VERSION.into();
     }
+    crate::ui::team_message::take_over_answer(&mut prefs);
     prefs
 }
 

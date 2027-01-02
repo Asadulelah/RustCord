@@ -3268,7 +3268,7 @@
   "Notify everyone who has permission to view this channel.": "이 채널을 볼 권한이 있는 모든 사람에게 알림 보내기.",
   "Notify me when...": "다음과 같은 경우 알림 전송...",
   "Notify users with this role who have permission to view this channel.": "이 채널을 볼 수 있는 권한을 가진 해당 역할 사용자에게 알림 보내기.",
-  "Now and then the RustCord team may post a short note in an orange bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "RustCord 팀이 가끔 장애 소식 같은 짧은 메시지를 상단의 주황색 막대에 올리거나 창을 띄워 질문할 수 있어요. 일반 텍스트만 있고 링크는 절대 없으며, RustCord는 팀이 서명한 메시지만 표시해요.",
+  "Now and then the RustCord team may post a short note in a bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "RustCord 팀이 가끔 장애 소식 같은 짧은 메시지를 상단의 막대에 올리거나 창을 띄워 질문할 수 있어요. 일반 텍스트만 있고 링크는 절대 없으며, RustCord는 팀이 서명한 메시지만 표시해요.",
   "Now playing!": "플레이 중!",
   "Now your Quest wins become mega wins with {bonusOrbMultiplier}x rewards when you subscribe to Nitro. Cancel anytime": "이제 Nitro를 구독하면 퀘스트 완료 보상이 {bonusOrbMultiplier}배로 지급돼요. 완전 대박이죠? 언제든지 취소할 수 있어요",
   "Numpad {n}": "숫자 키패드 {n}",

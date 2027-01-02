@@ -5061,7 +5061,7 @@ impl RustCord {
         }
         // (They come with the look for new versions.)
         let looks = updater.enabled() || self.prefs.announce_updates;
-        let desc = "Now and then the RustCord team may post a short note in an orange bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.";
+        let desc = "Now and then the RustCord team may post a short note in a bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.";
         if let Some(on) = looks.then(|| toggle_row(ui, t, "Show RustCord team messages", desc, self.prefs.team_messages)).flatten() {
             self.prefs.team_messages = on;
             self.team_messages.set_wanted(on);

@@ -3269,7 +3269,7 @@
   "Notify everyone who has permission to view this channel.": "このチャンネルを見る権限のある全員へ通知をします。",
   "Notify me when...": "通知のタイミング",
   "Notify users with this role who have permission to view this channel.": "このチャンネルを見る権限のあるロールへと通知をします。",
-  "Now and then the RustCord team may post a short note in an orange bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "障害情報など、RustCordチームからの短いお知らせが上部のオレンジ色のバーに表示されたり、質問がウィンドウで表示されたりすることがあります。テキストのみでリンクは含まれず、RustCordはチームが署名したものだけを表示します。",
+  "Now and then the RustCord team may post a short note in a bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "障害情報など、RustCordチームからの短いお知らせが上部のバーに表示されたり、質問がウィンドウで表示されたりすることがあります。テキストのみでリンクは含まれず、RustCordはチームが署名したものだけを表示します。",
   "Now playing!": "プレイ中！",
   "Now your Quest wins become mega wins with {bonusOrbMultiplier}x rewards when you subscribe to Nitro. Cancel anytime": "Nitroに登録すると、報酬が{bonusOrbMultiplier}倍になってクエスト勝利がもっとゴージャスに。いつでも解約可能です",
   "Numpad {n}": "テンキー {n}",

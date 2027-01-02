@@ -3270,7 +3270,7 @@
   "Notify everyone who has permission to view this channel.": "Оповестить всех, у кого есть право на просмотр этого канала.",
   "Notify me when...": "Снова получать уведомления, когда...",
   "Notify users with this role who have permission to view this channel.": "Оповестить пользователей, имеющих эту роль и право на просмотр этого канала.",
-  "Now and then the RustCord team may post a short note in an orange bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "Иногда команда RustCord может опубликовать короткую заметку на оранжевой панели вверху, например о сбое, или задать вопрос в окне. Только обычный текст, никаких ссылок, и RustCord показывает лишь то, что подписала команда.",
+  "Now and then the RustCord team may post a short note in a bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "Иногда команда RustCord может опубликовать короткую заметку на панели вверху, например о сбое, или задать вопрос в окне. Только обычный текст, никаких ссылок, и RustCord показывает лишь то, что подписала команда.",
   "Now playing!": "Сейчас запущена!",
   "Now your Quest wins become mega wins with {bonusOrbMultiplier}x rewards when you subscribe to Nitro. Cancel anytime": "С Nitro победы в заданиях станут мегапобедами: количество получаемых Orbs умножается на {bonusOrbMultiplier}. Отменить подписку можно в любое время.",
   "Numpad {n}": "Цифровой блок {n}",

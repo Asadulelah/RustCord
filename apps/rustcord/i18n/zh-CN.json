@@ -3268,7 +3268,7 @@
   "Notify everyone who has permission to view this channel.": "通知所有有权限查看此频道的成员。",
   "Notify me when...": "何时通知我……",
   "Notify users with this role who have permission to view this channel.": "通知拥有查看此频道权限的身份组成员。",
-  "Now and then the RustCord team may post a short note in an orange bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "RustCord 团队偶尔会在顶部的橙色栏中发布简短通知，例如服务中断的消息，或在窗口中提出问题。仅为纯文本，绝不包含链接，且 RustCord 只显示经团队签名的内容。",
+  "Now and then the RustCord team may post a short note in a bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "RustCord 团队偶尔会在顶部的横栏中发布简短通知，例如服务中断的消息，或在窗口中提出问题。仅为纯文本，绝不包含链接，且 RustCord 只显示经团队签名的内容。",
   "Now playing!": "正在游戏中！",
   "Now your Quest wins become mega wins with {bonusOrbMultiplier}x rewards when you subscribe to Nitro. Cancel anytime": "订阅 Nitro 后，您的任务胜利将升级为“大乘胜利”，Orb 将获得 {bonusOrbMultiplier} 倍加成。订阅可随时取消",
   "Numpad {n}": "小键盘 {n}",

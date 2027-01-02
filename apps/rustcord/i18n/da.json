@@ -3247,7 +3247,7 @@
   "Notify everyone who has permission to view this channel.": "Underret alle der har tilladelse til at se denne kanal.",
   "Notify me when...": "Giv mig besked, når …",
   "Notify users with this role who have permission to view this channel.": "Underret brugere med denne rolle, der har tilladelse til at se denne kanal.",
-  "Now and then the RustCord team may post a short note in an orange bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "En gang imellem kan RustCord-teamet skrive en kort besked i en orange bjælke øverst, f.eks. om et nedbrud, eller stille et spørgsmål i et vindue. Kun ren tekst, aldrig et link, og RustCord viser kun det, teamet har signeret.",
+  "Now and then the RustCord team may post a short note in a bar at the top, such as news of an outage, or ask a question in a window. Plain text, never a link, and RustCord shows only what the team signed.": "En gang imellem kan RustCord-teamet skrive en kort besked i en bjælke øverst, f.eks. om et nedbrud, eller stille et spørgsmål i et vindue. Kun ren tekst, aldrig et link, og RustCord viser kun det, teamet har signeret.",
   "Now playing!": "Spiller nu!",
   "Now your Quest wins become mega wins with {bonusOrbMultiplier}x rewards when you subscribe to Nitro. Cancel anytime": "Nu bliver dine missionssejre til megasejre med {bonusOrbMultiplier}x belønninger, når du abonnerer på Nitro. Du kan opsige det når som helst",
   "ONLINE": "Online",
