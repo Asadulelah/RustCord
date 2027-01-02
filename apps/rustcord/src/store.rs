@@ -1284,6 +1284,7 @@ impl Store {
         }
 
         self.presences.clear();
+        self.seen_offline.clear();
         self.voice.clear();
         self.voice_at.0.clear();
         self.voice_flags.clear();

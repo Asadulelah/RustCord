@@ -277,12 +277,12 @@ mod tests {
         let at = |r: &Rencord, id: &str| r.entries().iter().position(|e| e.meta.id == id).unwrap();
         r.set_enabled(at(&r, "CallTimer"), true);
         let theirs = r#"{"CallTimer": {"enabled": true, "format": "human"}, "MemberCount": {"enabled": true, "toolTip": false},
-            "ServerInfo": {"enabled": true}, "Unindent": {"enabled": false}, "ShowConnections": {"enabled": true}, "PetPet": {"enabled": 1},
+            "ServerInfo": {"enabled": true}, "Unindent": {"enabled": false}, "ShowConnections": {"enabled": true}, "PictureInPicture": {"enabled": true}, "PetPet": {"enabled": 1},
             "CommandsAPI": {"enabled": true}, "NoTrack": {"enabled": true}, "WebKeybinds": {"enabled": true}, "McpServer": {"enabled": true}}"#;
         let found = found(&r, theirs, true);
-        assert_eq!(found.new.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [at(&r, "MemberCount"), at(&r, "ServerDetails")]);
+        assert_eq!(found.new.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [at(&r, "MemberCount"), at(&r, "ServerDetails"), at(&r, "ShowConnections")]);
         assert_eq!(found.on, [at(&r, "CallTimer")]);
-        assert_eq!(found.missing, ["McpServer", "ShowConnections"]);
+        assert_eq!(found.missing, ["McpServer", "PictureInPicture"]);
         let count = at(&r, "MemberCount");
         r.switch_on(found.new);
         assert!(r.entries()[count].enabled && !r.entries()[count].settings.bool("toolTip"));
