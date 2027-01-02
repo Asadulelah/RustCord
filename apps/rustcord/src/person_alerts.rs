@@ -82,6 +82,15 @@ fn about(name: &str, d: &Value) -> Vec<Id> {
             users.dedup();
             return users;
         }
+        // (Statuses come with the member list too, often before their own event.)
+        "GUILD_MEMBER_LIST_UPDATE" => {
+            let ops = d["ops"].as_array().into_iter().flatten();
+            let items = ops.flat_map(|op| op["items"].as_array().into_iter().flatten().chain([&op["item"]]));
+            let mut users: Vec<Id> = items.filter_map(|i| Id::from_value(&i["member"]["user"]["id"])).collect();
+            users.sort();
+            users.dedup();
+            return users;
+        }
         _ => return Vec::new(),
     };
     Id::from_value(one).into_iter().collect()
@@ -133,9 +142,9 @@ impl RustCord {
             return None;
         }
         let wants = |plugin: &str, setting: &str| self.rencord.enabled(plugin).is_some_and(|p| p.settings.bool(setting));
-        // (Discord leaves offline friends out of its list; of anyone else
-        // unlisted RustCord just doesn't know.)
-        let known = self.store.presences.contains_key(&user) || self.store.relationships.get(&user).is_some_and(|r| r.kind == 1);
+        // (Someone offline has no status in the store. Of a friend that says
+        // it; of anyone else only once they were seen to go.)
+        let known = self.store.presences.get(&user).is_some() || self.store.seen_offline.contains(&user) || self.store.relationships.get(&user).is_some_and(|r| r.kind == 1);
         let status = (notify && known && wants(changes::ID, "notifyStatus")).then(|| self.store.status_of(user).to_string());
         // The channel in front of you shows it already.
         let focused = self.ctx.input(|i| i.focused);
@@ -179,9 +188,14 @@ impl RustCord {
         let unnamed = || User { id: user, username: tr("Someone").into(), ..Default::default() };
         let person = self.store.users.get(&user).cloned().or(before.person).unwrap_or_else(unnamed);
         let name = self.store.name_in(None, None, &person);
-        let now = self.store.status_of(user);
+        let now = self.store.status_of(user).to_string();
+        if before.status.is_some() && now == "offline" {
+            self.store.seen_offline.insert(user);
+        } else {
+            self.store.seen_offline.remove(&user);
+        }
         if before.status.is_some_and(|was| was != now) {
-            notices.push((trf("{name} is now {status}.", &[("name", &name), ("status", &tr(status_name(now)))]), None));
+            notices.push((trf("{name} is now {status}.", &[("name", &name), ("status", &tr(status_name(&now)))]), None));
         }
         let voice = self.seen_voice(user);
         let mine = self.voice.as_ref().map(|v| v.channel);
@@ -214,7 +228,7 @@ impl RustCord {
         let focused = self.ctx.input(|i| i.focused);
         let quiet = self.store.my_status == "dnd" || self.prefs.quiet.now();
         if !quiet && self.prefs.sound_message && self.prefs.sounds_allowed() {
-            self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
+            self.audio.message(false, self.cue_volume(crate::audio::Cue::Message));
         }
         if quiet || !self.prefs.desktop_notifications || self.prefs.streaming_hides(|p| p.streamer_no_notifications) {
             if focused {
@@ -259,6 +273,9 @@ mod tests {
         assert_eq!(about("VOICE_STATE_UPDATE", &json!({ "user_id": "4", "channel_id": null })), [Id(4)]);
         let closed_server = json!({ "guild_id": "1", "updated_voice_states": [{ "user_id": "6", "channel_id": "9" }], "removed_voice_states": ["5"] });
         assert_eq!(about("PASSIVE_UPDATE_V2", &closed_server), [Id(5), Id(6)]);
+        let item = json!({ "member": { "user": { "id": "8" } } });
+        let list = json!({ "ops": [{ "op": "SYNC", "items": [{ "group": { "id": "online" } }, item] }, { "op": "UPDATE", "item": item }] });
+        assert_eq!(about("GUILD_MEMBER_LIST_UPDATE", &list), [Id(8)]);
         assert!(about("MESSAGE_DELETE", &json!({ "id": "7" })).is_empty());
     }
 
