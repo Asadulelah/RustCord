@@ -916,7 +916,7 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
 /// A 20 px icon at `center`, `scale` times its size and `quarter` turns of
 /// 90° clockwise. (Laid out at 20 px and then changed, so that no other
 /// sizes are added to the font atlas.)
-fn paint_icon_turned(painter: &egui::Painter, center: egui::Pos2, glyph: &str, scale: f32, quarter: f32, color: Color32) {
+pub(super) fn paint_icon_turned(painter: &egui::Painter, center: egui::Pos2, glyph: &str, scale: f32, quarter: f32, color: Color32) {
     let galley = painter.layout_no_wrap(glyph.to_owned(), icon_font(20.0), color);
     let angle = quarter * std::f32::consts::FRAC_PI_2;
     // (Text turns around its top left corner.)
@@ -3477,12 +3477,17 @@ impl RustCord {
             };
             let name_y = if sub.is_some() { inner.center().y - 7.0 } else { inner.center().y };
             let name_pos = pos2(inner.left() + 52.0, name_y);
+            // Rencord's PlatformIndicators: after the name and its tag, or (if
+            // set) lined up at the row's end, left of the pin's and the ✕'s place.
+            let devices = recipient.and_then(|u| self.store.presences.get(&u.id)).map(|p| &p.client_status);
+            let devices = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("list")).zip(devices);
+            let devices = devices.map(|(e, client)| (client, super::platform_indicators_width(client), e.settings.bool("atEnd"), e.settings.bool("colorMobileIndicator"))).filter(|d| d.1 > 0.0);
             // (What stands after the name keeps its room, as on Discord.)
             let after = match (recipient.and_then(|u| super::bot_badge_width(&painter, u)), &tag) {
                 (Some(badge), _) => 6.0 + badge,
                 (None, Some((tag, badge))) => 6.0 + super::tag_chip_width(&painter, tag, badge.is_some()),
                 (None, None) => 0.0,
-            };
+            } + devices.map_or(0.0, |(_, wide, at_end, _)| wide + if at_end { (30.0 - right_pad).max(0.0) } else { 0.0 });
             let shown = super::elide_name(ui, &name, &name_font, recipient, (painter.clip_rect().right() - name_pos.x - after).max(24.0));
             let name_rect = match recipient {
                 Some(u) => super::paint_styled_name(&painter, name_pos, Align2::LEFT_CENTER, &shown, name_font, u, fg),
@@ -3525,14 +3530,12 @@ impl RustCord {
             if let Some((tag, badge)) = &tag {
                 right_edge = x + super::paint_tag_chip(ui, &painter, x, name_y, tag, badge.as_deref(), t);
             }
-            // Rencord's PlatformIndicators after the name and its tag.
             if let Some(u) = recipient {
-                if let Some(e) = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("list")) {
-                    if let Some(p) = self.store.presences.get(&u.id) {
-                        let w = super::paint_platform_indicators(ui, &painter, right_edge + 5.0, name_y, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted, &resp);
-                        if w > 0.0 {
-                            right_edge += 5.0 + w;
-                        }
+                if let Some((client, wide, at_end, colored)) = devices {
+                    let at = if at_end { inner.right() - right_pad.max(30.0) - wide } else { right_edge } + 5.0;
+                    let w = super::paint_platform_indicators(ui, &painter, at, name_y, client, colored, t.text_muted, &resp);
+                    if !at_end {
+                        right_edge += 5.0 + w;
                     }
                 }
                 if let Some(channel) = self.shown_voice(u.id, "showInDms") {

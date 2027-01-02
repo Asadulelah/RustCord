@@ -415,8 +415,10 @@ struct CardOut {
     status_reply: Option<(ReplySource, String)>,
     /// One of an app's command buttons clicked.
     command: Option<String>,
-    /// Settings → Profiles: the bio's emoji button (where).
+    /// Settings → Profiles: the bio's emoji button (where), and its
+    /// "Templates" (how high).
     bio_emoji: Option<egui::Pos2>,
+    bio_templates: Option<f32>,
 }
 
 /// The boxes the card is edited through on Settings → Profiles.
@@ -428,8 +430,10 @@ struct CardEdit<'a> {
     /// Nitro, a server bio.
     can_name: bool,
     can_bio: bool,
-    /// The bio box's placeholder, in the reader's language.
+    /// The bio box's placeholder, in the reader's language, and how much
+    /// fits into it.
     bio_hint: &'a str,
+    bio_limit: usize,
 }
 
 /// How Discord quotes a custom status in the DM a reaction or reply to it
@@ -2142,7 +2146,12 @@ impl RustCord {
             // shows the bio it has.)
             if let Some(e) = edit.as_deref_mut().filter(|e| e.can_bio) {
                 ui.add_space(24.0);
+                let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 16.0));
                 heading(ui, t, if guild.is_some() { "Server Bio" } else { "Bio" });
+                let mut end = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                if super::button::text_button(&mut end, "Templates", 12.0, t.header_primary).clicked() {
+                    out.bio_templates = Some(row.top());
+                }
                 ui.add_space(6.0);
                 let id = super::profile_editor::bio_id();
                 let focused = ui.memory(|m| m.has_focus(id));
@@ -2150,7 +2159,7 @@ impl RustCord {
                 Frame::none().fill(Color32::from_black_alpha(31)).stroke(stroke).rounding(8.0).inner_margin(Margin::same(6.0)).show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         let w = ui.available_width() - 32.0;
-                        ui.add(TextEdit::multiline(&mut e.draft.bio).id(id).frame(false).desired_rows(2).desired_width(w).hint_text(e.bio_hint).char_limit(super::profile_editor::BIO_LIMIT));
+                        ui.add(TextEdit::multiline(&mut e.draft.bio).id(id).frame(false).desired_rows(2).desired_width(w).hint_text(e.bio_hint).char_limit(e.bio_limit));
                         let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(18.0), if resp.hovered() { t.header_primary } else { t.interactive_normal });
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -4194,6 +4203,7 @@ impl RustCord {
         let can_name = guild.is_none_or(|g| self.store.guild_perms(g) & discord::model::permissions::CHANGE_NICKNAME != 0);
         let can_bio = guild.is_none() || self.full_nitro();
         let bio_hint = crate::i18n::tr(self.profile_editor.bio_hint());
+        let bio_limit = self.bio_limit();
         // The card draws what's cached: for this pass, that's the draft's
         // profile (moved in and back out, not copied).
         let key = (me, guild);
@@ -4211,7 +4221,7 @@ impl RustCord {
         let card = ui.scope(|ui| {
             let Some(Ok(shown)) = self.profiles.get(&key) else { return };
             ui.spacing_mut().item_spacing.y = 0.0;
-            let mut edit = CardEdit { draft: &mut draft, banner, avatar, can_name, can_bio, bio_hint };
+            let mut edit = CardEdit { draft: &mut draft, banner, avatar, can_name, can_bio, bio_hint, bio_limit };
             let inset = self.card_inset(me, guild);
             out = self.profile_card(ui, w, &shown.user, guild, bg, None, CardKind::Full, inset, &mut actions, Some(&mut edit));
             Frame::none().inner_margin(Margin { left: 32.0, right: 24.0, top: 0.0, bottom: 24.0 }).show(ui, |ui| {
@@ -4249,6 +4259,9 @@ impl RustCord {
         }
         if let Some(at) = out.bio_emoji {
             self.open_emoji_picker(crate::features::PickerTarget::ProfileBio, at);
+        }
+        if let Some(y) = out.bio_templates {
+            self.open_bio_templates(pos2(rect.left(), y));
         }
         if let Some(at) = out.tag_picker {
             self.tag_picker = if self.tag_picker.is_some() { None } else { Some(at + vec2(0.0, 6.0)) };

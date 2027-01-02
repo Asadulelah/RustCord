@@ -4358,7 +4358,9 @@ impl Store {
         ids.dedup();
         let at = ids.binary_search(&target).unwrap_or(0);
         let older = at + 1 >= first_after;
-        let newer = msgs.len().saturating_sub(at) >= half && Some(page_last) != last;
+        // (A chat's own id stands for its first message, see `jump_to_top`:
+        // often no message has it, and then there is one fewer after it.)
+        let newer = (msgs.len().saturating_sub(at) >= half || target == channel) && Some(page_last) != last;
         if !newer {
             msgs = cm.up_to_now(msgs);
         }
@@ -6075,6 +6077,25 @@ mod tests {
         store.add_page(ch, Page::Latest, 50, rpage(522..=571));
         assert_eq!(listed(&store, ch), (522..=572).collect::<Vec<_>>());
         assert!(!store.messages[&ch].newer);
+    }
+
+    #[test]
+    fn a_chats_own_id_brings_its_first_messages() {
+        let ch = Id(9);
+        let mut store = Store::default();
+        store.channels.insert(ch, Channel { id: ch, last_message_id: Some(Id(1000)), ..Default::default() });
+        store.add_history(ch, None, 50, rpage(951..=1000));
+        // Discord sends those after the id it was asked for: none is before.
+        store.add_page(ch, Page::Around(ch), 30, rpage(10..=23));
+        let cm = &store.messages[&ch];
+        assert_eq!((cm.list[0].id, cm.list.len(), cm.has_more, cm.newer), (Id(10), 14, false, true));
+        assert!(store.back_to_present(ch));
+        // All there is, but the newest was deleted: the next page says so.
+        store.channels.get_mut(&ch).unwrap().last_message_id = Some(Id(30));
+        store.add_page(ch, Page::Around(ch), 30, rpage(10..=23));
+        comes(&mut store, ch, Page::After(Id(23)), 50, Vec::new());
+        let cm = &store.messages[&ch];
+        assert_eq!((cm.list.len(), cm.has_more, cm.newer), (14, false, false));
     }
 
     #[test]

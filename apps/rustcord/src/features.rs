@@ -1673,10 +1673,11 @@ impl RustCord {
                     PickedEmoji::Custom { id, name, animated } => format!("<{}:{name}:{id}>", if *animated { "a" } else { "" }),
                 };
                 let (ctx, id) = (self.ctx.clone(), crate::ui::profile_editor::bio_id());
+                let limit = self.bio_limit();
                 let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
                 let bio = &mut self.profile_editor.draft.bio;
                 let len = bio.chars().count();
-                if len + text.chars().count() <= crate::ui::profile_editor::BIO_LIMIT {
+                if len + text.chars().count() <= limit {
                     let at = st.cursor.char_range().map_or(len, |r| r.primary.index.min(len));
                     let byte = bio.char_indices().nth(at).map_or(bio.len(), |(b, _)| b);
                     bio.insert_str(byte, &text);

@@ -2699,6 +2699,7 @@ impl RustCord {
                     self.audio.remember(url, bytes);
                 }
             }
+            Event::Bytes { url, result } if self.profile_editor.saving_waits_for(&url) => self.saved_picture_arrived(&url, result),
             Event::Bytes { url, result } if crate::audio::Cue::from_url(&url).is_some() => {
                 match (crate::audio::Cue::from_url(&url), result) {
                     (Some(cue), Ok(bytes)) => self.audio.cue_downloaded(cue, bytes),
@@ -2992,7 +2993,10 @@ impl RustCord {
                 });
                 let before = self.profiles.get(&(user, guild)).and_then(|r| r.as_ref().ok());
                 match &mut result {
-                    Ok(p) => p.completed_with(before),
+                    Ok(p) => {
+                        p.completed_with(before);
+                        self.wear_hidden_theme(p);
+                    }
                     // (Opened again and not refreshed: the one from before stays.)
                     Err(e) if before.is_some() => {
                         log::warn!("profile: not refreshed: {e}");
@@ -5257,9 +5261,20 @@ impl RustCord {
     /// when it's far back (see `ChannelMessages::newer`).
     pub fn jump_to_message(&mut self, channel: Id, msg: Id, attempt: u8) {
         let Some(cm) = self.store.messages.get(&channel) else { return };
+        // To the chat's very top (`jump_to_top`): there, once its first
+        // messages are.
+        let to_top = crate::ui::chat::to_top_id(channel);
+        let top = msg == channel && self.ctx.data(|d| d.get_temp::<f64>(to_top)).is_some();
+        if top && (attempt > 0 || cm.loaded && !cm.has_more && cm.stale.is_none() && cm.from_cache.is_none()) {
+            self.pending_jump = None;
+            let until = self.ctx.input(|i| i.time) + 1.0;
+            self.ctx.data_mut(|d| d.insert_temp(to_top, until));
+            self.ctx.request_repaint();
+            return;
+        }
         // (From before a reconnect: the page around it, as what's loaded there
         // may go with the newest page.)
-        if cm.stale.is_none() && cm.list.iter().any(|m| m.id == msg) {
+        if !top && cm.stale.is_none() && cm.list.iter().any(|m| m.id == msg) {
             self.pending_jump = None;
             self.ctx.data_mut(|d| d.insert_temp(egui::Id::new(("jump_to", channel.0)), (msg, 0.0f64, false)));
             self.ctx.request_repaint();
@@ -5278,6 +5293,20 @@ impl RustCord {
             self.pending_jump = None;
             self.toast(crate::i18n::tr("Couldn't find that message (it may have been deleted)."), false);
         }
+    }
+
+    /// To a chat's very first message, or a post's title (the arrow over the
+    /// chat). If that isn't loaded, with one request, as for any jump: the
+    /// page around the chat's own id, which is as old as the chat.
+    pub fn jump_to_top(&mut self, channel: Id) {
+        if self.scroll_restore.get().is_some_and(|r| r.0 == channel) {
+            self.scroll_restore.set(None);
+        }
+        self.ctx.data_mut(|d| {
+            d.remove::<f64>(egui::Id::new(("sent_to_bottom", channel.0)));
+            d.insert_temp(crate::ui::chat::to_top_id(channel), f64::INFINITY);
+        });
+        self.jump_to_message(channel, channel, 0);
     }
 
     /// The page around the message you were reading in a chat, for going back
@@ -5341,7 +5370,10 @@ impl RustCord {
             self.scroll_restore.set(None);
         }
         let until = self.ctx.input(|i| i.time) + 1.0;
-        self.ctx.data_mut(|d| d.insert_temp(egui::Id::new(("sent_to_bottom", channel.0)), until));
+        self.ctx.data_mut(|d| {
+            d.remove::<f64>(crate::ui::chat::to_top_id(channel));
+            d.insert_temp(egui::Id::new(("sent_to_bottom", channel.0)), until);
+        });
         self.scroll_marks.borrow_mut().remove(&channel);
         self.ctx.request_repaint();
     }

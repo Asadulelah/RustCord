@@ -463,7 +463,8 @@ fn name_mentions(content: &str, mut name: impl FnMut(char, Id) -> Option<String>
 
 impl RustCord {
     /// Everyone RustCord knows who can be mentioned in a channel, most recent
-    /// speakers first: (user, server nickname).
+    /// speakers first: (user, what the chat calls them instead of their name:
+    /// their server nickname, in a DM or group the one you gave a friend).
     pub(super) fn mention_pool(&self, ch: Id) -> Vec<(User, Option<String>)> {
         let Some(channel) = self.store.channels.get(&ch) else { return Vec::new() };
         let mut seen: HashSet<Id> = HashSet::new();
@@ -471,17 +472,17 @@ impl RustCord {
         let Some(guild) = channel.guild_id else {
             for u in channel.recipients.iter().chain(self.store.me.as_ref()) {
                 if seen.insert(u.id) {
-                    out.push((u.clone(), None));
+                    out.push((u.clone(), self.store.nick_in(None, Some(ch), u.id)));
                 }
             }
             return out;
         };
-        let nick = |id: Id| self.store.members.get(&(guild, id)).and_then(|m| m.nick.clone());
+        let called = |id: Id| self.store.nick_in(Some(guild), None, id);
         if let Some(cm) = self.store.messages.get(&ch) {
             // (Webhooks post under made-up users: nobody to mention.)
             for m in cm.list.iter().rev().filter(|m| m.webhook_id.is_none()) {
                 if seen.insert(m.author.id) {
-                    let n = nick(m.author.id).or_else(|| m.member.as_ref().and_then(|p| p.nick.clone()));
+                    let n = called(m.author.id).or_else(|| m.member.as_ref().and_then(|p| p.nick.clone()));
                     out.push((m.author.clone(), n));
                 }
             }
@@ -490,16 +491,16 @@ impl RustCord {
             for item in list.items.iter().flatten() {
                 if let ListItem::Member { user, nick, .. } = item {
                     if seen.insert(user.id) {
-                        out.push((user.clone(), nick.clone()));
+                        out.push((user.clone(), called(user.id).or_else(|| nick.clone())));
                     }
                 }
             }
         }
-        for ((g, uid), info) in &self.store.members {
+        for (g, uid) in self.store.members.keys() {
             if *g == guild && !seen.contains(uid) {
                 if let Some(u) = self.store.users.get(uid) {
                     seen.insert(*uid);
-                    out.push((u.clone(), info.nick.clone()));
+                    out.push((u.clone(), called(*uid)));
                 }
             }
         }
@@ -682,7 +683,10 @@ impl RustCord {
             .mention_pool(ch)
             .into_iter()
             .filter_map(|(u, nick)| {
-                let r = rank(&[u.username.as_str(), u.global_name.as_deref().unwrap_or(""), nick.as_deref().unwrap_or("")])?;
+                // (Their own nickname in the server finds them too where you
+                // gave them another name with Customise Look.)
+                let own = channel.guild_id.and_then(|g| self.store.members.get(&(g, u.id))).and_then(|m| m.nick.as_deref());
+                let r = rank(&[u.username.as_str(), u.global_name.as_deref().unwrap_or(""), nick.as_deref().unwrap_or(""), own.unwrap_or("")])?;
                 Some((r, u, nick))
             })
             .collect();

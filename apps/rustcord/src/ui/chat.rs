@@ -65,6 +65,8 @@ pub enum UiAction {
     LoadPlace(Id, Id),
     /// Back to the newest messages (Discord's Jump To Present).
     JumpToPresent(Id),
+    /// To a chat's very first message (the arrow in its corner).
+    JumpToTop(Id),
     /// Not to the message far up after all, which still waits for its turn.
     StopJump(Id),
     Retry(Id),
@@ -204,6 +206,21 @@ pub enum UiAction {
 fn jump_id(ch: Id) -> egui::Id {
     egui::Id::new(("jump_to", ch.0))
 }
+
+/// That a chat is going to its very top: until when it scrolls there (the
+/// seconds egui counts), without end while its first messages are still to come.
+pub(crate) fn to_top_id(ch: Id) -> egui::Id {
+    egui::Id::new(("to_top", ch.0))
+}
+
+/// Where the arrow to a chat's top is, while it shows.
+fn top_arrow_id(ch: Id) -> egui::Id {
+    egui::Id::new(("top_arrow", ch.0))
+}
+
+/// That arrow's size, and how long it stays after you scrolled, in seconds.
+const TOP_ARROW: f32 = 36.0;
+const TOP_ARROW_STAYS: f64 = 3.0;
 
 /// Pages the chat still has to move (up positive), and the pass they were asked in.
 fn pages_id(ch: Id) -> egui::Id {
@@ -2824,6 +2841,7 @@ impl RustCord {
             UiAction::LoadNewer(ch) => self.load_newer(ch),
             UiAction::LoadPlace(ch, msg) => self.load_place(ch, msg),
             UiAction::JumpToPresent(ch) => self.scroll_to_present(ch),
+            UiAction::JumpToTop(ch) => self.jump_to_top(ch),
             UiAction::StopJump(ch) => self.pending_jump = self.pending_jump.filter(|(c, ..)| *c != ch),
             UiAction::PickMessage { channel, msg } => self.pick_message(channel, msg),
             UiAction::StopDeleting => self.picked.stop(),
@@ -3748,13 +3766,16 @@ impl RustCord {
         let mut keep_place = 0.0f32;
         // Messages below the view, for Jump To Present (see below).
         let mut below = 0usize;
+        // Going to the chat's top, and whether you scroll in it (see `top_arrow`).
+        let to_top = ui.data(|d| d.get_temp::<f64>(to_top_id(ch))).filter(|until| until.is_finite());
+        let mut scrolled = false;
         // (History a jump loaded doesn't follow the bottom: newer pages are
         // put below it as you scroll down to them. Nor does a pass that
         // scrolls to a message focused with the keyboard.)
         super::selection::begin_frame(ui.ctx());
         // Whether the stand-ins above the oldest message are in view.
         let mut stand_ins = false;
-        let scroll = message_scroll_area(ch, !restore_ready && !jump_pending && !cm.newer && !self.msg_focus.reveal.get())
+        let scroll = message_scroll_area(ch, !restore_ready && !jump_pending && to_top.is_none() && !cm.newer && !self.msg_focus.reveal.get())
             .show_viewport(ui, |ui, viewport| {
                 ui.set_style(list_style.clone());
                 ui.set_width(ui.available_width());
@@ -3780,6 +3801,9 @@ impl RustCord {
                 let view_top_id = egui::Id::new(("message_view_top", ch.0));
                 let last_top = ui.data(|d| d.get_temp::<f32>(view_top_id));
                 ui.data_mut(|d| d.insert_temp(view_top_id, viewport.top()));
+                // (A post is read downwards, any other chat upwards.)
+                let moved = last_top.map_or(0.0, |was| viewport.top() - was);
+                scrolled = scrolling && (moved < -0.5 || moved > 0.5 && channel_kind::is_thread(channel.kind));
                 let picture_w_id = egui::Id::new(("message_picture_w", ch.0));
                 let picture_w = ui.data(|d| d.get_temp::<f32>(picture_w_id));
                 let ahead = match (last_top, picture_w) {
@@ -4146,6 +4170,27 @@ impl RustCord {
                         ui.ctx().request_repaint();
                     }
                 }
+                // To its very top: most of a long way at once, the rest scrolls.
+                // (Until you scroll down yourself.)
+                if let Some(until) = to_top {
+                    let (up, turned) = (viewport.top(), ui.input(|i| i.smooth_scroll_delta.y < 0.0));
+                    if up <= 1.0 || turned || ui.input(|i| i.time) > until {
+                        ui.data_mut(|d| d.remove::<f64>(to_top_id(ch)));
+                    } else {
+                        let far = up - 1.5 * viewport.height();
+                        let none = egui::style::ScrollAnimation::none();
+                        if super::motion::enabled() && far <= 0.0 {
+                            ui.scroll_to_rect_animation(Rect::from_min_size(pos2(ui.max_rect().left(), origin), vec2(1.0, 1.0)), Some(Align::TOP), egui::style::ScrollAnimation::default());
+                        } else {
+                            ui.scroll_with_delta_animation(vec2(0.0, if super::motion::enabled() { far } else { up }), none);
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                }
+                // (The wheel moves the chat under the arrow, too.)
+                if ui.data(|d| d.get_temp::<bool>(top_arrow_id(ch).with("over"))).is_some() {
+                    ui.scroll_with_delta_animation(vec2(0.0, ui.input(|i| i.smooth_scroll_delta.y)), egui::style::ScrollAnimation::none());
+                }
                 if let Some((_, msg, off, pages)) = restoring {
                     if let Some(target) = restore_to {
                         log::info!("nav: {ch} back at {msg} (view top {:.0} -> {target:.0})", viewport.top());
@@ -4264,6 +4309,9 @@ impl RustCord {
                 self.new_messages_bar(ui, list_rect, ch, since.timestamp_ms(), count, more, actions);
             }
         }
+        let far = scroll.state.offset.y > 1.5 * scroll.inner_rect.height() || cm.has_more;
+        let on_the_way = to_top.is_some() || self.pending_jump.is_some_and(|(c, ..)| c == ch);
+        self.top_arrow(ui, list_rect, ch, cm.loaded && far && !on_the_way, scrolled, actions);
         // Discord keeps a window of messages loaded and lets go of the newest
         // once you've scrolled up past two 50-message pages; from then on it
         // offers the way back down. (Not while already on the way.)
@@ -4302,6 +4350,73 @@ impl RustCord {
             if self.chat_bar(ui, list_rect, ch, crate::i18n::tr(says), Some("Jump To Present"), None) {
                 actions.push(UiAction::JumpToPresent(ch));
             }
+        }
+    }
+
+    /// The arrow to a chat's very first message, in its top right corner. (Not
+    /// in Discord.) It shows as you scroll `far` below that, and goes a moment
+    /// after; the buttons over a message up there make room for it.
+    fn top_arrow(&self, ui: &Ui, area: Rect, ch: Id, far: bool, scrolled: bool, actions: &mut Vec<UiAction>) {
+        let (t, ctx, id) = (&self.theme, ui.ctx(), top_arrow_id(ch));
+        let (since_id, over_id) = (id.with("since"), id.with("over"));
+        let now = ui.input(|i| i.time);
+        if scrolled {
+            ctx.data_mut(|d| d.insert_temp(since_id, now));
+        }
+        let stays = ctx.data(|d| d.get_temp::<f64>(since_id)).map_or(0.0, |since| since + TOP_ARROW_STAYS - now);
+        let over = ctx.data(|d| d.get_temp::<bool>(over_id)).is_some();
+        let shown = far && (stays > 0.0 || over);
+        if shown && stays > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(stays));
+        }
+        let seen = super::motion::follow(ctx, id.with("seen"), shown, 0.15);
+        if seen <= 0.0 {
+            ctx.data_mut(|d| {
+                d.remove::<Rect>(id);
+                d.remove::<bool>(over_id);
+            });
+            return;
+        }
+        // 12 px from the scroll bar and the top, or from the bar over new messages.
+        let bar = if self.new_since.is_some_and(|n| n.channel == ch && n.bar) { 34.0 } else { 0.0 };
+        let rect = Rect::from_min_size(pos2(area.right() - 28.0 - TOP_ARROW, area.top() + 12.0 + bar), vec2(TOP_ARROW, TOP_ARROW));
+        ctx.data_mut(|d| d.insert_temp(id, rect));
+        let resp = egui::Area::new(id.with("area"))
+            .order(Order::Middle)
+            .fixed_pos(rect.min)
+            .interactable(shown)
+            .show(ctx, |ui| {
+                ui.set_opacity(seen);
+                let (r, resp) = ui.allocate_exact_size(rect.size(), Sense::click());
+                super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr("Jump to Top"));
+                let r = r.translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
+                // (As the bar at the bottom that takes you back down.)
+                let p = ui.painter();
+                p.add(egui::epaint::Shadow { offset: vec2(0.0, 4.0), blur: 8.0, spread: 0.0, color: Color32::from_black_alpha(41) }.as_shape(r, 12.0));
+                p.rect(r, 12.0, super::profile::surface_highest(t), Stroke::new(1.0_f32, super::modal_border(t)));
+                if resp.hovered() {
+                    p.rect_filled(r, 12.0, t.controls.hover);
+                }
+                let ink = if resp.hovered() { t.interactive_hover } else { t.interactive_normal };
+                super::sidebar::paint_icon_turned(p, r.center(), icon::ARROW_RIGHT, 1.0, 3.0, ink);
+                resp.on_hover_cursor(CursorIcon::PointingHand)
+            })
+            .inner;
+        let clicked = resp.clicked();
+        ctx.data_mut(|d| {
+            if resp.contains_pointer() && !clicked {
+                d.insert_temp(over_id, true);
+            } else {
+                d.remove::<bool>(over_id);
+            }
+            if clicked {
+                d.remove::<f64>(since_id);
+            }
+        });
+        if clicked {
+            actions.push(UiAction::JumpToTop(ch));
+        } else if shown {
+            resp.on_hover_text(crate::i18n::tr("Jump to Top"));
         }
     }
 
@@ -4585,8 +4700,12 @@ impl RustCord {
         // the scrollbar, or wider than a narrow window), which cut the bar's
         // last buttons off.
         let right = rect.right().min(clip.right());
-        let left = (right - 16.0 - width).max(clip.left());
-        let bar = Rect::from_min_size(pos2(left, top), vec2(width, CELL + 2.0 * INSET));
+        let at = |right: f32| Rect::from_min_size(pos2((right - 16.0 - width).max(clip.left()), top), vec2(width, CELL + 2.0 * INSET));
+        // (Beside the arrow to the chat's top, where that is in its place.)
+        let bar = match ui.data(|d| d.get_temp::<Rect>(top_arrow_id(ch))) {
+            Some(arrow) if arrow.expand(4.0).intersects(at(right)) => at(arrow.left() + 8.0),
+            _ => at(right),
+        };
         self.hover_toolbar.set(Some((id, bar)));
 
         // --shadow-low and --border-muted, --shadow-medium and

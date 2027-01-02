@@ -207,8 +207,12 @@ impl RustCord {
     pub(crate) fn set_plugin(&mut self, i: usize, key: &str, value: SettingValue) {
         self.rencord.try_setting(i, key, value);
         self.apply_audio_plugins();
-        if self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID) {
+        let id = self.rencord.entries().get(i).map_or("", |e| e.meta.id);
+        if id == rencord::plugins::custom_rpc::ID {
             self.custom_rpc_refresh();
+        }
+        if id == rencord::plugins::fake_profile_themes::ID {
+            self.hidden_themes_changed();
         }
     }
 
@@ -226,6 +230,9 @@ impl RustCord {
         self.apply_audio_plugins();
         if id == rencord::plugins::custom_rpc::ID {
             self.custom_rpc_refresh();
+        }
+        if id == rencord::plugins::fake_profile_themes::ID {
+            self.hidden_themes_changed();
         }
     }
 

@@ -45,7 +45,7 @@ impl RustCord {
             .rencord
             .enabled("PlatformIndicators")
             .filter(|e| e.settings.bool("list"))
-            .map(|e| e.settings.bool("colorMobileIndicator"));
+            .map(|e| (e.settings.bool("colorMobileIndicator"), e.settings.bool("atEnd")));
         let crowned = if self.rencord.enabled(rencord::plugins::force_owner_crown::ID).is_some() {
             self.store.guilds.get(&gid).and_then(|g| g.guild.owner_id)
         } else {
@@ -166,7 +166,7 @@ impl RustCord {
                             + super::bot_badge_width(&painter, user).map_or(0.0, |w| w + 4.0)
                             + if staff.is_some() { 18.0 } else { 0.0 }
                             + if boosting_since.is_some() { 17.0 } else { 0.0 }
-                            + if platform_cfg.is_some() { super::platform_indicators_width(&presence.client_status) } else { 0.0 }
+                            + platform_cfg.map_or(0.0, |(_, at_end)| super::platform_indicators_width(&presence.client_status) + if at_end { 4.0 } else { 0.0 })
                             + if in_voice.is_some() { super::vencord_extras::SPEAKER } else { 0.0 };
                         let room = inner.right() - 4.0 - (av.right() + 12.0) - after;
                         let galley = super::media_viewer::elided(ui, &name, font, color, room.max(24.0));
@@ -208,9 +208,11 @@ impl RustCord {
                             }
                             x = gem.right();
                         }
-                        if let Some(color_by_status) = platform_cfg {
-                            let w = super::paint_platform_indicators(ui, &painter, x + 5.0, y, &presence.client_status, color_by_status, t.text_muted, &resp);
-                            x += if w > 0.0 { w + 5.0 } else { 0.0 };
+                        if let Some((color_by_status, at_end)) = platform_cfg {
+                            let wide = super::platform_indicators_width(&presence.client_status) - 5.0;
+                            let at = if at_end { inner.right() - 8.0 - wide } else { x + 5.0 };
+                            let w = super::paint_platform_indicators(ui, &painter, at, y, &presence.client_status, color_by_status, t.text_muted, &resp);
+                            x += if w > 0.0 && !at_end { w + 5.0 } else { 0.0 };
                         }
                         if let Some(channel) = in_voice {
                             self.paint_speaker(ui, &painter, x + 5.0, y, channel, &t, &resp);

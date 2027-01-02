@@ -50,6 +50,7 @@ fn own(id: &str) -> Option<&'static str> {
         "Dock" => icon::APPS,
         "FakeMessage" => icon::CHAT,
         "FakeNitro" => icon::NITRO,
+        "FakeProfileThemes" => icon::USER_CIRCLE_FILLED,
         "FavoriteEmojiFirst" => icon::STAR,
         "ForceOwnerCrown" => icon::CROWN,
         "FriendsSince" => icon::CALENDAR,

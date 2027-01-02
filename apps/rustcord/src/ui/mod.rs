@@ -89,6 +89,7 @@ pub use profile::ReplySource;
 pub use profile::ProfileMore;
 pub use profile::TAB_FIRST;
 pub mod profile_editor;
+mod profile_library;
 pub use settings::mic_meter;
 mod profile_effect;
 mod profile_frame;
