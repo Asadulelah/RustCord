@@ -7286,6 +7286,7 @@ impl eframe::App for RustCord {
         if self.rencord.enabled("UserHistory").is_some() || self.rencord.entries().iter().any(|e| e.meta.id == "MessageLogger" && rencord::plugins::message_logger::persistent(&e.settings)) {
             self.rencord.save();
         }
+        self.rencord.save_rest();
         self.close_call_popout();
         if self.zoom_unsaved.take().is_some() {
             self.save_prefs();
@@ -7309,6 +7310,9 @@ impl eframe::App for RustCord {
         self.store.show_hidden = self.rencord.enabled("ShowHiddenChannels").is_some();
         self.follow_open_channel();
         self.usrbg_tick();
+        if let Some(wait) = self.rencord.save_rested() {
+            ctx.request_repaint_after(wait);
+        }
         if !self.corners_rounded {
             self.corners_rounded = true;
             crate::file_dialog::belong_to(frame);

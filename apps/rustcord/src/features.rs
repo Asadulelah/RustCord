@@ -794,6 +794,8 @@ pub struct LocalPrefs {
     /// The one-time notice offering the RustCord badge (`share_rustcord`)
     /// was answered: turned on, or dismissed.
     pub badge_offered: bool,
+    /// "Coming from Vencord?" on Rencord Plugins was answered (`ui::vencord_import`).
+    pub vencord_offered: bool,
     /// Settings → RAM Leaderboard: the accounts that joined it on this PC.
     pub ram_board: Vec<crate::ram_board::Own>,
     /// The Christmas 2026 greeting was closed (`ui::christmas`).
@@ -1118,6 +1120,7 @@ impl Default for LocalPrefs {
             // Off until switched on: it contacts RustCord's own server.
             share_rustcord: false,
             badge_offered: false,
+            vencord_offered: false,
             ram_board: Default::default(),
             christmas_2026_seen: false,
             new_year_2027_seen: false,

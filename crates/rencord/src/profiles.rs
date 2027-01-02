@@ -3,6 +3,7 @@
 //! arbitrary text (URLs, notes, credentials) stays on the machine.
 
 use crate::{ConfigFile, Entry, Rencord, SettingDef, SettingKind, SettingValue};
+use discord::model::Id;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -69,8 +70,13 @@ pub fn restored(backup: &[u8], current: Option<&[u8]>, theme_file: impl FnOnce(&
     serde_json::to_vec_pretty(&config).ok()
 }
 
-fn allowed(d: &SettingDef, value: &SettingValue, file: bool) -> bool {
-    if secret(d.key) || secret(d.label) { return false; }
+/// Whether a setting may have this value from a profile, which holds no secrets.
+pub(crate) fn allowed(d: &SettingDef, value: &SettingValue, file: bool) -> bool {
+    !secret(d.key) && !secret(d.label) && fits(d, value, file)
+}
+
+/// Whether a value is one this setting can have; out of a `file` comes no text.
+pub(crate) fn fits(d: &SettingDef, value: &SettingValue, file: bool) -> bool {
     match (&d.kind, value) {
         (SettingKind::Bool { .. }, SettingValue::Bool(_)) => true,
         (SettingKind::Number { min, max, .. }, SettingValue::Number(n)) => n.is_finite() && n >= min && n <= max,
@@ -89,6 +95,30 @@ fn preferences(e: &Entry, source: Option<&Preferences>, file: bool) -> Preferenc
         allowed(d, &v, file).then(|| (d.key.to_owned(), v))
     }).collect();
     Preferences { enabled: source.map_or(e.on(), |p| p.enabled), settings }
+}
+
+impl Entry {
+    /// These settings and the switch in this position, as one change.
+    pub(crate) fn put(&mut self, me: Option<Id>, paused: bool, on: bool, settings: BTreeMap<String, SettingValue>) {
+        if self.enabled && !on {
+            self.guarded(me, (), |plugin, cx| plugin.stop(cx));
+            self.enabled = false;
+        }
+        let changed: Vec<_> = settings.into_iter().filter(|(k, v)| self.settings.get(k) != *v).collect();
+        for (key, v) in &changed {
+            self.settings.set(key, v.clone());
+        }
+        for (key, v) in &changed {
+            self.guarded(me, (), |plugin, cx| plugin.setting_changed(cx, key, v));
+        }
+        if paused {
+            // (Safe Mode starts none: it's on from the next start.)
+            self.paused = on;
+        } else if on && !self.enabled && self.crashed.is_none() {
+            self.enabled = true;
+            self.guarded(me, (), |plugin, cx| plugin.start(cx));
+        }
+    }
 }
 
 impl Rencord {
@@ -120,24 +150,9 @@ impl Rencord {
     }
 
     pub fn apply_profile(&mut self, profile: &Profile) {
-        let paused = self.paused;
         for (id, p) in self.validated(profile, false) {
-            let Some(e) = self.entries.iter_mut().find(|e| e.meta.id == id) else { continue };
-            if e.enabled && !p.enabled {
-                e.guarded(self.me, (), |plugin, cx| plugin.stop(cx));
-                e.enabled = false;
-            }
-            let changed: Vec<_> = p.settings.into_iter().filter(|(k, v)| e.settings.get(k) != *v).collect();
-            for (key, v) in &changed { e.settings.set(key, v.clone()); }
-            for (key, v) in &changed {
-                e.guarded(self.me, (), |plugin, cx| plugin.setting_changed(cx, key, v));
-            }
-            if paused {
-                // (Safe Mode starts none: the profile's are on from the next start.)
-                e.paused = p.enabled;
-            } else if p.enabled && !e.enabled && e.crashed.is_none() {
-                e.enabled = true;
-                e.guarded(self.me, (), |plugin, cx| plugin.start(cx));
+            if let Some(e) = self.entries.iter_mut().find(|e| e.meta.id == id) {
+                e.put(self.me, self.paused, p.enabled, p.settings);
             }
         }
         self.save();

@@ -645,7 +645,7 @@ fn go(app: &mut RustCord, args: &Args) -> Result<String, String> {
         "plugin" => {
             let name = which("plugin")?;
             let all = app.rencord.entries();
-            let found = all.iter().find(|e| e.meta.id.eq_ignore_ascii_case(name) || e.meta.name.eq_ignore_ascii_case(name));
+            let found = all.iter().find(|e| e.is_called(name));
             let id = found.map(|e| e.meta.id).ok_or_else(|| format!("RustCord has no plugin called \"{name}\". get_settings with what: plugins lists them."))?;
             app.close_server_settings();
             app.settings_tab = SettingsTab::Plugins;

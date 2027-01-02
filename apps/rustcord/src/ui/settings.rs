@@ -10,7 +10,6 @@
 //! accessibility…) are saved locally in `prefs.json`.
 
 use super::button::{Button, Size};
-use super::plugin_search;
 use super::{paint_avatar, toggle_switch};
 use crate::app::{RustCord, SettingsTab};
 use crate::dates::Clock;
@@ -23,7 +22,6 @@ use eframe::egui::{
 };
 use discord::model::Id;
 use discord::settings_proto::Leaf;
-use rencord::{SettingDef, SettingKind, SettingValue};
 use serde_json::{json, Value};
 
 /// Whether Discord has this language.
@@ -67,86 +65,6 @@ const LOCALES: &[(&str, &str, &str)] = &[
     ("zh-TW", "\u{1F1F9}\u{1F1FC}", "繁體中文"),
     ("ko", "\u{1F1F0}\u{1F1F7}", "한국어"),
 ];
-
-fn value_text(v: &SettingValue) -> String {
-    match v {
-        SettingValue::Text(s) => s.clone(),
-        SettingValue::Number(n) => n.to_string(),
-        SettingValue::Bool(b) => b.to_string(),
-    }
-}
-
-/// Generic widget for a declarative plugin setting. Returns the new value if changed.
-/// `words`: the plugin search's, tinted in its label and description.
-pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current: SettingValue, words: &[String]) -> Option<SettingValue> {
-    let mut out = None;
-    let body = egui::TextStyle::Body.resolve(ui.style());
-    let label = |color: Color32| plugin_search::marked(t, crate::i18n::tr(def.label), words, false, body.clone(), color, f32::INFINITY);
-    match &def.kind {
-        SettingKind::Bool { .. } => {
-            let mut on = matches!(current, SettingValue::Bool(true));
-            ui.horizontal(|ui| {
-                if toggle_switch(ui, &mut on, t).changed() {
-                    out = Some(SettingValue::Bool(on));
-                }
-                ui.add_space(6.0);
-                ui.label(label(t.header_primary));
-            });
-        }
-        SettingKind::Text { multiline, placeholder, .. } => {
-            ui.label(label(t.header_primary));
-            let mut s = value_text(&current);
-            let r = if *multiline {
-                ui.add(TextEdit::multiline(&mut s).hint_text(*placeholder).desired_rows(3).desired_width(f32::INFINITY).code_editor())
-            } else {
-                ui.add(TextEdit::singleline(&mut s).hint_text(*placeholder).desired_width(f32::INFINITY))
-            };
-            if r.changed() {
-                out = Some(SettingValue::Text(s));
-            }
-        }
-        SettingKind::Number { min, max, .. } => {
-            let mut n = match current {
-                SettingValue::Number(n) => n,
-                _ => *min,
-            };
-            let r = ui.add(Slider::new(&mut n, *min..=*max).text(label(ui.visuals().text_color())));
-            super::slider_keys::focus(&r);
-            if r.changed() {
-                out = Some(SettingValue::Number(n));
-            }
-        }
-        SettingKind::Select { options, .. } => {
-            let cur = value_text(&current);
-            let cur_label = options.iter().find(|(v, _)| *v == cur).map(|(_, l)| *l).unwrap_or(cur.as_str());
-            // Beside each other, or one under the other where the name is too long for that.
-            const FIELD: f32 = 220.0;
-            let name = ui.fonts(|f| f.layout_job(label(t.header_primary)));
-            let beside = name.size().x + ui.spacing().item_spacing.x + FIELD <= ui.available_width();
-            let (high, layout) = if beside { (crate::ui::select::ROW, Layout::left_to_right(Align::Center)) } else { (0.0, Layout::top_down(Align::Min)) };
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), high), layout, |ui| {
-                ui.label(name);
-                crate::ui::select::Select::from_id_salt(("setting", salt, def.key)).width(FIELD).selected_text(cur_label).show_ui(ui, |ui| {
-                    for (value, label) in options.iter() {
-                        if crate::ui::select::option(ui, cur == *value, *label).clicked() {
-                            out = Some(SettingValue::Text(value.to_string()));
-                        }
-                    }
-                });
-            });
-        }
-        SettingKind::Button => {
-            if Button::critical(def.label).size(Size::Sm).show(ui, t).clicked() {
-                out = Some(SettingValue::Bool(true));
-            }
-        }
-    }
-    if !def.description.is_empty() {
-        ui.label(plugin_search::marked(t, crate::i18n::tr(def.description), words, false, FontId::proportional(12.0), t.text_muted, f32::INFINITY));
-    }
-    ui.add_space(8.0);
-    out
-}
 
 fn swatch(ui: &mut Ui, [r, g, b, a]: [u8; 4]) {
     let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
@@ -308,7 +226,16 @@ pub(super) fn section(ui: &mut Ui, t: &Theme, i: usize, title: &str) {
 
 /// Discord's switch: blurple when on.
 pub(super) fn switch(ui: &mut Ui, t: &Theme, on: &mut bool) -> egui::Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::click());
+    let (_, resp) = ui.allocate_exact_size(SWITCH, Sense::click());
+    switch_in(ui, t, resp, on)
+}
+
+/// A switch's size.
+pub(super) const SWITCH: egui::Vec2 = vec2(40.0, 24.0);
+
+/// The switch, where `resp` is.
+pub(super) fn switch_in(ui: &Ui, t: &Theme, mut resp: egui::Response, on: &mut bool) -> egui::Response {
+    let rect = resp.rect;
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -1085,7 +1012,7 @@ impl RustCord {
         // (And the soundboard picker Entrance Sounds opens.)
         // (And a plugin's window on Rencord Plugins.)
         let plugins = self.settings_tab == SettingsTab::Plugins;
-        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || (plugins && self.plugin_search.window.is_some()) || self.team_desk.confirm || self.restoring.is_some() || self.asks_log_out || super::standing::window_open(ctx);
+        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || (plugins && self.plugin_search.dialog_open()) || self.team_desk.confirm || self.restoring.is_some() || self.asks_log_out || super::standing::window_open(ctx);
         let picker = self.soundboard_open();
         // An open drop-down or popover takes Escape first, as in Server Settings.
         let popup = ctx.memory(|m| m.any_popup_open());
@@ -1300,13 +1227,13 @@ impl RustCord {
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
             close |= xr.clicked();
 
-            // The page: a 696 px column, centred, 64 px down.
+            // The page: a 696 px column, centred, 64 px down. (Three plugins to a row take more.)
             let content = Rect::from_min_max(pos2(side.right(), modal.top() + 50.0), pos2(modal.right() - 4.0, modal.bottom() - 1.0));
             ui.data_mut(|d| d.insert_temp(tops_id(), Vec::<f32>::new()));
             let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
             // (Account Standing's page scrolls on its own, from the top.)
             crate::ui::scroll::vertical().id_salt(("settings_content", self.settings_tab as u8, standing)).auto_shrink([false, false]).show(&mut cui, |ui| {
-                let col = 696.0_f32.min(content.width() - 56.0);
+                let col = if plugins { 920.0_f32 } else { 696.0 }.min(content.width() - 56.0);
                 let pad = ((content.width() - 12.0 - col) / 2.0).max(16.0);
                 ui.horizontal_top(|ui| {
                     ui.add_space(pad);
@@ -4932,25 +4859,34 @@ pub(super) fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, w
 }
 
 pub(super) fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32, label: impl Fn(f32) -> String) -> egui::Response {
+    slider(ui, t, value, 0.0..=max, 1.0, width, |v| if (v - 100.0).abs() < max * 0.025 { 100.0 } else { v }, label)
+}
+
+/// The same slider from one number to another, in steps.
+pub(super) fn range_slider(ui: &mut Ui, t: &Theme, value: &mut f32, range: std::ops::RangeInclusive<f32>, step: f32, width: f32, label: impl Fn(f32) -> String) -> egui::Response {
+    slider(ui, t, value, range, step, width, |v| v, label)
+}
+
+/// `snap` moves what the pointer is at to a number close by that it holds on to.
+#[allow(clippy::too_many_arguments)]
+fn slider(ui: &mut Ui, t: &Theme, value: &mut f32, range: std::ops::RangeInclusive<f32>, step: f32, width: f32, snap: impl Fn(f32) -> f32, label: impl Fn(f32) -> String) -> egui::Response {
+    let (min, max) = range.into_inner();
     let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click_and_drag());
     let track = Rect::from_min_max(pos2(rect.left() + 5.0, rect.center().y - 4.0), pos2(rect.right() - 5.0, rect.center().y + 4.0));
     if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
-        let mut v = ((p.x - track.left()) / track.width()).clamp(0.0, 1.0) * max;
-        if (v - 100.0).abs() < max * 0.025 {
-            v = 100.0;
-        }
-        let v = v.round();
-        if (v - *value).abs() >= 0.5 {
+        let v = snap(egui::lerp(min..=max, ((p.x - track.left()) / track.width()).clamp(0.0, 1.0)));
+        let v = (min + ((v - min) / step).round() * step).min(max);
+        if (v - *value).abs() >= step / 2.0 {
             *value = v;
             resp.mark_changed();
         }
     }
-    if let Some(v) = super::slider_keys::moved(ui, &resp, *value, max) {
-        *value = v;
+    if let Some(steps) = super::slider_keys::moved(ui, &resp, (*value - min) / step, (max - min) / step) {
+        *value = (min + steps * step).min(max);
         resp.mark_changed();
     }
     let moving = resp.dragged() || super::slider_keys::held(&resp);
-    let frac = (*value / max).clamp(0.0, 1.0);
+    let frac = ((*value - min) / (max - min)).clamp(0.0, 1.0);
     let x = track.left() + frac * track.width();
     let p = ui.painter();
     p.rect_filled(track, 4.0, overlay(0.24));

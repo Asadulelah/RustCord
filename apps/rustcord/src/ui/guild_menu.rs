@@ -1551,11 +1551,19 @@ pub(super) fn paint_radio(ui: &Ui, t: &Theme, c: Pos2, on: bool) {
 /// button and the body. Returns true when closed by ×, Escape or a click on
 /// the dimmed app.
 pub(super) fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Option<&str>, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
-    dialog_under(ctx, t, |_| {}, title, subtitle, width, body)
+    dialog_card(ctx, t, width, |ui| {
+        ui.label(bold(crate::i18n::tr(title)).size(20.0).color(t.header_primary));
+        if let Some(s) = subtitle {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(crate::i18n::tr(s)).size(14.0).color(t.text_muted)).wrap());
+        }
+        ui.add_space(18.0);
+        body(ui);
+    })
 }
 
-/// [`dialog`] with something `above` its title.
-pub(super) fn dialog_under(ctx: &egui::Context, t: &Theme, above: impl FnOnce(&mut Ui), title: &str, subtitle: Option<&str>, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
+/// [`dialog`] without its title: the card and the ✕ in its corner, which takes 24 by 24 px there.
+pub(super) fn dialog_card(ctx: &egui::Context, t: &Theme, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
     crate::style::backdrop(ctx, "guild_dialog_dim", Order::Foreground, 150);
     let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
     let area = egui::Area::new(egui::Id::new("guild_dialog")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
@@ -1568,18 +1576,12 @@ pub(super) fn dialog_under(ctx: &egui::Context, t: &Theme, above: impl FnOnce(&m
             .show(ui, |ui| {
                 ui.set_width(width);
                 let top = ui.cursor().min;
-                above(ui);
-                ui.label(bold(crate::i18n::tr(title)).size(20.0).color(t.header_primary));
-                if let Some(s) = subtitle {
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(RichText::new(crate::i18n::tr(s)).size(14.0).color(t.text_muted)).wrap());
-                }
+                body(ui);
                 let x = Rect::from_center_size(pos2(top.x + width - 10.0, top.y + 12.0), vec2(24.0, 24.0));
                 let xr = ui.interact(x, egui::Id::new("guild_dialog_x"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                super::a11y(&xr, egui::WidgetType::Button, crate::i18n::tr("Close"));
                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, crate::style::icon_font(15.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
                 close |= xr.clicked();
-                ui.add_space(18.0);
-                body(ui);
             });
     });
     close || super::pressed_outside(ctx, area.response.rect)

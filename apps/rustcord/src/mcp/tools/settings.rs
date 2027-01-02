@@ -316,16 +316,13 @@ fn understood(app: &RustCord) -> String {
 }
 
 fn plugin_at(app: &RustCord, name: &str) -> Option<usize> {
-    if name.is_empty() {
-        return None;
-    }
-    app.rencord.entries().iter().position(|e| e.meta.id.eq_ignore_ascii_case(name) || e.meta.name.eq_ignore_ascii_case(name))
+    app.rencord.entries().iter().position(|e| e.is_called(name))
 }
 
 fn plugins(app: &RustCord, search: &str) -> Result<String, String> {
     let words: Vec<&str> = search.split_whitespace().collect();
     let fits = |e: &&rencord::Entry| {
-        let all = format!("{} {}", e.meta.name, e.meta.description).to_lowercase();
+        let all = format!("{} {} {}", e.meta.name, e.title, e.meta.description).to_lowercase();
         words.iter().all(|w| all.contains(w))
     };
     let (on, off): (Vec<_>, Vec<_>) = app.rencord.entries().iter().filter(fits).partition(|e| e.on());

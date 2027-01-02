@@ -87,6 +87,18 @@ pub fn cache_dir() -> Option<PathBuf> {
     DIR.get_or_init(|| project().map(|d| d.cache_dir().to_path_buf())).clone()
 }
 
+/// The folder other programs keep their settings in and your home folder, to look for another
+/// client's settings (`ui::vencord_import`). A test window can be given one for both.
+pub fn other_programs() -> Option<(PathBuf, PathBuf)> {
+    if cfg!(test) {
+        return None;
+    }
+    if let Some(dir) = crate::diagnostics::dev_var_os("RUSTCORD_DEV_HOME") {
+        return Some((dir.clone().into(), dir.into()));
+    }
+    directories::BaseDirs::new().map(|dirs| (dirs.config_dir().to_path_buf(), dirs.home_dir().to_path_buf()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};

@@ -1811,15 +1811,13 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
     add_display_font(&mut fonts, format!("dns-{PRICEDOWN_ID}"), discord_font(&crate::discord_fonts::PRICEDOWN), &strong);
 
     // Discord's own icons first (built from its SVGs into a font, at the Segoe
-    // code points RustCord uses plus a few new ones); anything they don't
-    // cover falls back to Windows' Segoe Fluent Icons, then MDL2 (elsewhere,
-    // to Discord's nearest icons).
-    fonts.font_data.insert("discord-icons".into(), FontData::from_static(DISCORD_ICONS));
-    let mut icons = vec!["discord-icons".to_string()];
-    #[cfg(not(windows))]
-    {
-        fonts.font_data.insert("discord-icons-fallback".into(), FontData::from_static(DISCORD_ICONS_FALLBACK));
-        icons.push("discord-icons-fallback".into());
+    // code points RustCord uses plus a few new ones), then its nearest ones for
+    // some more of those; anything they don't cover falls back to Windows'
+    // Segoe Fluent Icons, then MDL2.
+    let mut icons = Vec::new();
+    for (key, font) in [("discord-icons", DISCORD_ICONS), ("discord-icons-fallback", DISCORD_ICONS_FALLBACK)] {
+        fonts.font_data.insert(key.into(), FontData::from_static(font));
+        icons.push(key.to_string());
     }
     #[cfg(windows)]
     for file in ["SegoeIcons.ttf", "segmdl2.ttf"] {
@@ -2098,9 +2096,8 @@ pub fn bold_font(size: f32) -> egui::FontId {
 
 /// Discord's icons (its 24×24 SVGs, as a font).
 pub(crate) const DISCORD_ICONS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/discord-icons.ttf"));
-/// Off Windows: Discord's icons at the Segoe code points that Windows' own
-/// icon font draws there.
-#[cfg(not(windows))]
+/// Discord's nearest icons at some more of Segoe's code points (a few more of
+/// them off Windows, which has no Segoe).
 const DISCORD_ICONS_FALLBACK: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/discord-icons-fallback.ttf"));
 
 pub fn icon_font(size: f32) -> egui::FontId {

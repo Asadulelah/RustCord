@@ -2,6 +2,7 @@
 //! connecting an AI app, which ones you let in, and what they did.
 
 use super::button::{Button, Size};
+use super::plugin_window::heading;
 use crate::app::RustCord;
 use crate::dates::{format, Format};
 use crate::i18n::{tr, trf};
@@ -61,6 +62,7 @@ pub(super) fn show(ui: &mut Ui, t: &Theme, e: &rencord::Entry, setup: &Setup, mc
 
     let let_in = plugin::apps(&e.settings);
     if !let_in.is_empty() {
+        ui.add_space(14.0);
         heading(ui, t, "AI Apps You Let In");
         for app in let_in {
             let here = mcp.apps.iter().any(|a| a.name == app);
@@ -71,6 +73,7 @@ pub(super) fn show(ui: &mut Ui, t: &Theme, e: &rencord::Entry, setup: &Setup, mc
     }
 
     if !mcp.done.is_empty() {
+        ui.add_space(14.0);
         heading(ui, t, "What They Did");
         for done in &mcp.done {
             let small = |color| TextFormat { font_id: FontId::proportional(13.0), color, ..Default::default() };
@@ -88,12 +91,6 @@ pub(super) fn show(ui: &mut Ui, t: &Theme, e: &rencord::Entry, setup: &Setup, mc
         }
     }
     act
-}
-
-fn heading(ui: &mut Ui, t: &Theme, text: &str) {
-    ui.add_space(14.0);
-    ui.label(RichText::new(tr(text)).font(bold_font(14.0)).color(t.header_secondary));
-    ui.add_space(8.0);
 }
 
 /// A name, its state below it, and a button: whether that was clicked.
