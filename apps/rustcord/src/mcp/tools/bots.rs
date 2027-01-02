@@ -475,17 +475,18 @@ fn meant<'a>(components: &'a [Component], button: &str) -> Result<&'a Component,
 fn press(app: &RustCord, m: &Message, button: &str, choices: &[String]) -> Result<Press, String> {
     let c = meant(&m.components, button)?;
     let words = text::control_words(c);
-    match c.style.filter(|_| c.kind == 2) {
-        Some(5) => return Err(format!("\"{words}\" only opens a link: {}", c.url.as_deref().unwrap_or_default())),
-        Some(6) => return Err(format!("\"{words}\" sells something. Only your user can press it.")),
-        _ => {}
+    if c.is_link() {
+        return Err(format!("\"{words}\" only opens a link: {}", c.url.as_deref().unwrap_or_default()));
+    }
+    if (c.kind, c.style) == (2, Some(6)) {
+        return Err(format!("\"{words}\" sells something. Only your user can press it."));
     }
     if c.disabled {
         return Err(format!("\"{words}\" is switched off by its bot."));
     }
     let custom_id = c.custom_id.clone().unwrap_or_default();
-    if c.kind == 2 {
-        return if choices.is_empty() { Ok(Press { kind: 2, custom_id, picks: None, words }) } else { Err(format!("\"{words}\" is a button, so there is nothing to choose.")) };
+    if text::is_button(c) {
+        return if choices.is_empty() { Ok(Press { kind: c.kind, custom_id, picks: None, words }) } else { Err(format!("\"{words}\" is a button, so there is nothing to choose.")) };
     }
     let guild = app.store.known_channel(m.channel_id).and_then(|c| c.guild_id);
     let picks = choices.iter().map(|s| choice(app, c, s, guild)).collect::<Result<Vec<SelectOption>, String>>()?;

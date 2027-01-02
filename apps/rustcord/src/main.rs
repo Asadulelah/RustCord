@@ -55,6 +55,7 @@ mod diagnostics;
 mod discord_fonts;
 mod emoji;
 mod emoji_data;
+mod emoji_names;
 mod features;
 mod file_dialog;
 mod game_join;

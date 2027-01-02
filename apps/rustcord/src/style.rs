@@ -2177,6 +2177,10 @@ pub mod icon {
     pub const LANGUAGE: &str = "\u{F104E}";
     /// ImagePlusIcon (a new forum post's "Add Media").
     pub const IMAGE_PLUS: &str = "\u{F104F}";
+    /// BookmarkOutlineIcon, and BookmarkIcon on a message that has one.
+    pub const BOOKMARK: &str = "\u{E8A4}";
+    pub const BOOKMARKED: &str = "\u{F1050}";
+    pub const CLOCK: &str = "\u{E823}";
     /// CircleInformationIcon, ArrowSmallLeft/Right, EyeSlashIcon.
     pub const CIRCLE_INFO: &str = "\u{F101D}";
     pub const ARROW_LEFT: &str = "\u{F101E}";
@@ -2381,6 +2385,33 @@ mod tests {
         assert!(text.r() >= t.accent.r() && text.g() > t.accent.g() && text.r() > text.b(), "{text:?}");
         let [rest, hovered, pressed] = t.accent_fills();
         assert!(rest == t.accent && pressed.r() < hovered.r() && hovered.r() < rest.r());
+    }
+
+    /// An icon only Windows' own icon font has would be an empty box on Linux
+    /// and macOS: each one written in the code is in RustCord's fonts.
+    #[test]
+    fn every_icon_is_in_rustcords_own_fonts() {
+        /// (Ends of ranges, and macOS's codes for its arrow and function keys.)
+        const NO_ICONS: [u32; 5] = [0xE000, 0xF700, 0xF8FF, 0xF0000, 0xFFFFD];
+        let fonts = [super::DISCORD_ICONS, super::DISCORD_ICONS_FALLBACK].map(|font| ttf_parser::Face::parse(font, 0).unwrap());
+        let (mut folders, mut icons) = (vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")], 0);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let Some(code) = path.extension().filter(|e| *e == "rs").and_then(|_| std::fs::read_to_string(&path).ok()) else { continue };
+                for written in code.split("\\u{").skip(1) {
+                    let icon = written.split('}').next().and_then(|hex| u32::from_str_radix(hex, 16).ok()).filter(|c| matches!(c, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD) && !NO_ICONS.contains(c));
+                    let Some(icon) = icon.and_then(char::from_u32) else { continue };
+                    icons += 1;
+                    assert!(fonts.iter().any(|font| font.glyph_index(icon).is_some()), "{icon:?} in {}", path.display());
+                }
+            }
+        }
+        assert!(icons > 100, "{icons}");
     }
 
     /// The decorative characters servers put in their names (issue #3) have a

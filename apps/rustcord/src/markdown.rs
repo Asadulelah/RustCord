@@ -823,6 +823,15 @@ impl Reader<'_> {
                 continue;
             }
 
+            if c == ':' {
+                if let Some((seq, len)) = named_emoji(&chars[i..]) {
+                    flush!();
+                    self.put(Inline::Unicode { seq, style: st.clone() }, st);
+                    i += len;
+                    continue;
+                }
+            }
+
             if c == '@' {
                 if let Some(word) = ["@everyone", "@here"].into_iter().find(|w| starts(chars, i, w)) {
                     flush!();
@@ -865,6 +874,22 @@ impl Reader<'_> {
         }
         flush!();
     }
+}
+
+/// An emoji called by its name at the start of `chars` (":basketball:"), as
+/// many bots send them, and how long that is.
+fn named_emoji(chars: &[char]) -> Option<(String, usize)> {
+    /// (The longest name, with a skin tone, has 84 characters.)
+    const LONGEST: usize = 90;
+    let colon = |from: usize| {
+        let len = chars.iter().skip(from).take(LONGEST).position(|c| *c == ':' || c.is_whitespace()).filter(|len| *len > 0)?;
+        (chars[from + len] == ':').then_some(from + len)
+    };
+    let named = |end: usize| crate::emoji::named(&chars[1..end].iter().collect::<String>()).map(|emoji| (emoji.into_owned(), end + 1));
+    let end = colon(1)?;
+    // (":wave::skin-tone-3:" is one.)
+    let toned = (chars.get(end + 1) == Some(&':')).then(|| colon(end + 2)).flatten();
+    toned.and_then(named).or_else(|| named(end))
 }
 
 /// Code between backticks at the start of `chars`, as many before it as
@@ -924,8 +949,8 @@ pub fn spoiler_word() -> String {
 }
 
 /// A message in plain words, as Discord's notifications put it: `name` says
-/// how a mention, a channel or a time reads, an emoji is `:name:`, and a
-/// spoiler is only named. Bold and the like keep their marks.
+/// how a mention, a channel or a time reads, a server's emoji is `:name:`,
+/// and a spoiler is only named. Bold and the like keep their marks.
 pub fn plain(text: &str, name: impl Fn(&Inline) -> Option<String>) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -951,6 +976,13 @@ pub fn plain(text: &str, name: impl Fn(&Inline) -> Option<String>) -> String {
                 if let Some(end) = starts(&chars, i, "||").then(|| closing(&chars, i, "||", Marker::Spoiler)).flatten() {
                     out.push_str(&spoiler_word());
                     i = end + 2;
+                    continue;
+                }
+            }
+            ':' => {
+                if let Some((emoji, len)) = named_emoji(&chars[i..]) {
+                    out.push_str(&emoji);
+                    i += len;
                     continue;
                 }
             }
@@ -1220,6 +1252,32 @@ mod tests {
         assert!(matches!(&v[1], Inline::Unicode { seq, .. } if seq == "🦀"));
         assert!(is_emoji_only(&parse("🦀 🦀")));
         assert!(!is_emoji_only(&parse("hi 🦀")));
+    }
+
+    #[test]
+    fn emoji_called_by_their_names_are_the_emoji() {
+        // (Each emoji in brackets, without U+FE0F; text as it is.)
+        let read = |text: &str| -> String {
+            line(text)
+                .iter()
+                .map(|i| match i {
+                    Inline::Unicode { seq, style } => format!("[{}{}]", if style.bold { "b " } else { "" }, seq.replace('\u{FE0F}', "")),
+                    Inline::Text(t, style) => format!("{}{t}", if style.code { "code " } else { "" }),
+                    other => format!("{other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(read(":basketball: scores:goal:!"), "[🏀] scores[🥅]!");
+        assert_eq!(read("**:trophy: won** :wave::skin-tone-3::wave:"), "[b 🏆] won [👋🏽][👋]");
+        assert_eq!(read(":goal::nope:goal:"), "[🥅]:nope[🥅]");
+        // What is none stays as it was written, and so does code and what's escaped.
+        for same in ["10:30:15", "a: b :c", "::", ":::", ": goal :", ":de:", ":goal", "goal:"] {
+            assert_eq!(read(same), same);
+        }
+        assert_eq!(read("`:goal:`"), "code :goal:");
+        assert_eq!(read("\\:goal:"), ":goal:");
+        assert!(is_emoji_only(&parse(":goal: :basketball:")) && !is_emoji_only(&parse(":goal: a")));
+        assert_eq!(plain("won :basketball: at 10:30:15 `:goal:`", |_| None), "won 🏀 at 10:30:15 `:goal:`");
     }
 
     fn texts(v: &[Inline]) -> Vec<(String, Style)> {

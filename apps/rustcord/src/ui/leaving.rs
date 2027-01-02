@@ -346,10 +346,14 @@ impl RustCord {
             });
             if !l.host.is_empty() && !harmful {
                 ui.add_space(12.0);
-                // A box with its label, the whole row clickable.
-                let label = ui.painter().layout_no_wrap(crate::i18n::trf("Trust {host} links from now on", &[("host", &l.host)]), FontId::proportional(14.0), t.text_normal);
-                let (row, resp) = ui.allocate_exact_size(vec2(24.0 + 8.0 + label.size().x, 24.0), Sense::click());
-                let b = egui::Rect::from_min_size(row.min + vec2(2.0, 2.0), vec2(20.0, 20.0));
+                // A box with its label, the whole row clickable. (In some
+                // languages, or with a long address, it takes two lines.)
+                let room = ui.available_width() - 32.0;
+                let mut text = egui::text::LayoutJob::simple(crate::i18n::trf("Trust {host} links from now on", &[("host", &l.host)]), FontId::proportional(14.0), t.text_normal, room);
+                text.wrap.break_anywhere = l.host.len() > 40;
+                let label = ui.painter().layout_job(text);
+                let (row, resp) = ui.allocate_exact_size(vec2(32.0 + label.size().x, label.size().y.max(24.0)), Sense::click());
+                let b = egui::Rect::from_min_size(egui::pos2(row.left() + 2.0, row.center().y - 10.0), vec2(20.0, 20.0));
                 if l.trust {
                     ui.painter().rect_filled(b, 4.0, t.accent);
                     let p = |x: f32, y: f32| b.min + vec2(x, y);

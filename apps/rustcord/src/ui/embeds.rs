@@ -31,6 +31,8 @@ const COMPONENT_SPOILER_KEY: usize = 2_000_000;
 
 /// The kind of component that folds sections away under their titles.
 const COLLAPSIBLE: u8 = 24;
+/// The kind that is a "…" with more buttons in its menu.
+const OVERFLOW_MENU: u8 = 25;
 /// The external-link glyph (Discord's "open in browser" on players).
 const EXTERNAL: &str = "\u{E8A7}";
 
@@ -221,7 +223,7 @@ fn valid(m: &&EmbedMedia) -> bool {
 }
 
 /// Image URL for a component / reaction emoji.
-fn emoji_url(e: &ReactionEmoji) -> Option<String> {
+pub(super) fn emoji_url(e: &ReactionEmoji) -> Option<String> {
     match (e.id, e.name.as_deref()) {
         (Some(id), _) => Some(super::emoji_img(id, e.animated, 48)),
         (None, Some(n)) if !n.is_empty() => Some(crate::emoji::twemoji_url(n)),
@@ -1481,6 +1483,7 @@ impl RustCord {
                     let side = |of: Option<&Component>| match of.map(|a| a.kind) {
                         Some(11) => 85.0 + 16.0,
                         Some(2) => 140.0,
+                        Some(OVERFLOW_MENU) => 32.0 + 16.0,
                         _ => 0.0,
                     };
                     if let Some(acc) = left {
@@ -1591,6 +1594,7 @@ impl RustCord {
                 }
             }
             COLLAPSIBLE => self.folds_ui(ui, m, c, false, actions),
+            OVERFLOW_MENU => self.overflow_menu(ui, m, c, actions),
             _ => {}
         }
     }
@@ -2292,9 +2296,8 @@ struct ListedMenu {
 /// Whether a bot's control is off: its own `disabled`, or one that goes
 /// through the app (anything but a link button) while another interaction
 /// is on its way or in a server you only preview, as Discord's are.
-fn control_off(c: &Component, waiting: bool, previewing: bool) -> bool {
-    let link = c.kind == 2 && c.style == Some(5);
-    c.disabled || ((waiting || previewing) && !link)
+pub(super) fn control_off(c: &Component, waiting: bool, previewing: bool) -> bool {
+    c.disabled || ((waiting || previewing) && !c.is_link())
 }
 
 /// A bot button as Discord draws it: 32 px tall, 12 px at the sides, 14 px

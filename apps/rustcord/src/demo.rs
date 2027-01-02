@@ -943,6 +943,30 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
         ] }]);
         return v;
     }
+    if content.starts_with("[[more]]") {
+        // An app's message with a "…": buttons in groups, one of them red, one
+        // with an emoji, one that opens a page and one that is switched off.
+        let mut v = message(id, channel, author, "");
+        v["flags"] = json!(1 << 15);
+        v["components"] = json!([{ "type": 17, "id": 1, "accent_color": 0xED4245, "components": [
+            { "type": 29, "id": 2, "components": [{ "type": 10, "id": 3, "content": "### Caught a spammer :honey_pot:\n<@3> wrote in the trap channel :rotating_light: and was timed out." }],
+              "trailing_accessory": { "type": 25, "id": 4, "groups": [
+                { "label": "This member", "components": [
+                    { "type": 26, "id": 5, "custom_id": "pardon", "style": 1, "label": "Pardon", "description": "Ends the timeout", "emoji": { "id": null, "name": "🕊️" } },
+                    { "type": 26, "id": 6, "custom_id": "ban", "style": 2, "label": "Ban", "description": "And deletes the messages of the last day" },
+                ] },
+                { "components": [
+                    { "type": 26, "id": 7, "style": 3, "label": "Help", "url": "https://example.com/help" },
+                    { "type": 26, "id": 8, "custom_id": "undo", "style": 1, "label": "Undo", "disabled": true },
+                ] },
+            ] } },
+            { "type": 1, "id": 9, "components": [
+                { "type": 2, "id": 10, "style": 2, "custom_id": "log", "label": "Log" },
+                { "type": 25, "id": 11, "groups": [{ "components": [{ "type": 26, "id": 12, "custom_id": "mute", "style": 1, "label": "Mute" }] }] },
+            ] },
+        ] }]);
+        return v;
+    }
     if content.starts_with("[[menus]]") {
         // An app's menus: for several picks, for one, for people (one of whom
         // only the message names), for people and roles, and for channels.

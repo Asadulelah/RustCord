@@ -115,6 +115,7 @@ pub mod super_reactions;
 pub mod switcher;
 mod game_mode;
 mod message_box;
+mod overflow_menu;
 
 mod system_lines;
 pub mod emoji_popout;

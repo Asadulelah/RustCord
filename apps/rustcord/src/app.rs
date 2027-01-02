@@ -2691,6 +2691,10 @@ impl RustCord {
                 self.backend.send(Command::Spotify(crate::backend::SpotifyRequest::State));
             }
             Event::FriendStranger { user } => self.stranger_confirm = Some(user),
+            Event::FriendRefused { user, why } => {
+                let name = self.store.users.get(&user).map_or_else(|| user.to_string(), |u| u.display_name().to_string());
+                self.toast(why.replace("{name}", &name), true);
+            }
             Event::RelationshipDone { user, ok } => {
                 self.relationship_busy.remove(&user);
                 self.risky_answered();

@@ -397,6 +397,9 @@ pub enum Event {
     /// Accepting this person's friend request needs confirming: you share
     /// no friends or small servers with them.
     FriendStranger { user: Id },
+    /// Discord refused a friend request made with a button: `why`, in its
+    /// words, has `{name}` where the person's name goes.
+    FriendRefused { user: Id, why: String },
     /// A queued friend-list change for this person has been sent (`ok`:
     /// Discord made it) or dropped.
     RelationshipDone { user: Id, ok: bool },
@@ -895,7 +898,10 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
                         // (Whoever asked for a block says why it failed.)
                         RelOp::Block { .. } => {}
                         RelOp::Add(request) if request.stranger => em.emit(Event::Error(crate::i18n::trf("Couldn't accept the friend request: {error}", &[("error", &error)]))),
-                        _ => em.emit(Event::Error(crate::i18n::trf("Couldn't update friend: {error}", &[("error", &error)]))),
+                        op => match e.downcast_ref().filter(|_| matches!(op, RelOp::Add(_))).and_then(|api| friend_refusal(api, "{name}")) {
+                            Some(why) => em.emit(Event::FriendRefused { user, why }),
+                            None => em.emit(Event::Error(crate::i18n::trf("Couldn't update friend: {error}", &[("error", &error)]))),
+                        },
                     }
                     // Signed out, locked or asked to verify: don't keep going.
                     if matches!(status, Some(401 | 403)) || code == Some(40002) {
@@ -2741,7 +2747,7 @@ async fn fetch_list(client: &reqwest::Client, url: &str, etag: Option<String>, m
 /// (web modules 237309, 125233 and the error codes it knows). `api` is
 /// Discord's answer, if it gave one; `error` the whole story, for the log.
 fn friend_request_error(api: Option<&discord::http::ApiError>, error: &str, name: &str) -> String {
-    use crate::i18n::{tr, trf};
+    use crate::i18n::tr;
     log::warn!("friend request to {name} refused: {error}");
     let Some(api) = api else {
         return tr("A network error has occurred.").into();
@@ -2753,16 +2759,22 @@ fn friend_request_error(api: Option<&discord::http::ApiError>, error: &str, name
     if api.message.contains("note") {
         return tr("Notes can only contain plain text and must be under 120 characters.").into();
     }
+    friend_refusal(api, name).unwrap_or_else(|| tr("Hm, that didn't work. Double-check that the username is correct.").into())
+}
+
+/// The same for the error codes that say what is wrong.
+fn friend_refusal(api: &discord::http::ApiError, name: &str) -> Option<String> {
+    use crate::i18n::{tr, trf};
     let text = match api.code {
-        Some(80000) => return trf("{name} is not accepting friend requests. They'll have to add you to become friends.", &[("name", &name)]),
+        Some(80000) => return Some(trf("{name} is not accepting friend requests. They'll have to add you to become friends.", &[("name", &name)])),
         Some(30002) => "You've maxed out your friend list. Welcome to the elite 1,000 friends club!",
         Some(80007) => "You're already friends with that user!",
         Some(40068 | 340007) => "Your account has limited access",
         Some(30059) => "You've maxed out your block list.",
         Some(30078) => "You've maxed out your pending outgoing friend requests.",
-        _ => "Hm, that didn't work. Double-check that the username is correct.",
+        _ => return None,
     };
-    tr(text).into()
+    Some(tr(text).into())
 }
 
 pub fn spawn_theme_fetch(client: reqwest::Client, url: String, em: Emitter) {

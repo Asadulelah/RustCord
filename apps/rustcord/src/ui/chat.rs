@@ -4823,7 +4823,7 @@ impl RustCord {
                     ("Mark Unread", UiAction::MarkUnreadFrom { channel: ch, msg: id })
                 }
                 Tool::Bookmark(saved) => {
-                    glyph("\u{E8A4}");
+                    glyph(if *saved { icon::BOOKMARKED } else { icon::BOOKMARK });
                     (if *saved { "Remove Bookmark" } else { "Bookmark Message" }, UiAction::Bookmark { channel: ch, msg: id, save: !*saved })
                 }
                 Tool::Pin(pinned) => {
@@ -8028,7 +8028,7 @@ impl RustCord {
         let translate = self.translate_button_shown();
         let plugin_buttons = self.plugin_buttons(&draft);
         let (mut plus, mut emoji_at, mut upload_action, mut gif_at) = (None, None, None, None);
-        let (mut gift, mut sticker_at) = (false, None);
+        let (mut gift, mut files, mut sticker_at) = (false, false, None);
         // The GIF / sticker / emoji buttons (clicks there toggle the picker).
         let mut expr_buttons = Rect::NOTHING;
         let mut typed_colon: Option<usize> = None;
@@ -8078,7 +8078,10 @@ impl RustCord {
                     let open = self.compose.plus_menu.is_some_and(|(c, _, _)| c == ch);
                     let c = if b.hovered() || open { t.interactive_hover } else { t.interactive_normal };
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::ADD, icon_font(16.0), c);
-                    if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if b.double_clicked() {
+                        files = true;
+                    } else if b.clicked() {
                         plus = Some(r);
                     }
                     ui.add_space(16.0);
@@ -8482,6 +8485,13 @@ impl RustCord {
         }
         if let Some(r) = plus {
             self.toggle_plus_menu(ch, r);
+        }
+        // Twice on the "+" goes straight to the files, as on Discord.
+        if files {
+            self.compose.plus_menu = None;
+            if self.may_attach(ch) {
+                self.pick_files(ch);
+            }
         }
         if gift {
             self.open_store_page(crate::features::StorePage::Nitro);
@@ -8934,13 +8944,13 @@ impl RustCord {
                         }
                         if can_save {
                             if reminder_due.is_none() {
-                                let label = if bookmarked { "Remove Bookmark" } else { "Bookmark Message" };
-                                if menu_row(ui, &t, "\u{E8A4}", label, false, false).clicked() {
+                                let (glyph, label) = if bookmarked { (icon::BOOKMARKED, "Remove Bookmark") } else { (icon::BOOKMARK, "Bookmark Message") };
+                                if menu_row(ui, &t, glyph, label, false, false).clicked() {
                                     choice = Some(Choice::Bookmark(!bookmarked));
                                 }
                             }
                             let label = if reminder_due.is_some() { "Edit Reminder" } else { "Create Reminder" };
-                            let r = menu_row(ui, &t, "\u{E823}", label, false, true);
+                            let r = menu_row(ui, &t, icon::CLOCK, label, false, true);
                             remind_row = r.rect;
                         }
                         if apps_here {

@@ -258,7 +258,7 @@ fn embed(e: &Embed, whole: bool, said: &str) -> Option<String> {
 /// numbered in (from 1).
 pub fn controls(all: &[Component]) -> Vec<&Component> {
     fn within<'a>(c: &'a Component, out: &mut Vec<&'a Component>) {
-        if matches!(c.kind, BUTTON | 3 | 5..=8) {
+        if is_button(c) || matches!(c.kind, 3 | 5..=8) {
             out.push(c);
         }
         c.children().for_each(|child| within(child, out));
@@ -269,10 +269,16 @@ pub fn controls(all: &[Component]) -> Vec<&Component> {
 }
 
 const BUTTON: u8 = 2;
+/// (One in a message's "…" menu.)
+const MENU_BUTTON: u8 = 26;
+
+pub fn is_button(c: &Component) -> bool {
+    matches!(c.kind, BUTTON | MENU_BUTTON)
+}
 
 /// What a button or a list says.
 pub fn control_words(c: &Component) -> String {
-    let words = if c.kind == BUTTON { &c.label } else { &c.placeholder };
+    let words = if is_button(c) { &c.label } else { &c.placeholder };
     let all: Vec<String> = c.emoji.as_ref().map(emoji).into_iter().chain(words.clone()).collect();
     match short(&all.join(" "), 100) {
         none if none.is_empty() => "(no words)".into(),
@@ -284,13 +290,15 @@ pub fn control_words(c: &Component) -> String {
 pub fn control(c: &Component, n: usize) -> String {
     let words = control_words(c);
     let off = if c.disabled { " (switched off)" } else { "" };
-    if c.kind == BUTTON {
+    if is_button(c) {
         let more = match c.style {
-            Some(5) => format!(" (opens {})", c.url.as_deref().unwrap_or_default()),
-            Some(6) => " (sells something)".into(),
+            _ if c.is_link() => format!(" (opens {})", c.url.as_deref().unwrap_or_default()),
+            Some(6) if c.kind == BUTTON => " (sells something)".into(),
             _ => String::new(),
         };
-        return format!("button {n}: {words}{more}{off}");
+        let about = c.description.as_deref().filter(|d| !d.is_empty()).map(|d| format!(" ({})", short(d, 120))).unwrap_or_default();
+        let place = if c.kind == MENU_BUTTON { ", in the \"…\" menu" } else { "" };
+        return format!("button {n}: {words}{about}{more}{off}{place}");
     }
     let most = most_picks(c);
     let some = if most > 1 { format!("up to {most} of") } else { "one of".into() };
@@ -318,7 +326,7 @@ fn pieces(app: &RustCord, m: &Message, all: &[Component], n: &mut usize, out: &m
     let described = |of: &Option<String>| of.as_deref().filter(|d| !d.is_empty()).map(|d| format!(", described as \"{}\"", short(d, 300))).unwrap_or_default();
     for c in all {
         match c.kind {
-            BUTTON | 3 | 5..=8 => {
+            BUTTON | MENU_BUTTON | 3 | 5..=8 => {
                 *n += 1;
                 out.push(control(c, *n));
             }
@@ -502,13 +510,22 @@ mod tests {
             { "type": 9, "components": [{ "type": 10, "content": "Read on" }], "accessory": { "type": 2, "style": 5, "label": "Docs", "url": "https://example.com" } },
             { "type": 1, "components": [{ "type": 2, "style": 1, "label": "Yes" }, { "type": 2, "style": 4, "emoji": { "name": "🗑️" }, "disabled": true }] },
             { "type": 1, "components": [{ "type": 3, "placeholder": "A color", "max_values": 2, "options": [{ "label": "Red", "value": "r", "default": true }, { "label": "Blue", "value": "b" }] }] },
-            { "type": 1, "components": [{ "type": 5 }] }
+            { "type": 1, "components": [{ "type": 5 }] },
+            { "type": 25, "groups": [{ "components": [{ "type": 26, "label": "Ban", "description": "For good" }, { "type": 26, "style": 3, "label": "Rules", "url": "https://example.com/rules" }] }] }
         ] }]))
         .unwrap();
         let lines: Vec<String> = controls(&all).iter().enumerate().map(|(i, c)| control(c, i + 1)).collect();
         assert_eq!(
             lines,
-            ["button 1: Docs (opens https://example.com)", "button 2: Yes", "button 3: 🗑️ (switched off)", "list 4: A color, up to 2 of: Red (picked), Blue", "list 5: (no words), one of: the people here"]
+            [
+                "button 1: Docs (opens https://example.com)",
+                "button 2: Yes",
+                "button 3: 🗑️ (switched off)",
+                "list 4: A color, up to 2 of: Red (picked), Blue",
+                "list 5: (no words), one of: the people here",
+                "button 6: Ban (For good), in the \"…\" menu",
+                "button 7: Rules (opens https://example.com/rules), in the \"…\" menu",
+            ]
         );
     }
 
