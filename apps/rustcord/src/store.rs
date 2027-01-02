@@ -2117,6 +2117,19 @@ impl Store {
         self.channel_perms_from(ch, base)
     }
 
+    /// Whether you have `perm` (one of them, if several) in this channel. It
+    /// counts what the channel itself gives and takes: a bot that lets people
+    /// make a voice channel of their own gives them rights in that one only.
+    /// What you may do in the whole server decides while RustCord doesn't
+    /// know enough. Never in a DM.
+    pub fn allowed_in(&self, channel: Id, perm: u64) -> bool {
+        let Some(ch) = self.channels.get(&channel) else { return false };
+        match self.channel_perms(ch) {
+            Some(perms) => perms & perm != 0,
+            None => ch.guild_id.is_some_and(|g| self.has_perm(g, perm)),
+        }
+    }
+
     /// [`channel_perms`] with the server-wide part ([`base_perms`]) given.
     pub fn channel_perms_from(&self, ch: &Channel, base: u64) -> Option<u64> {
         let perms = self.overwritten_perms(ch, base)?;
@@ -6274,7 +6287,7 @@ mod tests {
 
     #[test]
     fn what_you_missed_is_others_messages_discord_has() {
-        let since = crate::app::NewSince { channel: Id(9), last_read: Id(10), bar: true };
+        let since = crate::app::NewSince { channel: Id(9), last_read: Id(10), bar: true, read: None };
         let by = |id, author, flags| Message { id: Id(id), author: User { id: Id(author), ..Default::default() }, flags, ..Default::default() };
         assert!(since.missed(&by(11, 2, 0), Some(Id(1))));
         for not in [by(10, 2, 0), by(11, 1, 0), by(11, 2, 1 << 6)] {
@@ -6670,6 +6683,30 @@ mod tests {
         assert_eq!(store.channel_perms(&ch(&store, 12)), Some(view));
         assert!(!store.can_send(&ch(&store, 12)) && !store.can_connect(&ch(&store, 10)));
         assert!(ready(at(-5)).can_send(&ch(&store, 12)));
+    }
+
+    /// A right somebody has in one channel counts there, and only there.
+    #[test]
+    fn a_channel_of_your_own_gives_rights_of_its_own() {
+        let (see, mute, deafen) = (permissions::VIEW_CHANNEL | permissions::CONNECT, permissions::MUTE_MEMBERS, permissions::DEAFEN_MEMBERS);
+        let mut store = Store::default();
+        store.load_ready(&json!({
+            "user": { "id": "1", "username": "me" },
+            "guilds": [{
+                "id": "500", "name": "Server", "owner_id": "9",
+                "roles": [{ "id": "500", "name": "@everyone", "permissions": see.to_string(), "position": 0 }],
+                "channels": [
+                    { "id": "10", "type": 2, "name": "Everybody's" },
+                    { "id": "11", "type": 2, "name": "Mine", "permission_overwrites": [{ "id": "1", "type": 1, "allow": mute.to_string(), "deny": "0" }] },
+                ],
+            }],
+            "merged_members": [[{ "user_id": "1", "roles": [] }]],
+        }));
+        let (everybodys, mine) = (Id(10), Id(11));
+        assert!(!store.has_perm(Id(500), mute));
+        assert!(store.allowed_in(mine, mute) && !store.allowed_in(everybodys, mute));
+        assert!(!store.allowed_in(mine, deafen) && store.allowed_in(mine, mute | deafen));
+        assert!(!store.allowed_in(Id(99), mute), "a channel RustCord doesn't know");
     }
 
     /// A timeout comes with any member object, ends with `null` or by itself,

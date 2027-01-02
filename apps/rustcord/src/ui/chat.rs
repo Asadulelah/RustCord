@@ -1228,6 +1228,8 @@ const NEW_RED: Color32 = Color32::from_rgb(210, 45, 57);
 /// The height of the date over a day's first message, and where in it the
 /// line is.
 const DATE_LINE: f32 = 36.0;
+/// The space right of a message's text.
+pub(in crate::ui) const TEXT_RIGHT: f32 = 24.0;
 const DATE_LINE_AT: f32 = 24.0;
 /// Discord's ChatCheckIcon (Mark As Read), in white.
 const CHAT_CHECK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" d="M12.66 21.98c.4-.03.56-.51.28-.8l-.06-.06a3 3 0 1 1 4.24-4.24l.53.52c.2.2.5.2.7 0l2.53-2.52a3 3 0 0 1 .64-.5c.14-.07.24-.2.27-.34a10 10 0 1 0-18.24 3.32c.13.19.11.44-.04.61l-2.06 2.37A1 1 0 0 0 2.2 22H12c.22 0 .44 0 .66-.02Z"/><path fill="#fff" d="M23.7 17.7a1 1 0 0 0-1.4-1.4L18 20.58l-2.3-2.3a1 1 0 0 0-1.4 1.42l3 3a1 1 0 0 0 1.4 0l5-5Z"/></svg>"##;
@@ -1299,6 +1301,15 @@ fn new_pill(painter: &egui::Painter, right: f32, y: f32) {
     let cap = [(8.5, 0.0), (6.9, 0.3), (5.4, 1.2), (0.2, 6.5), (5.4, 11.8), (6.9, 12.7), (8.5, 13.0)];
     painter.add(Shape::convex_polygon(cap.iter().map(|&(x, yy)| pos2(x0 + x, y0 + yy)).collect(), NEW_RED, Stroke::NONE));
     painter.galley(pos2(pill.left() + 1.0, pill.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
+}
+
+/// A reaction's emoji as a picture, `size` px at most.
+fn reaction_picture(emoji: &ReactionEmoji, size: u32) -> Option<String> {
+    match (emoji.id, emoji.name.as_deref()) {
+        (Some(id), _) => Some(super::emoji_img(id, emoji.animated, size)),
+        (None, Some(name)) => Some(twemoji_url(name)),
+        _ => None,
+    }
 }
 
 /// Where the "who reacted" lookup for a reaction is kept (a changed count
@@ -2507,15 +2518,17 @@ impl RustCord {
         if channel.guild_id.is_none() && self.dm_call_visible(ch) {
             let watching = self.voice.as_ref().is_some_and(|v| v.channel == ch) && self.watching.iter().any(|w| w.channel == ch);
             let available = ui.available_height();
+            let video = watching || self.dm_call_has_video(ch);
             let default = if watching {
                 let max_h = (available - 150.0).max(320.0);
                 (available * 0.68).clamp(320.0, max_h)
-            } else if self.dm_call_has_video(ch) {
-                (available * 0.50).clamp(260.0, 380.0)
+            } else if video {
+                (available * 0.55).clamp(300.0, 520.0)
             } else {
                 (available * 0.42).clamp(200.0, 300.0)
             };
-            let height = super::call::dm_call_height(self.prefs.dm_call_height, default, available);
+            let saved = if video { self.prefs.dm_video_height } else { self.prefs.dm_call_height };
+            let height = super::call::dm_call_height(saved, default, available);
             let area = TopBottomPanel::top("dm_call_area")
                 .show_separator_line(false)
                 .exact_height(height)
@@ -2527,7 +2540,8 @@ impl RustCord {
             let edge = Rect::from_min_max(pos2(area.left(), area.bottom() - 6.0), pos2(area.right(), area.bottom() + 2.0));
             let drag = ui.interact(edge, egui::Id::new("dm_call_resize"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeVertical);
             if drag.dragged() {
-                self.prefs.dm_call_height = Some(super::call::dm_call_height(Some(height + drag.drag_delta().y), default, available).round());
+                let to = Some(super::call::dm_call_height(Some(height + drag.drag_delta().y), default, available).round());
+                *(if video { &mut self.prefs.dm_video_height } else { &mut self.prefs.dm_call_height }) = to;
             }
             if drag.drag_stopped() {
                 crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
@@ -3668,6 +3682,7 @@ impl RustCord {
         let folded = |m: &Message| fold_of(m, relationships).or_else(|| filtered(m, false).then_some(Fold::Filtered(m.id)));
         let hidden = |m: &Message| filtered(m, true) || hide.is_some_and(|ignored_too| relationships.get(&m.author.id).is_some_and(|r| r.kind == 2 || (ignored_too && r.user_ignored)));
         let first_new = new_since.and_then(|n| cm.list.iter().find(|m| n.missed(m, me) && !hidden(m)).map(|m| m.id));
+        let mut bar_done = false;
         let anchor_id = egui::Id::new(("message_anchor", ch.0));
         // A jump (reply, new-messages bar) or putting the chat back where you
         // were: egui's stick-to-bottom would undo the scroll, so it's off for
@@ -4189,8 +4204,10 @@ impl RustCord {
                 if let Some(a) = jump_anchor.or(new_anchor) {
                     ui.data_mut(|d| d.insert_temp(anchor_id, a));
                 }
-                // Scrolled up to (or past) the NEW line: the bar has done its job.
-                if line_at.is_some_and(|y| y >= viewport.top() + 34.0) && !at_bottom && new_since.is_some_and(|n| n.bar) {
+                // Scrolled up to (or past) the NEW line, or reading with all you
+                // missed in view: the bar has done its job.
+                if line_at.is_some_and(|y| y >= viewport.top() + 34.0) && (!at_bottom || self.reading(ch)) && new_since.is_some_and(|n| n.bar) {
+                    bar_done = true;
                     actions.push(UiAction::HideNewBar(ch));
                 }
                 // (Not there to jump to, hidden by a filter: the chat follows
@@ -4238,7 +4255,7 @@ impl RustCord {
             ui.ctx().request_discard("kept the chat in place");
         }
 
-        if let Some(n) = new_since.filter(|n| n.bar) {
+        if let Some(n) = new_since.filter(|n| n.bar && !bar_done) {
             let count = cm.list.iter().filter(|m| n.missed(m, me) && !hidden(m)).count();
             // More missed than is loaded: "50+ new messages".
             let more = cm.has_more && cm.list.first().is_some_and(|m| m.id > n.last_read);
@@ -5301,11 +5318,7 @@ impl RustCord {
             Some([]) | None => label.clone(),
             Some(n) => super::super_reactions::reactors_line(&label, n, (count as usize).saturating_sub(n.len()), burst),
         };
-        let image = match (r.emoji.id, r.emoji.name.as_deref()) {
-            (Some(id), _) => Some(super::emoji_img(id, r.emoji.animated, 96)),
-            (None, Some(n)) => Some(twemoji_url(n)),
-            _ => None,
-        };
+        let image = reaction_picture(&r.emoji, 96);
         // Discord's card: surface-high, 4 px corners, 16 px padding, at most
         // 288 px wide, a 32 px emoji and the text 12 px after it; centred
         // above the reaction.
@@ -6099,7 +6112,7 @@ impl RustCord {
             // spacing is half of that last gap).
             ui.add_space(16.0 - ui.spacing().item_spacing.x);
             ui.vertical(|ui| {
-                ui.set_max_width((full_w - 72.0 - 24.0).max(100.0));
+                ui.set_max_width((full_w - 72.0 - TEXT_RIGHT).max(100.0));
                 ui.spacing_mut().item_spacing.y = 3.0;
                 if !grouped && !system {
                     let time = RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted);
@@ -6565,6 +6578,13 @@ impl RustCord {
                 for (r, burst) in chips {
                     let pop = popping.then(|| self.message_motion.borrow().pop(m.id, super::message_motion::emoji_key(&r.emoji), now)).flatten();
                     let chip = self.reaction_chip(ui, r, burst, pop);
+                    if burst && popping {
+                        let playing = self.message_motion.borrow_mut().bursting(m.id, super::message_motion::emoji_key(&r.emoji), chip.hovered(), now);
+                        if let (Some(t), Some(picture)) = (playing, reaction_picture(&r.emoji, 48)) {
+                            let emoji = Rect::from_center_size(pos2(chip.rect.left() + 17.0, chip.rect.center().y), vec2(20.0, 20.0));
+                            super::super_reactions::paint_burst(ui, emoji, &picture, &r.burst_colors, t);
+                        }
+                    }
                     if chip.secondary_clicked() {
                         let frame = ui.ctx().cumulative_pass_nr();
                         ui.data_mut(|d| d.insert_temp(egui::Id::new("reaction_context"), (m.id, frame, r.emoji.clone())));

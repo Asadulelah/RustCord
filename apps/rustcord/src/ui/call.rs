@@ -298,7 +298,7 @@ impl RustCord {
             self.call_placeholder(ui, full);
             return;
         }
-        let can_invite = gid.is_some_and(|g| self.store.has_perm(g, permissions::CREATE_INSTANT_INVITE));
+        let can_invite = self.store.allowed_in(channel, permissions::CREATE_INSTANT_INVITE);
         let stage = self.is_stage(channel);
         let watching = self.focused_watch().filter(|w| w.channel == channel).map(|w| (w.streamer, w.viewers.clone()));
         let mut invite = false;

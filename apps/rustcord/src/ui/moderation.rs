@@ -1258,18 +1258,19 @@ impl RustCord {
                     rows.group();
                     roles_row = Some(rows.submenu(ui, "Roles", open_sub.is_some_and(|(s, _)| s == Sub::Roles)));
                 }
-                if their_voice.is_some() {
+                if let Some(there) = their_voice {
+                    let may = |p: u64| self.store.allowed_in(there, p);
                     rows.group();
-                    if has(permissions::MUTE_MEMBERS) {
+                    if may(permissions::MUTE_MEMBERS) {
                         rows.check(ui, "Server Mute", flags.server_mute, Pick::ServerMute(!flags.server_mute));
                     }
-                    if has(permissions::DEAFEN_MEMBERS) {
+                    if may(permissions::DEAFEN_MEMBERS) {
                         rows.check(ui, "Server Deafen", flags.server_deaf, Pick::ServerDeaf(!flags.server_deaf));
                     }
                     if !move_rows.is_empty() {
                         move_to_row = Some(rows.submenu(ui, "Move To", open_sub.is_some_and(|(s, _)| s == Sub::MoveTo)));
                     }
-                    if has(permissions::MOVE_MEMBERS) || is_me {
+                    if may(permissions::MOVE_MEMBERS) || is_me {
                         rows.item(ui, None, "Disconnect", true, Pick::Disconnect);
                     }
                 }

@@ -335,9 +335,12 @@ pub struct NavEntry {
 pub struct NewSince {
     pub channel: Id,
     pub last_read: Id,
-    /// The bar is up. Clicking it or scrolling up to the NEW line hides it;
-    /// the line itself stays until you leave the channel.
+    /// The bar is up. It goes once the NEW line is in view, when you click it
+    /// or send something, and when the chat goes on with you in it; the line
+    /// itself stays until you leave the channel.
     pub bar: bool,
+    /// Since when you've been reading the chat with the bar up.
+    pub read: Option<Instant>,
 }
 
 impl NewSince {
@@ -765,8 +768,8 @@ pub struct RustCord {
     /// User panel mic / headphone buttons.
     pub self_mute: bool,
     pub self_deaf: bool,
-    /// "Set a custom status" dialog: (text, emoji kept from before).
-    pub custom_status_dialog: Option<String>,
+    /// "Set a custom status" dialog: the status being written.
+    pub custom_status_dialog: Option<discord::settings_proto::CustomStatus>,
     /// Discord's "Reactions" dialog (who reacted with what).
     pub reactions_dialog: Option<crate::ui::reactions::ReactionsDialog>,
     pub message_confirm: Option<(Id, Id, crate::ui::reactions::MessageConfirm)>,
@@ -3434,6 +3437,7 @@ impl RustCord {
             | "MESSAGE_REACTION_REMOVE"
             | "MESSAGE_REACTION_REMOVE_ALL"
             | "MESSAGE_REACTION_REMOVE_EMOJI" => {
+                self.burst_arrived(name, &d);
                 self.store.reaction_event(name, &d);
                 // (A forum card's copy of a post's first message.)
                 if let (Some(ch), Some(mid)) = (Id::from_value(&d["channel_id"]), Id::from_value(&d["message_id"])) {
@@ -5060,7 +5064,7 @@ impl RustCord {
     fn unread_snapshot(&self, ch: Id) -> Option<NewSince> {
         let last_read = self.store.read_states.get(&ch)?.last_read?;
         // (Muted or not: Discord marks what is new in either.)
-        self.store.channels.get(&ch).is_some_and(|c| channel_kind::is_text(c.kind) && self.store.has_news(c, None)).then_some(NewSince { channel: ch, last_read, bar: true })
+        self.store.channels.get(&ch).is_some_and(|c| channel_kind::is_text(c.kind) && self.store.has_news(c, None)).then_some(NewSince { channel: ch, last_read, bar: true, read: None })
     }
 
     /// Messages arriving in the open channel while RustCord isn't focused or
@@ -5068,7 +5072,11 @@ impl RustCord {
     /// new-messages bar and the NEW line are there when you come back.
     fn track_missed(&mut self, ctx: &egui::Context) {
         let Some(ch) = self.current_channel else { return };
-        if self.screen != Screen::Main || (ctx.input(|i| i.focused) && !self.chat_covered(ch)) || self.new_since.is_some_and(|n| n.channel == ch && n.bar) {
+        if self.screen != Screen::Main || (ctx.input(|i| i.focused) && !self.chat_covered(ch)) {
+            return;
+        }
+        if let Some(n) = self.new_since.as_mut().filter(|n| n.channel == ch && n.bar) {
+            n.read = None;
             return;
         }
         if let Some(n) = self.unread_snapshot(ch) {
@@ -5109,8 +5117,15 @@ impl RustCord {
             return;
         }
         for ch in [self.current_channel, self.split_thread()].into_iter().flatten() {
-            if self.reading(ch) {
-                self.send_read_mark(ch, false);
+            if !self.reading(ch) || !self.send_read_mark(ch, false) {
+                continue;
+            }
+            // Something new, read as it came. Discord drops the bar as soon as
+            // a chat is read; RustCord opens one at its newest message, where
+            // the bar is the way up to the first you missed: it may stay a while.
+            const BAR_STAYS: std::time::Duration = std::time::Duration::from_secs(30);
+            if let Some(n) = self.new_since.as_mut().filter(|n| n.channel == ch && n.bar) {
+                n.bar = n.read.get_or_insert_with(Instant::now).elapsed() < BAR_STAYS;
             }
         }
         // A forum is read by looking at it.
@@ -5149,7 +5164,7 @@ impl RustCord {
     /// Whether what arrives in `ch` is read as it comes: the chat is open,
     /// down at its newest message, with RustCord in front. Not after "Mark
     /// Unread".
-    fn reading(&self, ch: Id) -> bool {
+    pub(crate) fn reading(&self, ch: Id) -> bool {
         if !self.facing(ch) {
             return false;
         }
@@ -5165,11 +5180,12 @@ impl RustCord {
 
     /// `ch` is read up to its newest message: shown at once, and Discord is
     /// told a little later, as its web client does (see [`Command::Ack`]).
-    fn send_read_mark(&mut self, ch: Id, at_once: bool) {
+    /// Whether there was anything unread.
+    fn send_read_mark(&mut self, ch: Id, at_once: bool) -> bool {
         // (A forum is read up to now, whichever post was the last.)
         let forum = self.store.channels.get(&ch).is_some_and(|c| channel_kind::is_forum(c.kind));
         let mark = if forum { self.store.mark_forum_read(ch, Id::from_timestamp_ms(now_ms())) } else { self.store.mark_read(ch) };
-        let Some(mark) = mark else { return };
+        let Some(mark) = mark else { return false };
         self.tell_read(ch, mark, at_once);
         // With the last of a forum's new posts the forum is read as well.
         if let Some(forum) = self.store.forum_done(ch) {
@@ -5177,6 +5193,7 @@ impl RustCord {
                 self.tell_read(forum, mark, false);
             }
         }
+        true
     }
 
     fn tell_read(&mut self, ch: Id, mark: crate::store::ReadMark, at_once: bool) {
@@ -5334,6 +5351,10 @@ impl RustCord {
     /// bottom says there is something new ("sent_below"), unless Settings has
     /// it that sending takes you down.
     fn show_sent(&mut self, channel: Id) {
+        // (Who answers has seen what was new.)
+        if let Some(n) = self.new_since.as_mut().filter(|n| n.channel == channel) {
+            n.bar = false;
+        }
         let marks = |what: &'static str| egui::Id::new((what, channel.0));
         let (at_bottom, going) = self.ctx.data(|d| (d.get_temp::<bool>(marks("chat_at_bottom")), d.get_temp::<f64>(marks("sent_to_bottom")).is_some()));
         let back_in_time = self.store.messages.get(&channel).is_some_and(|cm| cm.newer);
@@ -5672,9 +5693,28 @@ impl RustCord {
         true
     }
 
+    /// A Super Reaction's burst plays on its message as it arrives. (Yours
+    /// played as you gave it, unless another device of yours did.)
+    fn burst_arrived(&mut self, event: &str, d: &serde_json::Value) {
+        if event != "MESSAGE_REACTION_ADD" || !(d["burst"] == true || d["type"] == 1) || !crate::ui::message_motion::live() {
+            return;
+        }
+        let (Some(channel), Some(msg)) = (Id::from_value(&d["channel_id"]), Id::from_value(&d["message_id"])) else { return };
+        let emoji = <ReactionEmoji as serde::Deserialize>::deserialize(&d["emoji"]).unwrap_or_default();
+        if self.store.reaction_is_mine(d) && self.my_reactions_with(channel, msg, &emoji, true).0 {
+            return;
+        }
+        let now = self.ctx.input(|i| i.time);
+        self.message_motion.get_mut().burst(msg, crate::ui::message_motion::emoji_key(&emoji), now);
+    }
+
     /// Your reaction added to (or taken from) every copy of the message: the
     /// chat's, and one a search found.
     pub(crate) fn show_my_reaction(&mut self, channel: Id, msg: Id, emoji: &ReactionEmoji, add: bool, burst: bool) {
+        if add && burst {
+            let now = self.ctx.input(|i| i.time);
+            self.message_motion.get_mut().burst(msg, crate::ui::message_motion::emoji_key(emoji), now);
+        }
         self.store.my_reaction(channel, msg, emoji.clone(), add, burst);
         self.other_copies_mut(channel, msg, |m| crate::store::count_reaction(m, emoji.clone(), add, true, burst));
     }

@@ -2867,15 +2867,18 @@ impl RustCord {
                     let no_entry = channel_kind::is_voice(*kind)
                         && self.voice.as_ref().is_none_or(|v| v.channel != *id)
                         && ch.is_some_and(|c| !self.store.can_connect(c) && !self.store.is_hidden(c));
-                    let region = ch.filter(|c| channel_kind::is_voice(c.kind) && !self.store.is_hidden(c)).and_then(|c| self.region_pill(c));
+                    let hidden = ch.is_some_and(|c| self.store.is_hidden(c));
+                    let region = ch.filter(|c| channel_kind::is_voice(c.kind) && !hidden).and_then(|c| self.region_pill(c));
+                    let here = ch.zip(base).and_then(|(c, base)| self.store.channel_perms_from(c, base));
+                    let may = |perm: u64, in_server: bool| !no_entry && !hidden && here.map_or(in_server, |p| p & perm != 0);
                     let ex = RowExtras {
                         // Lock icon on anything hidden, not only what a
                         // @everyone deny overwrite locks (ShowHiddenChannels).
-                        private: ch.is_some_and(|c| self.store.draws_lock(c) || self.store.is_hidden(c)),
+                        private: hidden || ch.is_some_and(|c| self.store.draws_lock(c)),
                         no_entry,
-                        can_invite: can_invite && !no_entry,
-                        can_edit: !no_entry && (can_manage || ch.is_some_and(|c| self.channel_has_integrations(c))),
-                        can_chat: channel_kind::is_voice(*kind) && !no_entry && ch.is_some_and(|c| !self.store.is_hidden(c)),
+                        can_invite: may(discord::model::permissions::CREATE_INSTANT_INVITE, can_invite),
+                        can_edit: may(discord::model::permissions::MANAGE_CHANNELS, can_manage) || !no_entry && !hidden && ch.is_some_and(|c| self.channel_has_integrations(c)),
+                        can_chat: channel_kind::is_voice(*kind) && !no_entry && !hidden && ch.is_some(),
                         users,
                         marks_w: if nsfw_tag { NSFW_TAG_W } else { 0.0 } + if typing.is_some() { TYPING_DOTS_W } else { 0.0 },
                         since: ch.and_then(|c| self.store.voice_started_at(c)),
@@ -3638,7 +3641,7 @@ impl RustCord {
         let is_group = chan.kind == channel_kind::GROUP_DM;
         let person = (!is_group).then(|| chan.recipients.first().cloned()).flatten();
         let last_msg = chan.last_message_id;
-        let can_invite = is_group && chan.recipients.len() + 1 < super::group_dm::MAX_MEMBERS;
+        let can_invite = is_group && chan.recipients.len() + 1 < self.group_limit();
         let unread = self.store.is_unread(id);
         let nickname_row = person.as_ref().and_then(|u| self.friend_nickname_row(u.id));
         // The person's relationship rows, as on their profile.

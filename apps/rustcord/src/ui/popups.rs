@@ -92,7 +92,7 @@ impl RustCord {
         // itself to the top on every frame (#680).
         let over_dialog = matches!(
             picker.target,
-            PickerTarget::Settings { .. } | PickerTarget::ProfileBio | PickerTarget::NewChannelName | PickerTarget::ForwardNote { .. } | PickerTarget::PollAnswer(_)
+            PickerTarget::Settings { .. } | PickerTarget::ProfileBio | PickerTarget::NewChannelName | PickerTarget::ForwardNote { .. } | PickerTarget::PollAnswer(_) | PickerTarget::CustomStatus
         );
         let order = if over_dialog { Order::Tooltip } else { Order::Foreground };
         let channel = picker.target.channel(self.compose.poll.as_ref());

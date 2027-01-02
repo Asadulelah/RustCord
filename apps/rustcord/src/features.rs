@@ -37,6 +37,8 @@ pub enum PickerTarget {
     NewChannelName,
     /// Into the optional message on the Forward dialog, at the caret.
     ForwardNote { channel: Option<Id> },
+    /// The emoji of the "Set a custom status" dialog.
+    CustomStatus,
 }
 
 /// Where a Channel Settings pick goes.
@@ -78,7 +80,7 @@ impl PickerTarget {
             Self::React { channel, .. } | Self::Insert { channel } | Self::Settings { channel, .. } => Some(*channel),
             Self::PollAnswer(_) => poll.map(|p| p.channel),
             Self::ForwardNote { channel } => *channel,
-            Self::StatusReact { .. } | Self::ProfileBio | Self::NewChannelName => None,
+            Self::StatusReact { .. } | Self::ProfileBio | Self::NewChannelName | Self::CustomStatus => None,
         }
     }
 }
@@ -750,6 +752,10 @@ pub struct LocalPrefs {
     /// The DM call area's height, once its bottom edge has been dragged
     /// (#382); None: as tall as it starts.
     pub dm_call_height: Option<f32>,
+    /// The same while somebody in it shares their screen or a camera: that
+    /// needs more room than the round pictures of a voice call, which a low
+    /// area would leave tiny.
+    pub dm_video_height: Option<f32>,
     /// How wide a call's text chat is, dragged by its edge (Discord: 480 by
     /// default).
     pub call_chat_width: f32,
@@ -1110,7 +1116,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { login_warning_hidden: false, call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, battery_saver: false, game_mode: crate::hibernate::GameMode::Off, game_modes: Vec::new(), tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None, own_colors: Default::default(), own_accent: None, own_parts: Default::default(), own_font: String::new(), background: None,
+        Self { login_warning_hidden: false, call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, battery_saver: false, game_mode: crate::hibernate::GameMode::Off, game_modes: Vec::new(), tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, dm_video_height: None, theme_color: None, own_colors: Default::default(), own_accent: None, own_parts: Default::default(), own_font: String::new(), background: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
@@ -1653,6 +1659,14 @@ impl RustCord {
                 self.emoji_picker = None;
                 return;
             }
+            (PickerTarget::CustomStatus, _) => {
+                if let Some(new) = self.custom_status_dialog.as_mut() {
+                    (new.emoji_id, new.emoji_name) = match &picked {
+                        PickedEmoji::Unicode(e) => (None, Some(e.clone())),
+                        PickedEmoji::Custom { id, name, .. } => (Some(*id), Some(name.clone())),
+                    };
+                }
+            }
             (PickerTarget::ProfileBio, _) => {
                 let text = match &picked {
                     PickedEmoji::Unicode(e) => e.clone(),
@@ -1724,7 +1738,7 @@ impl RustCord {
         if let PickedEmoji::Unicode(e) = &picked {
             self.use_emoji(e);
         }
-        if !keep_open {
+        if !keep_open || matches!(self.emoji_picker.as_ref().map(|p| &p.target), Some(PickerTarget::CustomStatus)) {
             self.emoji_picker = None;
         }
     }
@@ -2030,12 +2044,7 @@ impl RustCord {
     pub fn can_pin(&self, channel: Id) -> bool {
         const MANAGE_MESSAGES: u64 = 1 << 13;
         const PIN_MESSAGES: u64 = 1 << 51;
-        let Some(ch) = self.store.channels.get(&channel) else { return false };
-        let Some(guild) = ch.guild_id else { return true };
-        match self.store.channel_perms(ch) {
-            Some(p) => p & (MANAGE_MESSAGES | PIN_MESSAGES) != 0,
-            None => self.store.has_perm(guild, MANAGE_MESSAGES | PIN_MESSAGES),
-        }
+        self.store.channels.get(&channel).is_some_and(|c| c.guild_id.is_none()) || self.store.allowed_in(channel, MANAGE_MESSAGES | PIN_MESSAGES)
     }
 
     /// Pin (or unpin) `message` once you've confirmed it, like Discord — or
@@ -2235,10 +2244,10 @@ impl RustCord {
         self.tag_popout = Some((guild, pos, self.frame()));
     }
 
-    /// "Set a custom status" dialog, starting from the current text.
+    /// "Set a custom status" dialog, starting from the current one.
     pub fn open_custom_status_dialog(&mut self) {
         self.account_menu = None;
-        self.custom_status_dialog = Some(self.store.my_custom.as_ref().map(|c| c.text.clone()).unwrap_or_default());
+        self.custom_status_dialog = Some(self.store.my_custom.clone().unwrap_or_default());
     }
 
     pub fn toggle_account_menu(&mut self, anchor: Pos2) {

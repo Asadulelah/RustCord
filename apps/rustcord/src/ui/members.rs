@@ -1,5 +1,6 @@
 //! The member list (live), the pinned messages popout and jumping to a message.
 
+use super::chat::UiAction;
 use super::{format_timestamp, paint_avatar, paint_status_dot};
 use crate::app::RustCord;
 use crate::features::{OlderThreads, OLDER_THREADS_TAG};
@@ -536,42 +537,46 @@ impl RustCord {
                                 // (min_scrolled_height: the popout's own remembered
                                 // size must not keep a long list short.)
                                 let scrolled = crate::ui::scroll::vertical().max_height(max_h).min_scrolled_height(max_h).show(ui, |ui| {
-                                    ui.add_space(8.0);
-                                    for m in list {
-                                        let card = ui
-                                            .horizontal_top(|ui| {
-                                                ui.add_space(8.0);
-                                                self.pin_card(ui, m, &mut actions)
-                                            })
-                                            .inner;
-                                        if !asking && ui.rect_contains_pointer(card) && ui.input(|i| i.pointer.secondary_clicked()) {
-                                            let at = ui.input(|i| i.pointer.interact_pos()).unwrap_or(card.center());
-                                            open_result_menu(ui.ctx(), m, at);
-                                        }
-                                        if !asking && eframe::pointer_over(ui, card) {
-                                            let mut right = card.right() - 8.0;
-                                            if can_unpin {
-                                                let r = Rect::from_min_size(pos2(right - 32.0, card.top() + 8.0), vec2(32.0, 32.0));
-                                                if card_button(ui, &t, r, ("pin_remove", m.id.0), None) {
-                                                    unpin = Some(m.clone());
+                                    // (The cards start 8 px in.)
+                                    Frame::none().inner_margin(Margin { left: 8.0, right: PINS_W - 8.0 - PIN_CARD_W, top: 8.0, bottom: 0.0 }).show(ui, |ui| {
+                                        ui.set_width(PIN_CARD_W);
+                                        let mut heights = super::search::Heights::load(ui, egui::Id::new(("pin_heights", ch.0)));
+                                        for m in list {
+                                            heights.show(ui, m.id, |ui| {
+                                                let before = actions.len();
+                                                let look = super::search::CardLook { fill: t.surface_high, pad: 16.0, right: 16.0 };
+                                                let card = self.message_card_as(ui, m, look, &mut actions);
+                                                // (A name or a thread opened its own menu.)
+                                                let own_menu = actions[before..].iter().any(|a| matches!(a, UiAction::MemberMenu { .. } | UiAction::ThreadMenu(..)));
+                                                if !asking && !own_menu && ui.rect_contains_pointer(card) && ui.input(|i| i.pointer.secondary_clicked()) {
+                                                    let at = ui.input(|i| i.pointer.interact_pos()).unwrap_or(card.center());
+                                                    open_result_menu(ui.ctx(), m, at);
                                                 }
-                                                right = r.left() - 4.0;
-                                            }
-                                            let r = Rect::from_min_size(pos2(right - 60.0, card.top() + 8.0), vec2(60.0, 32.0));
-                                            if card_button(ui, &t, r, ("pin_jump", m.id.0), Some(crate::i18n::tr("Jump"))) {
-                                                jump = Some((ch, m.id));
-                                            }
-                                        }
-                                        ui.add_space(8.0);
-                                    }
-                                    if next.is_some() {
-                                        ui.horizontal(|ui| {
+                                                if !asking && eframe::pointer_over(ui, card) {
+                                                    let mut right = card.right() - 8.0;
+                                                    if can_unpin {
+                                                        let r = Rect::from_min_size(pos2(right - 32.0, card.top() + 8.0), vec2(32.0, 32.0));
+                                                        if card_button(ui, &t, r, ("pin_remove", m.id.0), None) {
+                                                            unpin = Some(m.clone());
+                                                        }
+                                                        right = r.left() - 4.0;
+                                                    }
+                                                    let r = Rect::from_min_size(pos2(right - 60.0, card.top() + 8.0), vec2(60.0, 32.0));
+                                                    if card_button(ui, &t, r, ("pin_jump", m.id.0), Some(crate::i18n::tr("Jump"))) {
+                                                        jump = Some((ch, m.id));
+                                                    }
+                                                }
+                                                card.height()
+                                            });
                                             ui.add_space(8.0);
+                                        }
+                                        heights.store(ui);
+                                        if next.is_some() {
                                             let more = super::button::Button::secondary("Load more messages").size(super::button::Size::Sm).width(PIN_CARD_W).loading(loading);
                                             load_more |= more.show(ui, &t).clicked() && !loading;
-                                        });
-                                        ui.add_space(8.0);
-                                    }
+                                            ui.add_space(8.0);
+                                        }
+                                    });
                                 });
                                 let left = scrolled.content_size.y - scrolled.state.offset.y - scrolled.inner_rect.height();
                                 load_more |= next.is_some() && !loading && !self.pins_failed && left < 250.0 && scrolled.content_size.y > scrolled.inner_rect.height();
@@ -584,7 +589,11 @@ impl RustCord {
             self.backend.send(crate::backend::Command::FetchPins { channel: ch, before: Some(before) });
         }
         for a in actions {
-            self.apply_action(a);
+            match a {
+                // (A reply's quote, a poll's "View Poll": as the card's "Jump".)
+                UiAction::JumpTo { channel, msg } => jump = jump.or(Some((channel, msg))),
+                a => self.apply_action(a),
+            }
         }
         if let Some((c, msg)) = jump {
             self.pins = None;
@@ -604,71 +613,10 @@ impl RustCord {
         }
     }
 
-    /// One pin: Discord's lighter card, 400 wide, with the message laid out
-    /// as in the chat (avatar, name, time, text, attachments, embeds) in a
-    /// 312 px column. Returns the card's rect.
-    fn pin_card(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) -> Rect {
-        let t = &self.theme;
-        Frame::none()
-            .fill(t.surface_high)
-            .rounding(8.0)
-            .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .inner_margin(16.0)
-            .show(ui, |ui| {
-                ui.set_width(PIN_CARD_W - 32.0);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    // Discord: the avatar sits 2 px below the text's top.
-                    let (r, _) = ui.allocate_exact_size(vec2(40.0, 42.0), Sense::hover());
-                    let av = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(40.0, 40.0));
-                    paint_avatar(ui, av, Some(super::avatar_uri(&m.author, 80, false)), m.display_name());
-                    if let Some(deco) = super::decoration_uri(&m.author, false) {
-                        egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
-                    }
-                    ui.add_space(16.0);
-                    // An embed or player wider than the column is cut at the
-                    // card's padding rather than drawn over its edge, and
-                    // doesn't make the card wider: "Jump" at the card's end
-                    // would be out of the popout, out of reach.
-                    let column = Rect::from_min_size(ui.cursor().min, vec2(PIN_TEXT_W, f32::INFINITY));
-                    let mut text = ui.new_child(egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(egui::Align::Min)));
-                    text.set_clip_rect(ui.clip_rect().intersect(column));
-                    {
-                        let ui = &mut text;
-                        ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let name_font = self.author_font(m, crate::style::medium(16.0));
-                            self.name_label(ui, m, egui::Label::new(RichText::new(self.author_name(m)).font(name_font).color(self.name_color(m))), None);
-                            if let Some((tag, badge)) = m.author.server_tag() {
-                                if let (Some(pos), Some(guild)) = (self.tag_chip(ui, &tag, badge), m.author.server_tag_guild()) {
-                                    actions.push(super::chat::UiAction::OpenTag { guild, pos });
-                                }
-                            }
-                            super::bot_badge(ui, t, &m.author);
-                            ui.add_space(2.0);
-                            ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
-                        });
-                        // The chat's 22 px header line.
-                        ui.add_space(-2.0);
-                        if !m.content.is_empty() && !super::chat::link_only_media(m) {
-                            self.render_markdown_sized(ui, m, &m.content, 16.0, t.text_normal, actions);
-                        }
-                        self.attachments_ui(ui, &m.attachments, self.sensitive_mask(m), (m.channel_id, m.id), actions);
-                        self.embeds_ui(ui, m, actions);
-                    }
-                    ui.allocate_exact_size(vec2(PIN_TEXT_W, text.min_rect().height()), Sense::hover());
-                });
-            })
-            .response
-            .rect
-    }
-
     /// Discord's pin notice: "**X** pinned **a message** to this channel.
     /// See all **pinned messages**." — the first link jumps to the pinned
     /// message, the second opens the pins popout.
     pub(super) fn pin_notice(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) {
-        use super::chat::UiAction;
         let t = &self.theme;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -915,11 +863,10 @@ impl RustCord {
     }
 }
 
-/// The pins popout, its cards (4 px short of the list, which starts 8 px in)
-/// and a card's text column (72 px in, 16 px padding on the right).
+/// The pins popout and its cards (4 px short of the list, which starts 8 px
+/// in).
 const PINS_W: f32 = 420.0;
 const PIN_CARD_W: f32 = 400.0;
-const PIN_TEXT_W: f32 = PIN_CARD_W - 72.0 - 16.0;
 
 /// Where the chat header leaves its pin button's rect each frame (egui temp
 /// data), for the popout to hang under.

@@ -10,6 +10,7 @@ use super::motion::{self, Motion};
 use super::profile_theme as theme;
 use super::{paint_avatar, paint_status_dot, status_label, SizedOffScreen};
 use crate::app::RustCord;
+use crate::features::PickerTarget;
 use crate::style::{bold, bold_font, icon, icon_font, overlay, rgb, POPOUT_SHADOW};
 use discord::http::ProfilePlace;
 use discord::model::{channel_kind, Id, Message, User};
@@ -804,9 +805,13 @@ impl RustCord {
         super::SubLine::own(&self.store.my_activities, voice, emoji, text)
     }
 
-    /// Image for your own custom status emoji (custom emoji by ID, else Unicode).
+    /// Image for your own custom status emoji.
     pub(crate) fn my_status_emoji(&self) -> Option<String> {
-        let c = self.store.my_custom.as_ref()?;
+        self.status_picture(self.store.my_custom.as_ref()?)
+    }
+
+    /// Image of a status's emoji (custom emoji by ID, else Unicode).
+    fn status_picture(&self, c: &CustomStatus) -> Option<String> {
         match (c.emoji_id, c.emoji_name.as_deref()) {
             (Some(id), _) => {
                 // The settings don't say whether it's animated; your servers might.
@@ -1695,6 +1700,9 @@ impl RustCord {
             // Everything between the header and the message box.
             let mut sections = |ui: &mut Ui| {
             let own = match kind {
+                // (Being edited, it's the profile others see: without the
+                // name "Customise Look" gives it on this computer.)
+                _ if edit.is_some() => None,
                 // (Your nickname for a friend, as the DM list shows it.)
                 CardKind::Panel => self.store.nick_in(None, self.current_channel, user.id),
                 _ => discord::looks::name(user.id).map(String::from),
@@ -3570,19 +3578,24 @@ impl RustCord {
         }
     }
 
-    /// Discord's "Set a custom status" dialog (keeps the current emoji).
+    /// Discord's "Set a custom status" dialog.
     pub fn custom_status_dialog_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut text) = self.custom_status_dialog.take() else { return };
+        let Some(mut new) = self.custom_status_dialog.take() else { return };
         let t = self.theme.clone();
-        let emoji = self.my_status_emoji();
+        let emoji = self.status_picture(&new);
         let name = self.store.me.as_ref().map(|u| crate::streamer::name(u).into_owned()).unwrap_or_default();
         // The dimmed app takes the pointer: a click off the dialog stops here.
         crate::style::backdrop(ctx, "status_dim", Order::Foreground, 150);
+        // (The emoji picker lies over it and takes the keys and clicks, also
+        // the click that closes it.)
+        let picking = self.emoji_picker.as_ref().is_some_and(|p| matches!(p.target, PickerTarget::CustomStatus))
+            || ctx.data(|d| d.get_temp::<u64>(super::popups::dismissed_id())) == Some(ctx.cumulative_pass_nr());
         // (Escape with the "Clear after" list open closes just the list.)
-        let escape = ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.memory(|m| m.any_popup_open());
-        let (mut save, mut cancel, mut clear) = (false, escape, false);
+        let escape = !picking && ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.memory(|m| m.any_popup_open());
+        let (mut save, mut cancel, mut clear, mut pick_at) = (false, escape, false, None);
         // (Before the field below can change it.)
-        let unchanged = text == self.store.my_custom.as_ref().map(|c| c.text.as_str()).unwrap_or_default();
+        let old = self.store.my_custom.as_ref();
+        let unchanged = new.text == old.map_or("", |c| c.text.as_str()) && new.emoji_id == old.and_then(|c| c.emoji_id) && new.emoji_name == old.and_then(|c| c.emoji_name.clone());
         // "Clear after": what the dialog started on, kept while it's open
         // (the pass it was last shown in tells a dialog opened anew).
         let now = chrono::Local::now();
@@ -3610,24 +3623,38 @@ impl RustCord {
                         ui.add_space(6.0);
                         Frame::none().fill(t.input_bg).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::symmetric(10.0, 6.0)).show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                                let (r, b) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                                let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                super::a11y(&b, egui::WidgetType::Button, crate::i18n::tr("Select emoji"));
                                 match &emoji {
                                     Some(e) => {
-                                        super::paint_contained(ui, r, egui::Image::new(e.as_str()));
+                                        super::paint_contained(ui, if b.hovered() { r.expand(1.5) } else { r }, egui::Image::new(e.as_str()));
                                     }
                                     None => {
-                                        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(18.0), t.interactive_normal);
+                                        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(18.0), if b.hovered() { t.header_primary } else { t.interactive_normal });
                                     }
                                 }
+                                if b.clicked() && !picking {
+                                    // Beside the dialog, or under its field
+                                    // where there's no room for it.
+                                    let beside = r.left() - 31.0 - 8.0 - super::expression::REACT_W;
+                                    pick_at = Some(if beside >= 8.0 { pos2(beside, r.center().y - super::expression::REACT_H / 2.0) } else { pos2(r.left() - 10.0, r.bottom() + 12.0) });
+                                }
+                                if !picking {
+                                    b.on_hover_text(crate::i18n::tr("Select emoji"));
+                                }
                                 let field = ui.add(
-                                    TextEdit::singleline(&mut text)
+                                    TextEdit::singleline(&mut new.text)
                                         .frame(false)
                                         .hint_text(crate::i18n::tr("Support has arrived!"))
                                         .desired_width(ui.available_width() - 24.0)
                                         .char_limit(128),
                                 );
-                                field.request_focus();
-                                save |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                // (The picker's search has the keyboard while it's open.)
+                                if !picking {
+                                    field.request_focus();
+                                    save |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                }
                                 let (x, b) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
                                 let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(10.0), if b.hovered() { t.header_primary } else { t.interactive_normal });
@@ -3656,27 +3683,26 @@ impl RustCord {
                         });
                     });
             });
-        // Clicking off the dialog closes it, unless a new status is typed in.
-        cancel |= unchanged && super::pressed_outside(ctx, area.response.rect);
+        // Clicking off the dialog closes it, unless a new status is in it.
+        cancel |= unchanged && !picking && super::pressed_outside(ctx, area.response.rect);
         // (The status picked, not "idle" for being away.)
         let st = if self.store.chosen_status.is_empty() { "online".to_string() } else { self.store.chosen_status.clone() };
         if save {
-            let now = self.store.my_custom.clone();
-            let text = text.trim().to_string();
-            let keep_emoji = now.as_ref().is_some_and(|c| c.emoji_id.is_some() || c.emoji_name.is_some());
-            let cs = (!text.is_empty() || keep_emoji).then(|| CustomStatus {
-                text,
-                emoji_name: now.as_ref().and_then(|c| c.emoji_name.clone()),
-                emoji_id: now.as_ref().and_then(|c| c.emoji_id),
-                expires_at_ms: clear_after.end(chrono::Local::now()).and_then(|e| u64::try_from(e.timestamp_millis()).ok()),
-                label: None,
-            });
-            self.set_status(&st, cs);
+            new.text = new.text.trim().to_string();
+            new.expires_at_ms = clear_after.end(chrono::Local::now()).and_then(|e| u64::try_from(e.timestamp_millis()).ok());
+            new.label = None;
+            let says_something = !new.text.is_empty() || new.emoji_id.is_some() || new.emoji_name.is_some();
+            self.set_status(&st, says_something.then_some(new));
         } else if clear {
             self.set_status(&st, None);
         } else if !cancel {
-            self.custom_status_dialog = Some(text);
+            self.custom_status_dialog = Some(new);
             ctx.data_mut(|d| d.insert_temp(clear_id, (clear_after, pass)));
+        }
+        if self.custom_status_dialog.is_none() && picking {
+            self.emoji_picker = None;
+        } else if let Some(at) = pick_at {
+            self.open_emoji_picker(PickerTarget::CustomStatus, at);
         }
     }
 
@@ -4781,8 +4807,16 @@ fn returning_after(last_played: chrono::DateTime<chrono::Utc>, now: chrono::Date
 
 /// Marks a Recent Activity entry that is RustCord's own, with the game's program.
 const PLAYED_HERE: &str = "played_here";
+/// When an entry's game was last played here, later than Discord knows of.
+const LAST_HERE: &str = "last_here";
 /// The most games played here that join Discord's entries.
 const PLAYED_HERE_SHOWN: usize = 10;
+
+/// When an entry's game or song was on (Unix seconds): Discord's entries are
+/// made as it ends, and their IDs say when.
+fn entry_at(e: &serde_json::Value) -> Option<i64> {
+    e[LAST_HERE].as_i64().or_else(|| e["id"].as_str()?.parse::<u64>().ok().map(|id| (Id(id).timestamp_ms() / 1000) as i64))
+}
 
 /// A game played on this computer, in the form of Discord's entries: one it
 /// last made when the game was last played.
@@ -4792,16 +4826,27 @@ fn played_here(p: &crate::play_time::Played) -> serde_json::Value {
 }
 
 /// The games played here that Discord doesn't list for you, among its entries
-/// by when they were last played.
+/// by when they were last played. One it lists from an earlier day (it only
+/// hears of a game with "Add my games to Recent Activity" on) gets the time
+/// you last played it here.
 fn add_games_played_here(entries: &mut Vec<serde_json::Value>, played: &[crate::play_time::Played]) {
+    let mut moved = false;
+    for e in entries.iter_mut().filter(|e| e["extra"]["type"] == "played_game_extra") {
+        let app = e["extra"]["application_id"].as_str();
+        let last = played.iter().find(|p| p.total >= 60 && p.application_id.is_some() && p.application_id.as_deref() == app).map(|p| p.last);
+        if let Some(last) = last.filter(|last| entry_at(e).is_some_and(|at| *last > at)) {
+            e[LAST_HERE] = last.into();
+            moved = true;
+        }
+    }
     let listed = |entries: &[serde_json::Value], p: &crate::play_time::Played| {
         p.application_id.is_some() && entries.iter().any(|e| e["extra"]["type"] == "played_game_extra" && e["extra"]["application_id"].as_str() == p.application_id.as_deref())
     };
     // (A minute at least: not something that only started and closed.)
     let new: Vec<_> = played.iter().filter(|p| p.total >= 60 && !listed(entries, p)).take(PLAYED_HERE_SHOWN).map(played_here).collect();
-    if !new.is_empty() {
+    if moved || !new.is_empty() {
         entries.extend(new);
-        entries.sort_by_key(|e| std::cmp::Reverse(e["id"].as_str().and_then(|id| id.parse::<u64>().ok())));
+        entries.sort_by_key(|e| std::cmp::Reverse(entry_at(e)));
     }
 }
 
@@ -4820,7 +4865,7 @@ impl RustCord {
         let now = chrono::Utc::now();
         for e in entries {
             let id = e["id"].as_str().and_then(|s| s.parse::<u64>().ok()).map(Id);
-            let age = id.map(|id| now.timestamp() - (id.timestamp_ms() / 1000) as i64);
+            let age = entry_at(e).map(|at| now.timestamp() - at);
             // (title, line under it, picture, the game's app, time icon, a
             // song's Spotify pages: track, album, artist)
             let (title, under, picture, app, glyph, spotify) = match e["extra"]["type"].as_str() {
@@ -4964,6 +5009,21 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_played_here_later_than_discord_heard_of_it_counts_from_then() {
+        let (now, day) = (1_798_880_000_i64, 86_400);
+        let id = |at: i64| Id::from_timestamp_ms(at as u64 * 1000).to_string();
+        let entry = |app: &str, at: i64| serde_json::json!({ "id": id(at), "extra": { "type": "played_game_extra", "application_id": app, "game_name": app } });
+        let played = |app: &str, last: i64| crate::play_time::Played { application_id: Some(app.into()), last, total: 360, ..Default::default() };
+        let mut list = vec![entry("1", now - day), entry("2", now - 3 * day)];
+        add_games_played_here(&mut list, &[played("2", now - 3600), played("3", now - 2 * day), played("1", now - 5 * day)]);
+        let apps: Vec<_> = list.iter().map(|e| e["extra"]["application_id"].as_str().unwrap()).collect();
+        assert_eq!(apps, ["2", "1", "3"]);
+        assert_eq!(list.iter().map(|e| entry_at(e).unwrap()).collect::<Vec<_>>(), [now - 3600, now - day, now - 2 * day]);
+        // (Clearing it from your history goes by Discord's ID.)
+        assert_eq!(list[0]["id"], id(now - 3 * day));
+    }
 
     #[test]
     fn the_badge_list_opens_on_the_card_it_was_clicked_on() {

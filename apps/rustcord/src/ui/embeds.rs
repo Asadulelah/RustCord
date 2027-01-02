@@ -458,13 +458,13 @@ impl RustCord {
     /// All of a message's embeds, below its text.
     pub(super) fn embeds_ui(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<UiAction>) {
         let cards = self.discord_setting("render_embeds", true);
-        let (me, guild) = (self.store.me_id(), m.guild_id.or_else(|| self.store.channels.get(&m.channel_id).and_then(|c| c.guild_id)));
+        let me = self.store.me_id();
         // Discord: embeds come off your own messages, and with Manage
         // Messages anyone's; never Clyde's, an ephemeral one's, or a message
         // that would be left with nothing (no text, stickers, components,
         // forward or poll).
         let keeps_something = !m.content.is_empty() || !m.sticker_items.is_empty() || !m.components.is_empty() || !m.message_snapshots.is_empty() || m.poll.is_some();
-        let can_suppress = (me == Some(m.author.id) || guild.is_some_and(|g| self.store.has_perm(g, 1 << 13))) && m.author.id != discord::model::CLYDE && m.flags & 64 == 0 && keeps_something && !m.meta.snapshot;
+        let can_suppress = (me == Some(m.author.id) || self.store.allowed_in(m.channel_id, 1 << 13)) && m.author.id != discord::model::CLYDE && m.flags & 64 == 0 && keeps_something && !m.meta.snapshot;
         // Discord's accessories box: 2 px above its first item, 4 px between
         // items, 2 px below the last.
         let mut shown = 0usize;

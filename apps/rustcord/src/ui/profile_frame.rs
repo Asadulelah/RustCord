@@ -14,8 +14,11 @@ use serde_json::Value;
 /// Discord fades a frame in once its pictures are there.
 const FADE_S: f32 = 0.15;
 /// Side pictures that only fit a tall card are left off one as wide as this
-/// against its height.
-const WIDE_CARD: f32 = 300.0 / 480.0;
+/// against its height. (Discord leaves them off a card 300 px wide and under
+/// 480 tall. The same person's card is shorter in RustCord, without Discord's
+/// wishlist and shop rows, so the limit is lower here: a lights frame lost
+/// its sides on ordinary profiles.)
+const WIDE_CARD: f32 = 300.0 / 400.0;
 
 #[derive(Deserialize)]
 #[serde(default)]

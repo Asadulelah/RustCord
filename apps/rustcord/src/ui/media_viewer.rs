@@ -194,8 +194,11 @@ impl RustCord {
             .unwrap_or_else(|| super::anim_sized(&v.image, play, Some(px), true));
         let picture = egui::Image::new(uri.clone());
         let loaded = picture.load_for_size(ctx, room.size());
-        // Until it is there: the copy you clicked, stretched to its size.
-        let small = matches!(loaded, Ok(egui::load::TexturePoll::Pending { .. })).then(|| crate::net_images::other_size(&uri)).flatten();
+        // Until it is there (or if it never comes): the copy you clicked,
+        // stretched to its size, or a stand-in.
+        let missing = !matches!(loaded, Ok(egui::load::TexturePoll::Ready { .. }));
+        let small = missing.then(|| crate::net_images::other_size(&uri)).flatten();
+        let blank = small.is_none() && matches!(loaded, Ok(egui::load::TexturePoll::Pending { .. }));
         let picture = small.map_or(picture, egui::Image::from_texture);
         let natural = match loaded {
             // (A clip's frames can be smaller than the clip is.)
@@ -242,7 +245,12 @@ impl RustCord {
                 }
                 Some(fitted) => {
                     let rect = Rect::from_center_size(room.center(), fitted);
-                    picture.paint_at(ui, rect);
+                    if blank {
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                        super::chat_placeholder::block(&mut child, rect.size(), ICON, 6.0);
+                    } else {
+                        picture.paint_at(ui, rect);
+                    }
                     ui.data_mut(|d| d.insert_temp(place_id, rect));
                     let lens = self.rencord.enabled("ImageZoom").is_some();
                     let place = ui.interact(rect, egui::Id::new("media_viewer_picture"), if lens || readable { Sense::click_and_drag() } else { Sense::click() }).on_hover_cursor(if picking { CursorIcon::Default } else { CursorIcon::ZoomIn });

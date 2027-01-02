@@ -426,8 +426,7 @@ fn plan(app: &mut RustCord, args: &Args, guild: Id, people: Vec<Id>) -> Result<P
             };
             for (user, name) in people.iter().zip(&names) {
                 let Some(channel) = app.mod_voice_channel(guild, *user) else { return Err(format!("{name} isn't in a voice channel of the server.")) };
-                let here = store.channels.get(&channel).and_then(|c| store.channel_perms(c));
-                if here.unwrap_or_else(|| store.guild_perms(guild)) & (need | permissions::ADMINISTRATOR) == 0 {
+                if !store.allowed_in(channel, need) {
                     return Err(format!("Your user may not do that in {}.", text::channel_name(app, channel)));
                 }
             }
