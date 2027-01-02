@@ -94,7 +94,15 @@ where
         if path.exists() && std::os::unix::net::UnixStream::connect(&path).is_err() {
             let _ = std::fs::remove_file(&path);
         }
-        if let Ok(listener) = UnixListener::bind(&path) {
+        // Only this user may connect, from the moment the socket is there:
+        // without XDG_RUNTIME_DIR it sits in a shared folder. Games run as the
+        // same user, so nothing changes for them.
+        // SAFETY: the umask only says how private new files are, and is put
+        // back at once.
+        let before = unsafe { libc::umask(0o077) };
+        let bound = UnixListener::bind(&path);
+        unsafe { libc::umask(before) };
+        if let Ok(listener) = bound {
             chosen = Some((path, listener));
             break;
         }
@@ -103,15 +111,6 @@ where
         log::warn!("rpc: every discord-ipc socket is in use; Rich Presence is off");
         return;
     };
-    // Only this user may connect. Without XDG_RUNTIME_DIR the socket sits in
-    // a shared folder, and its mode would otherwise depend on the umask. Games
-    // run as the same user, so nothing changes for them.
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
-            log::warn!("rpc: could not make {} private: {e}", path.display());
-        }
-    }
     log::info!("rpc: serving Rich Presence on {}", path.display());
     // (Dropped with this task, which hangs up on the games.)
     let mut games = tokio::task::JoinSet::new();
@@ -444,6 +443,27 @@ pub fn spotify_same(a: Option<&Value>, b: Option<&Value>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Any program on this PC can send a frame: what it packs into one only
+    /// costs as much as the frame is big. (serde_json 1.0.154 went one call
+    /// deeper for each of these layers, past the end of the stack: it took its
+    /// own name for a raw value from others, too.)
+    #[test]
+    fn layers_in_a_frame_do_no_harm() {
+        const NAME: &str = "$serde_json::private::RawValue";
+        let mut frame = String::from("null");
+        for _ in 0..68 {
+            let inside = format!("{}{frame}{}", "[".repeat(120), "]".repeat(120)).replace('\\', "\\u005c").replace('"', "\\u0022");
+            let layer = format!("{{\"{NAME}\":\"{inside}\"}}");
+            if layer.len() > MAX_FRAME {
+                break;
+            }
+            frame = layer;
+        }
+        assert!(frame.len() > MAX_FRAME / 2);
+        let read = std::thread::Builder::new().stack_size(2 << 20).spawn(move || serde_json::from_str::<Value>(&frame).is_ok());
+        assert!(read.unwrap().join().is_ok());
+    }
 
     #[test]
     fn spotify_tracks_become_listening_activities() {

@@ -2085,15 +2085,19 @@ fn read_frames<Picture>(
                 };
                 // The real row pitch comes from the 2-D buffer; padded rows are
                 // why a wrong guess shows up as diagonal stripes.
-                let img = if let Ok(b2) = windows::core::Interface::cast::<IMF2DBuffer>(&buf) {
-                    let mut scan0 = std::ptr::null_mut::<u8>();
-                    let mut pitch = 0i32;
+                let img = if let Ok(b2) = windows::core::Interface::cast::<IMF2DBuffer2>(&buf) {
+                    let (mut scan0, mut start) = (std::ptr::null_mut::<u8>(), std::ptr::null_mut::<u8>());
+                    let (mut pitch, mut size) = (0i32, 0u32);
                     // (Only to be read: the graphics card needn't have it back.)
-                    match windows::core::Interface::cast::<IMF2DBuffer2>(&buf) {
-                        Ok(b2) => b2.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut scan0, &mut pitch, &mut std::ptr::null_mut(), &mut 0),
-                        Err(_) => b2.Lock2D(&mut scan0, &mut pitch),
+                    b2.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut scan0, &mut pitch, &mut start, &mut size).map_err(e)?;
+                    // The first and the last row that are read below: both in
+                    // what is locked, or the picture isn't as big as it says.
+                    let (last, bytes) = if yuv.is_some() { (h + (ay + ah - 1) / 2, w) } else { (ay + ah - 1, w * 4) };
+                    let rows = [0, last as isize * pitch as isize].map(|row| scan0 as isize - start as isize + row);
+                    if rows.iter().any(|row| *row < 0 || *row as usize + bytes > size as usize) {
+                        let _ = b2.Unlock2D();
+                        return Err("the decoder's picture is smaller than it should be".into());
                     }
-                    .map_err(e)?;
                     // Row `y` from the top, `len` bytes: `pitch` bytes on from
                     // the one above (negative: stored bottom-up).
                     let line = |y: usize, len: usize| std::slice::from_raw_parts(scan0.offset(y as isize * pitch as isize), len);

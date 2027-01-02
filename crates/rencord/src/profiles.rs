@@ -36,11 +36,17 @@ pub fn for_backup(file: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `rencord.json` from such a backup, with the secrets and the records of the
-/// one it replaces, and the plugins the backup doesn't know as they are there.
-pub fn restored(backup: &[u8], current: &[u8]) -> Option<Vec<u8>> {
+/// one it replaces (if there is one), and the plugins the backup doesn't know
+/// as they are there. `theme_file` says where a theme's file is here, given
+/// where it was when the backup was made.
+pub fn restored(backup: &[u8], current: Option<&[u8]>, theme_file: impl FnOnce(&str) -> Option<String>) -> Option<Vec<u8>> {
     use std::collections::btree_map::Entry::{Occupied, Vacant};
     let mut config: ConfigFile = serde_json::from_slice(backup).ok()?;
-    let current: ConfigFile = serde_json::from_slice(current).ok()?;
+    let current: ConfigFile = current.and_then(|now| serde_json::from_slice(now).ok()).unwrap_or_default();
+    let theme = &mut config.theme.source;
+    if *theme != current.theme.source && theme.as_ref().is_some_and(|source| !source.starts_with("https://")) {
+        *theme = theme.as_deref().and_then(theme_file);
+    }
     for (id, now) in current.plugins {
         match config.plugins.entry(id) {
             Vacant(place) => {
@@ -148,12 +154,28 @@ fn files_cannot_transfer_secrets_state_or_unrecognised_values() {
 fn a_backup_leaves_the_plugins_it_does_not_know() {
     let backup = br#"{"plugins":{"Old":{"enabled":false,"settings":{"size":2.0}}}}"#;
     let now = br#"{"plugins":{"Old":{"enabled":true,"settings":{"size":1.0,"apiKey":"mine"},"state":"kept"},"New":{"enabled":true,"settings":{"size":3.0},"state":"its own"}}}"#;
-    let config: ConfigFile = serde_json::from_slice(&restored(backup, now).unwrap()).unwrap();
+    let config: ConfigFile = serde_json::from_slice(&restored(backup, Some(now), |_| None).unwrap()).unwrap();
     let (old, new) = (&config.plugins["Old"], &config.plugins["New"]);
     assert!(!old.enabled && old.state.as_deref() == Some("kept"));
     assert_eq!((old.settings.get("size"), old.settings.get("apiKey")), (Some(&SettingValue::Number(2.0)), Some(&SettingValue::Text("mine".into()))));
     assert!(new.enabled && new.state.as_deref() == Some("its own"));
     assert_eq!(new.settings.get("size"), Some(&SettingValue::Number(3.0)));
+}
+
+#[test]
+fn a_backup_names_no_theme_file_of_its_own() {
+    let theme = |source: &str, now: Option<&str>| {
+        let config = |source| serde_json::to_vec(&ConfigFile { theme: crate::ThemeConfig { source, ..Default::default() }, ..Default::default() }).unwrap();
+        let now = now.map(|now| config(Some(now.to_owned())));
+        let restored = restored(&config(Some(source.to_owned())), now.as_deref(), |path| Some(format!("here:{path}"))).unwrap();
+        serde_json::from_slice::<ConfigFile>(&restored).unwrap().theme.source.unwrap()
+    };
+    assert_eq!(theme("https://a.b/c.css", None), "https://a.b/c.css");
+    assert_eq!(theme(r"D:\c.css", Some(r"D:\c.css")), r"D:\c.css");
+    for other in [r"D:\c.css", r"\\host\share\c.css", "http://a.b/c.css"] {
+        assert_eq!(theme(other, None), format!("here:{other}"));
+        assert_eq!(theme(other, Some("E:/d.css")), format!("here:{other}"));
+    }
 }
 
 #[test]

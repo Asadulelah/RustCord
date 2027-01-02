@@ -120,9 +120,14 @@ fn without_fragment(uri: &str) -> &str {
     uri.split('#').next().unwrap_or(uri)
 }
 
-/// A downloaded SVG, drawn by [`crate::svg`] at the size it's shown at.
+/// Where Discord keeps its own art. What people upload is never there.
+const ART: [&str; 3] = ["https://discord.com/assets/", "https://cdn.discordapp.com/assets/", "https://cdn.discordapp.com/quests/"];
+
+/// A downloaded SVG, drawn by [`crate::svg`] at the size it's shown at: one of
+/// Discord's own. How much work an SVG takes is up to whoever made it, so
+/// nobody else's is drawn (Discord web shows them as files, too).
 fn is_svg(uri: &str) -> bool {
-    without_fragment(uri).split('?').next().unwrap_or(uri).ends_with(".svg")
+    ART.iter().any(|place| uri.starts_with(place)) && without_fragment(uri).split('?').next().unwrap_or(uri).ends_with(".svg")
 }
 
 /// `#fit=<w>x<h>`: a picture drawn at most that big (in pixels), however big
@@ -1277,7 +1282,7 @@ mod decode_order_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{addresses, ask, asked_for, fit_of, log_url, same_picture, shrink_to_cover};
+    use super::{addresses, ask, asked_for, fit_of, is_svg, log_url, same_picture, shrink_to_cover};
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1290,6 +1295,23 @@ mod tests {
         assert_eq!(came(400, 300), None);
         assert_eq!(came(401, 301), None);
         assert_eq!(asked_for("https://cdn.discordapp.com/attachments/1/2/a.png?ex=1", &image::DynamicImage::new_rgba8(4000, 3000)), None);
+    }
+
+    #[test]
+    fn only_discords_own_art_is_drawn_as_an_svg() {
+        for art in ["https://discord.com/assets/ea08bfae3e0ab96d.svg", "https://cdn.discordapp.com/assets/content/bc32.svg?size=64#fit=10x10", "https://cdn.discordapp.com/quests/1/logo.svg"] {
+            assert!(is_svg(art), "{art}");
+        }
+        for other in [
+            "https://cdn.discordapp.com/attachments/1/2/assets/a.svg",
+            "https://media.discordapp.net/attachments/1/2/a.svg?width=10&height=10",
+            "https://images-ext-1.discordapp.net/external/a/https/discord.com/assets/a.svg",
+            "https://discord.com.example/assets/a.svg",
+            "https://example.com/?https://discord.com/assets/a.svg",
+            "https://discord.com/assets/a.png",
+        ] {
+            assert!(!is_svg(other), "{other}");
+        }
     }
 
     /// The chat's small copy stands in for the big one, and no other picture does.

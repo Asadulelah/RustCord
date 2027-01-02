@@ -942,8 +942,9 @@ pub struct RustCord {
     pub team_test: Option<std::sync::Arc<crate::team_message::TeamMessage>>,
     pub team_question: crate::ui::team_message::Question,
     pub team_desk: crate::team_message::send::Desk,
-    /// The settings backup "Restore these settings?" asks about.
-    pub restoring: Option<crate::backup::Backup>,
+    /// The settings backup "Restore these settings?" asks about, and in words
+    /// what it would turn on.
+    pub restoring: Option<(crate::backup::Backup, Vec<String>)>,
     /// Your Nitro client theme's colours (from the account settings).
     pub client_theme: crate::features::AccountTheme,
     /// Settings → Account: a username / email / password change in progress.
@@ -1056,8 +1057,6 @@ pub struct RustCord {
     pub fake_nitro_gif: Option<crate::ui::fake_nitro::StickerGif>,
     /// VoiceMessages: the microphone button's recording, while there is one.
     pub voice_messages: crate::voice_message::VoiceMessages,
-    /// The link "Visit Site" just let through.
-    pub allowed_link: Option<String>,
     /// Following an announcement channel: Discord's Follow window.
     pub follow: Option<crate::ui::follow::Follow>,
     /// "Your badges" window: (badges, selected).
@@ -1549,7 +1548,6 @@ impl RustCord {
             fake_nitro_ask: None,
             fake_nitro_gif: None,
             voice_messages: Default::default(),
-            allowed_link: None,
             follow: None,
             apps: HashMap::new(),
             apps_wanted: Default::default(),
@@ -7576,45 +7574,7 @@ impl eframe::App for RustCord {
                 ctx.open_url(egui::OpenUrl::new_tab(url));
             }
         }
-        // Links come from other people (messages, embeds, profiles, a game's
-        // Rich Presence buttons). Only web addresses are handed to Windows:
-        // anything else (`file:`, a program's own scheme, a network path)
-        // could start something instead of opening a page.
-        ctx.output_mut(|o| {
-            if o.open_url.as_ref().is_some_and(|u| !crate::embed_view::is_web(&u.url)) {
-                if let Some(u) = o.open_url.take() {
-                    log::warn!("refused to open a link that isn't a web address ({})", crate::login_view::short(&u.url));
-                }
-            }
-        });
-        // A web link to somewhere that isn't Discord (or a site you trust)
-        // waits for "Leaving RustCord" first; the one just confirmed goes,
-        // and so does one the middle button opened, as in a browser.
-        let at_once = crate::ui::leaving::take_opened_at_once(ctx);
-        let pending = ctx.output_mut(|o| o.open_url.take());
-        if let Some(u) = pending {
-            let middle = at_once.is_some_and(|a| a == u.url);
-            if self.allowed_link.take().is_some_and(|a| a == u.url) || middle || self.link_trusted(&u.url) {
-                // Dev aid: a test window logs the link instead of starting the
-                // browser of the person at the computer.
-                let dry_run = crate::diagnostics::dev_var_os("RUSTCORD_DEV_NO_BROWSER").is_some();
-                if dry_run {
-                    log::info!("dev: would open {} ({})", crate::login_view::short(&u.url), if middle { "middle click" } else { "click" });
-                }
-                // On Linux RustCord starts the browser itself, so that it gets
-                // the desktop's environment rather than the X11 one RustCord's
-                // window runs with (see `linux::prefer_x11`).
-                let opened = dry_run || (!middle && self.open_app_link(&u.url));
-                #[cfg(target_os = "linux")]
-                let opened = opened || crate::linux::open_url(&u.url);
-                if !opened {
-                    ctx.output_mut(|o| o.open_url = Some(u));
-                }
-            } else {
-                self.ask_before_leaving(u.url);
-                ctx.request_repaint();
-            }
-        }
+        self.check_link(ctx);
         self.perf.frame_done(ctx);
     }
 }

@@ -4038,7 +4038,7 @@ fn theme_drop_target(ui: &Ui, t: &Theme) {
 /// Open a folder in the system's file manager.
 pub(super) fn open_folder(dir: &std::path::Path) {
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+    let _ = std::process::Command::new(crate::diagnostics::windows_program("explorer.exe")).arg(dir).spawn();
     #[cfg(target_os = "linux")]
     crate::linux::open_folder(dir);
     #[cfg(target_os = "macos")]

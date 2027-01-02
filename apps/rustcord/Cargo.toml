@@ -59,6 +59,9 @@ bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode"] }
 rfd = "0.15"
 url = "2"
+# Starts the browser (ui/leaving.rs, the only place that does), as egui's own
+# links would. "hardened": web addresses only, whatever it is given.
+webbrowser = { version = "1.2", features = ["hardened"] }
 wry = "=0.57.0"
 rodio = { version = "0.23", default-features = false, features = ["playback", "symphonia-all"] }
 serde = "1"
@@ -107,7 +110,7 @@ ksni = { version = "0.3", features = ["blocking"] }
 # from the Settings portal (src/tray.rs), and desktop notifications
 # (org.freedesktop.Notifications) on the network thread's runtime, through the
 # zbus ksni already brings.
-zbus = { version = "=5.19.0", default-features = false, features = ["tokio", "blocking-api"] }
+zbus = { version = "=5.19.3", default-features = false, features = ["tokio", "blocking-api"] }
 # Session input outside RustCord, including native Wayland apps under XWayland.
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

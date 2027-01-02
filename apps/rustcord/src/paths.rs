@@ -13,6 +13,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// Whether `name` is a file's name and no more: joined to a folder, it stays in
+/// there. (A whole path would take the folder's place.)
+pub fn is_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
+}
+
 fn project() -> Option<directories::ProjectDirs> {
     if cfg!(test) {
         return None;

@@ -518,7 +518,7 @@ fn sticker_api(path: &str) -> Result<Value, String> {
 }
 
 fn message(id: u64, channel: u64, author: u64, content: &str) -> Value {
-    let mut v = scripted_message(id, channel, author, content);
+    let mut v = with_copies(scripted_message(id, channel, author, content));
     // Discord's scanner has looked at every picture (the sensitive content
     // filters' fixtures below say otherwise on purpose).
     for key in ["attachments", "embeds"] {
@@ -529,6 +529,21 @@ fn message(id: u64, channel: u64, author: u64, content: &str) -> Value {
         }
     }
     v
+}
+
+/// `message` with what Discord adds to an embed's pictures, and to the clip of
+/// a GIF: the address of its own copy (here that is the file itself).
+fn with_copies(mut message: Value) -> Value {
+    for embed in message.get_mut("embeds").and_then(Value::as_array_mut).into_iter().flatten() {
+        let gif = embed["type"] == "gifv";
+        for part in ["image", "thumbnail", "video"] {
+            if let Some(media) = embed.get_mut(part).filter(|_| part != "video" || gif).and_then(Value::as_object_mut) {
+                let file = media.get("url").cloned().unwrap_or_default();
+                media.entry("proxy_url").or_insert(file);
+            }
+        }
+    }
+    message
 }
 
 fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value {

@@ -216,6 +216,31 @@ fn readable_items<'de, D: Deserializer<'de>, T: de::DeserializeOwned>(d: D) -> R
     Ok(items.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
+/// Where Discord itself serves something that came with a message: a `copy` on
+/// its proxy, or the file's `own` address. `None` if only another server has
+/// it: that one is the sender's choice, and would see the IP address of
+/// everybody who looks at the message.
+fn on_discord<'a>(copy: &'a Option<String>, own: &'a str) -> Option<&'a str> {
+    copy.as_deref().filter(|c| !c.is_empty()).or_else(|| Some(own).filter(|o| crate::pictures::is_discords(o)))
+}
+
+/// An embed's picture, if Discord serves it ([`on_discord`]).
+fn embed_picture<'de, D: Deserializer<'de>>(d: D) -> Result<Option<EmbedMedia>, D::Error> {
+    Ok(Option::<EmbedMedia>::deserialize(d)?.filter(|m| on_discord(&m.proxy_url, &m.url).is_some()))
+}
+
+/// A component's picture or video, if Discord serves it ([`on_discord`]).
+fn component_media<'de, D: Deserializer<'de>>(d: D) -> Result<Option<UnfurledMedia>, D::Error> {
+    Ok(Option::<UnfurledMedia>::deserialize(d)?.filter(|m| on_discord(&m.proxy_url, &m.url).is_some()))
+}
+
+/// The pictures and videos of a gallery that Discord serves ([`on_discord`]).
+fn gallery_items<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<MediaItem>, D::Error> {
+    let mut items = Vec::<MediaItem>::deserialize(d)?;
+    items.retain(|i| on_discord(&i.media.proxy_url, &i.media.url).is_some());
+    Ok(items)
+}
+
 /// `v` as a `T` (one of the records here, whose every field may be missing).
 /// What can't be read in it (null where there was always a number, a kind of
 /// value Discord added since) counts as missing: one odd field of one role
@@ -1640,9 +1665,10 @@ pub struct Attachment {
 }
 
 impl Attachment {
+    /// Whether it is shown as a picture. (An SVG is a file, as on Discord web.)
     pub fn is_image(&self) -> bool {
         match &self.content_type {
-            Some(ct) => ct.starts_with("image/"),
+            Some(ct) => ct.starts_with("image/") && !ct.starts_with("image/svg"),
             None => {
                 let f = self.filename.to_ascii_lowercase();
                 [".png", ".jpg", ".jpeg", ".gif", ".webp"]
@@ -1684,6 +1710,20 @@ pub struct EmbedFooter {
     pub proxy_icon_url: Option<String>,
 }
 
+impl EmbedNamed {
+    /// The little picture beside the name, if Discord serves it.
+    pub fn icon(&self) -> Option<&str> {
+        on_discord(&self.proxy_icon_url, self.icon_url.as_deref().unwrap_or_default())
+    }
+}
+
+impl EmbedFooter {
+    /// The little picture beside the text, if Discord serves it.
+    pub fn icon(&self) -> Option<&str> {
+        on_discord(&self.proxy_icon_url, self.icon_url.as_deref().unwrap_or_default())
+    }
+}
+
 /// Message components: action rows, buttons and selects, plus the
 /// "Components V2" layout pieces (containers, sections, text, media…).
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1708,8 +1748,10 @@ pub struct Component {
     /// Section's thumbnail or button on the right.
     pub accessory: Option<Box<Component>>,
     /// Thumbnail / file media.
+    #[serde(deserialize_with = "component_media")]
     pub media: Option<UnfurledMedia>,
     pub file: Option<UnfurledMedia>,
+    #[serde(deserialize_with = "gallery_items")]
     pub items: Vec<MediaItem>,
     pub description: Option<String>,
     /// Separator: draw a line? 1 small / 2 large gap.
@@ -1843,8 +1885,11 @@ pub struct Embed {
     pub color: Option<u32>,
     pub author: Option<EmbedNamed>,
     pub provider: Option<EmbedNamed>,
+    #[serde(deserialize_with = "embed_picture")]
     pub image: Option<EmbedMedia>,
+    #[serde(deserialize_with = "embed_picture")]
     pub thumbnail: Option<EmbedMedia>,
+    /// (Or the address of a site's player, which Discord has no copy of.)
     pub video: Option<EmbedMedia>,
     pub fields: Vec<EmbedField>,
     pub footer: Option<EmbedFooter>,
@@ -1904,7 +1949,7 @@ impl Embed {
     /// through Discord's media proxy like the official client.
     pub fn video_url(&self) -> Option<String> {
         let v = self.video.as_ref()?;
-        Some(v.proxy_url.clone().filter(|u| !u.is_empty()).unwrap_or_else(|| v.url.clone()))
+        on_discord(&v.proxy_url, &v.url).map(str::to_string)
     }
 }
 
@@ -2850,6 +2895,13 @@ mod activity_tests {
     }
 
     #[test]
+    fn an_attached_svg_is_a_file() {
+        let shown = |kind: Option<&str>, name: &str| Attachment { content_type: kind.map(str::to_owned), filename: name.into(), ..Default::default() }.is_image();
+        assert!(shown(Some("image/png"), "a.png") && shown(None, "a.PNG"));
+        assert!(!shown(Some("image/svg+xml"), "a.svg") && !shown(Some("image/svg+xml; charset=utf-8"), "a.png") && !shown(None, "a.svg"));
+    }
+
+    #[test]
     fn a_voice_message_carries_its_length_and_waveform() {
         let m: Message = serde_json::from_value(serde_json::json!({
             "flags": 8192,
@@ -2969,6 +3021,35 @@ mod guild_image_tests {
 #[cfg(test)]
 mod unfurled_media_tests {
     use super::*;
+
+    /// What a message brings along is only loaded from Discord: another server
+    /// would learn who looks at the message.
+    #[test]
+    fn only_what_discord_serves_is_shown() {
+        let (theirs, copy, file) = (
+            "https://example.com/a.png",
+            "https://images-ext-1.discordapp.net/external/h/https/example.com/a.png",
+            "https://cdn.discordapp.com/attachments/1/2/a.png",
+        );
+        let media = |url: &str, copy: Option<&str>| json!({ "url": url, "proxy_url": copy, "width": 10, "height": 10 });
+        for (url, copied, shown) in [(theirs, None, false), (theirs, Some(""), false), (theirs, Some(copy), true), (file, None, true)] {
+            let e: Embed = serde_json::from_value(json!({
+                "type": "gifv", "image": media(url, copied), "thumbnail": media(url, copied), "video": media(url, copied),
+                "author": { "name": "a", "icon_url": url, "proxy_icon_url": copied },
+                "footer": { "text": "f", "icon_url": url, "proxy_icon_url": copied },
+            }))
+            .unwrap();
+            let c: Component = serde_json::from_value(json!({ "type": 12, "media": media(url, copied), "items": [{ "media": media(url, copied) }] })).unwrap();
+            let there = [
+                e.image.is_some(), e.thumbnail.is_some(), e.video_url().is_some(), e.author.unwrap().icon().is_some(),
+                e.footer.unwrap().icon().is_some(), c.media.is_some(), !c.items.is_empty(),
+            ];
+            assert_eq!(there, [shown; 7], "{url} {copied:?}");
+        }
+        // A site's player is no picture: it stays (and only opens with a click).
+        let player: Embed = serde_json::from_value(json!({ "type": "video", "video": { "url": "https://www.youtube.com/embed/x", "width": 1, "height": 1 } })).unwrap();
+        assert!(player.video.is_some() && player.video_url().is_none());
+    }
 
     #[test]
     fn unfurled_media_distinguishes_videos_from_images() {

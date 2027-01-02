@@ -1066,7 +1066,7 @@ impl RustCord {
                 let actions = &mut local;
                 // Footer: icon, text • timestamp (12 px medium, wraps).
                 let footer = e.footer.as_ref().filter(|f| !f.text.is_empty());
-                let footer_icon = footer.and_then(|f| f.proxy_icon_url.clone().or_else(|| f.icon_url.clone())).filter(|u| !u.is_empty());
+                let footer_icon = footer.and_then(|f| f.icon()).map(str::to_string);
                 let mut footer_text = footer.map(|f| f.text.clone()).unwrap_or_default();
                 if let Some(ts) = &e.timestamp {
                     let when = footer_time(ts);
@@ -1215,7 +1215,7 @@ impl RustCord {
         }
         if let Some(a) = e.author.as_ref().filter(|a| !a.name.is_empty()) {
             ui.add_space(8.0);
-            let icon_url = a.proxy_icon_url.clone().or_else(|| a.icon_url.clone()).filter(|u| !u.is_empty());
+            let icon_url = a.icon().map(str::to_string);
             let name_w = super::text_emoji_width(ui, &a.name, &bold_font(14.0)).ceil() + if icon_url.is_some() { 32.0 } else { 0.0 };
             let name_w = if super::emoji_line_bidi(&a.name, &a.name.chars().collect::<Vec<_>>(), false, true).is_some_and(|(rtl, _)| rtl) { w } else { name_w };
             let (row, resp) = ui.allocate_exact_size(vec2(name_w.min(w), if icon_url.is_some() { 24.0 } else { 22.0 }), Sense::click());

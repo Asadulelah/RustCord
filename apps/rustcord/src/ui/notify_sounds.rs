@@ -105,7 +105,11 @@ impl RustCord {
         if let Some((_, bytes)) = self.sound_files.iter().find(|(f, _)| f == file) {
             return Some(bytes.clone());
         }
-        let bytes: Arc<[u8]> = std::fs::read(self.sounds_dir()?.join(file)).ok()?.into();
+        let path = self.sounds_dir().filter(|_| crate::paths::is_name(file))?.join(file);
+        if std::fs::metadata(&path).ok()?.len() > MAX_BYTES {
+            return None;
+        }
+        let bytes: Arc<[u8]> = std::fs::read(path).ok()?.into();
         if self.sound_files.len() >= 4 {
             self.sound_files.remove(0);
         }

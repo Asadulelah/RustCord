@@ -447,11 +447,7 @@ fn product_thumbnail(product: &Value) -> Option<String> {
 }
 
 pub(super) fn pick_picture(aspect: f32) -> Option<super::crop::Crop> {
-    // (A test window has its file named, `RUSTCORD_DEV_FILE`: nobody sees a dialog there.)
-    let path = match crate::diagnostics::dev_var_os("RUSTCORD_DEV_FILE") {
-        Some(file) => file.into(),
-        None => crate::file_dialog::new().add_filter(crate::i18n::tr("Images"), &["png", "jpg", "jpeg", "gif", "webp"]).pick_file()?,
-    };
+    let path = crate::file_dialog::pick(crate::file_dialog::new().add_filter(crate::i18n::tr("Images"), &["png", "jpg", "jpeg", "gif", "webp"]))?;
     Some(super::crop::Crop::new(std::fs::read(path).ok()?.into(), aspect))
 }
 

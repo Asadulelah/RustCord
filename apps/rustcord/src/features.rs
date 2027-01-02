@@ -2343,7 +2343,7 @@ impl RustCord {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             // The text goes through an environment variable, never the command line.
-            let spawned = std::process::Command::new("powershell")
+            let spawned = std::process::Command::new(crate::diagnostics::windows_program(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
                 .args([
                     "-NoProfile",
                     "-NonInteractive",
