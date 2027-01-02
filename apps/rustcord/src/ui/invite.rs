@@ -90,6 +90,7 @@ impl RustCord {
     /// Open the invite modal for `channel` and ask Discord for a link.
     /// `source`: where the button is, as Discord's web client calls it.
     pub fn open_invite(&mut self, channel: Id, source: &'static str) {
+        let channel = self.store.invitable(channel);
         let m = InviteModal {
             channel,
             link: None,

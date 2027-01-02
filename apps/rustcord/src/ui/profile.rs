@@ -2988,7 +2988,7 @@ impl RustCord {
         let mut plain_hovered = false;
         let area = egui::Area::new(egui::Id::new("profile_more_menu")).order(Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
             super::ctx_menu_frame(&t).show(ui, |ui| {
-                ui.set_width(152.0);
+                super::menu_width(ui, 152.0);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let mut row = |ui: &mut Ui, label: &str, danger: bool, opens: Option<MoreSub>| -> bool {
                     // (A row stays lit while its submenu is open.)
@@ -3044,13 +3044,15 @@ impl RustCord {
         }
         let mut sub_rect = None;
         if let Some((which, top)) = sub {
-            let width = if which == MoreSub::Invite { 264.0 } else { 172.0 };
+            let id = egui::Id::new(("profile_more_sub", which as u8));
+            let least = if which == MoreSub::Invite { 264.0 } else { 172.0 };
             // To the right when there's room, else on the left.
-            let right = main.right() - 4.0 + width + 16.0 <= ctx.screen_rect().right();
+            let width = ctx.memory(|m| m.area_rect(id)).map_or(0.0, |r| r.width()).max(least + 16.0);
+            let right = main.right() - 4.0 + width <= ctx.screen_rect().right();
             let (pivot, at) = if right { (Align2::LEFT_TOP, pos2(main.right() - 4.0, top - 9.0)) } else { (Align2::RIGHT_TOP, pos2(main.left() + 4.0, top - 9.0)) };
-            let shown = egui::Area::new(egui::Id::new(("profile_more_sub", which as u8))).order(Order::Foreground).pivot(pivot).fixed_pos(at).constrain(true).show(ctx, |ui| {
+            let shown = egui::Area::new(id).order(Order::Foreground).pivot(pivot).fixed_pos(at).constrain(true).show(ctx, |ui| {
                 super::ctx_menu_frame(&t).show(ui, |ui| {
-                    ui.set_width(width);
+                    super::menu_width(ui, least);
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     match which {
                         MoreSub::Invite => {
@@ -3176,7 +3178,7 @@ impl RustCord {
     /// "Invite to Server": make an invite to `server`, for them alone as in
     /// Discord's client, and send it to them once it exists.
     pub(super) fn invite_from_profile(&mut self, user: Id, server: Id) {
-        let Some(channel) = self.store.first_text_channel(Some(server)) else { return };
+        let Some(channel) = self.store.first_text_channel(Some(server)).map(|c| self.store.invitable(c)) else { return };
         self.backend.send(crate::backend::Command::CreateInvite { channel, to: Some(user), invite: discord::http::InviteRequest::ForOne, location: "User Invite Context Menu" });
     }
 

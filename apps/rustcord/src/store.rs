@@ -2650,6 +2650,26 @@ impl Store {
         self.favorites.guild_visible.unwrap_or(!self.favorites.channels.is_empty())
     }
 
+    /// The channel an invite from `wanted` is for: that one (its channel, for
+    /// a thread), or the first in the list you may invite people to when you
+    /// may not there. Discord refuses invites to threads, and to channels
+    /// where you have no Create Invite.
+    pub fn invitable(&self, wanted: Id) -> Id {
+        let Some(c) = self.channels.get(&wanted) else { return wanted };
+        let Some(guild) = c.guild_id else { return wanted };
+        let home = Some(c).filter(|c| channel_kind::is_thread(c.kind)).and_then(|c| self.channels.get(&c.parent_id?)).unwrap_or(c);
+        let need = permissions::VIEW_CHANNEL | permissions::CREATE_INSTANT_INVITE;
+        let may = |c: &Channel| self.channel_perms(c).is_none_or(|p| p & need == need);
+        if may(home) {
+            return home.id;
+        }
+        let first = self.channel_rows(guild).into_iter().find_map(|r| match r {
+            ChannelRow::Channel { id, .. } => self.channels.get(&id).filter(|c| !channel_kind::is_thread(c.kind) && may(c)).map(|c| c.id),
+            _ => None,
+        });
+        first.unwrap_or(home.id)
+    }
+
     pub fn first_text_channel(&self, guild: Option<Id>) -> Option<Id> {
         if guild == Some(crate::app::FAVORITES) {
             return self
@@ -4706,6 +4726,32 @@ mod tests {
                 ChannelRow::Thread { name, .. } => format!("  {name}"),
             })
             .collect()
+    }
+
+    /// Discord refuses invites to threads, and to channels where you may
+    /// not invite.
+    #[test]
+    fn an_invite_goes_to_a_channel_you_may_invite_to() {
+        let mut store = Store::default();
+        store.me = Some(discord::model::User { id: Id(1), ..Default::default() });
+        let invite = permissions::CREATE_INSTANT_INVITE;
+        let gid = store
+            .upsert_guild(&json!({
+                "id": "500", "name": "Server",
+                "roles": [{ "id": "500", "name": "@everyone", "permissions": (permissions::VIEW_CHANNEL | invite).to_string(), "position": 0 }],
+                "channels": [
+                    { "id": "10", "type": 0, "name": "rules", "position": 0,
+                      "permission_overwrites": [{ "id": "500", "type": 0, "allow": "0", "deny": invite.to_string() }] },
+                    { "id": "11", "type": 0, "name": "general", "position": 1 },
+                ],
+                "threads": [{ "id": "12", "type": 11, "name": "a thread", "parent_id": "11", "guild_id": "500" }],
+            }))
+            .unwrap();
+        store.my_roles.insert(gid, vec![]);
+        assert_eq!(store.invitable(Id(11)), Id(11));
+        assert_eq!(store.invitable(Id(12)), Id(11), "a thread's channel");
+        assert_eq!(store.invitable(Id(10)), Id(11), "not in #rules");
+        assert_eq!(store.invitable(Id(77)), Id(77), "one RustCord doesn't know");
     }
 
     /// Opening a server by itself never lands in a channel you can't see:

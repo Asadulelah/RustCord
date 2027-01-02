@@ -349,6 +349,8 @@ pub struct CommandDraft {
     /// Put the caret at the end of this pill (Some(None): after the pills)
     /// on the next frame.
     pub focus: Option<Option<usize>>,
+    /// Ctrl+A was pressed: all of it is selected, the command's name too.
+    pub all: bool,
     /// Sending was stopped by this option (its name) and message.
     pub error: Option<(String, String)>,
 }
@@ -2175,7 +2177,7 @@ impl RustCord {
     /// Home → Nitro Home / Shop / Quests (loads its data the first time;
     /// Quests refresh every time, since progress moves).
     pub fn open_store_page(&mut self, page: StorePage) {
-        self.friends_open = true;
+        self.go_home();
         self.requests_open = false;
         self.store_page = Some(page);
         self.current_channel = None;
@@ -2194,9 +2196,17 @@ impl RustCord {
         }
     }
 
+    /// Home's pages are no server's: one opened from a server (a Nitro button
+    /// in its chat, a badge on a profile) leaves it, as in Discord.
+    fn go_home(&mut self) {
+        self.discover = None;
+        self.current_guild = None;
+        self.friends_open = true;
+    }
+
     /// Home → Message Requests.
     pub fn open_message_requests(&mut self) {
-        self.friends_open = true;
+        self.go_home();
         self.requests_open = true;
         self.store_page = None;
         self.current_channel = None;

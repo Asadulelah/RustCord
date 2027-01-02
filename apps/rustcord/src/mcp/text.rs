@@ -250,14 +250,14 @@ fn embed(e: &Embed, whole: bool, said: &str) -> Option<String> {
 /// The buttons and lists under a bot's message, in the order they are
 /// numbered in (from 1).
 pub fn controls(all: &[Component]) -> Vec<&Component> {
-    let mut out = Vec::new();
-    for c in all {
+    fn within<'a>(c: &'a Component, out: &mut Vec<&'a Component>) {
         if matches!(c.kind, BUTTON | 3 | 5..=8) {
             out.push(c);
         }
-        out.extend(controls(&c.components));
-        out.extend(c.accessory.as_deref().into_iter().flat_map(|a| controls(std::slice::from_ref(a))));
+        c.children().for_each(|child| within(child, out));
     }
+    let mut out = Vec::new();
+    all.iter().for_each(|c| within(c, &mut out));
     out
 }
 
@@ -307,6 +307,7 @@ fn pieces(app: &RustCord, m: &Message, all: &[Component], n: &mut usize, out: &m
     const PICTURE: u8 = 11;
     const PICTURES: u8 = 12;
     const FILE: u8 = 13;
+    const COLLAPSIBLE: u8 = 24;
     let described = |of: &Option<String>| of.as_deref().filter(|d| !d.is_empty()).map(|d| format!(", described as \"{}\"", short(d, 300))).unwrap_or_default();
     for c in all {
         match c.kind {
@@ -322,10 +323,15 @@ fn pieces(app: &RustCord, m: &Message, all: &[Component], n: &mut usize, out: &m
                 let name = url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
                 out.push(format!("file: {}", short(name, 120)));
             }
+            COLLAPSIBLE => {
+                let titles: Vec<String> = c.items.iter().filter_map(|i| Some(format!("\"{}\"", short(i.label.as_deref()?, 100)))).collect();
+                out.push(format!("sections that fold away: {}", titles.join(", ")));
+            }
             _ => {}
         }
-        pieces(app, m, &c.components, n, out);
-        pieces(app, m, c.accessory.as_deref().map_or(&[], std::slice::from_ref), n, out);
+        for child in c.children() {
+            pieces(app, m, std::slice::from_ref(child), n, out);
+        }
     }
 }
 

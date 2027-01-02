@@ -943,8 +943,9 @@ impl RustCord {
                 ui.painter().rect_filled(row.shrink2(vec2(0.0, 2.0)), 6.0, overlay(0.06));
             }
             let volume = v.get("volume").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-            if round_button(ui, t, pos2(row.left() + 18.0, row.center().y), egui::Id::new(("ss_sound_play", id.0)), icon::PLAY, 16.0)
-                .on_hover_text(tr("Preview"))
+            let (glyph, tip) = if self.sound_preview() == Some(id) { (icon::PAUSE, "Stop") } else { (icon::PLAY, "Preview") };
+            if round_button(ui, t, pos2(row.left() + 18.0, row.center().y), egui::Id::new(("ss_sound_play", id.0)), glyph, 16.0)
+                .on_hover_text(tr(tip))
                 .clicked()
             {
                 acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.play_sound(id, volume))));

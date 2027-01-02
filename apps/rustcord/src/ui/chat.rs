@@ -6555,6 +6555,8 @@ impl RustCord {
         let on_bar = m.id == m.channel_id && self.is_post(m.channel_id);
         if !m.reactions.is_empty() && reactions_shown && !on_bar {
             ui.add_space(2.0);
+            // (The message so far, as wide as the chat.)
+            let message = ui.min_rect().with_max_x(ui.max_rect().right());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 // As Discord: a reaction's Super Reactions get their own
@@ -6577,18 +6579,17 @@ impl RustCord {
                     self.reactors_tooltip(chip, ui.id(), m, r, burst, actions);
                 }
                 // Discord's "Add Reaction" smiley after the last one, while
-                // the pointer is over the row.
-                let row_id = ui.id().with(("reactions_row", m.id.0));
-                let was: Option<Rect> = ui.ctx().data(|d| d.get_temp(row_id));
-                if was.is_some_and(|r| eframe::pointer_over(ui, r.expand(2.0))) && self.context_menu.is_none() && self.can_add_reactions(m.channel_id) {
+                // the pointer is on the message. Its place is always kept, so
+                // nothing moves as it comes and goes.
+                if self.can_add_reactions(m.channel_id) {
                     let (r, b) = ui.allocate_exact_size(vec2(26.0, 30.0), Sense::click());
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(16.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
-                    if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Add Reaction")).clicked() {
-                        actions.push(UiAction::OpenPicker { channel: m.channel_id, msg: m.id, pos: r.right_top() });
+                    if self.context_menu.is_none() && (b.has_focus() || eframe::pointer_over(ui, message.with_max_y(ui.min_rect().bottom() + 2.0))) {
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(16.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
+                        if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Add Reaction")).clicked() {
+                            actions.push(UiAction::OpenPicker { channel: m.channel_id, msg: m.id, pos: r.right_top() });
+                        }
                     }
                 }
-                let row = ui.min_rect();
-                ui.ctx().data_mut(|d| d.insert_temp(row_id, Rect::from_min_max(row.min, pos2(row.right() + 30.0, row.bottom()))));
             });
         }
 
@@ -8648,17 +8649,19 @@ impl RustCord {
             .constrain_to(ctx.screen_rect().shrink(8.0))
             .show(ctx, |ui| {
                 super::scroll::menu(ui, super::ctx_menu_frame(&t), |ui| {
-                    ui.set_width(if moderates && clicked_emoji.is_some() { 264.0 } else { 204.0 });
+                    super::menu_width(ui, if moderates && clicked_emoji.is_some() { 264.0 } else { 204.0 });
                     ui.spacing_mut().item_spacing.y = 1.0;
                     if live {
                         // Frequently used reactions and "Add Reaction", where you
                         // may add new ones (Discord leaves both out elsewhere).
                         if can_react {
                             if !quick.is_empty() {
+                                // (Four side by side, 46.5 px each in a menu 204 px wide.)
+                                let each = (ui.available_width() - 3.0 * 6.0) / 4.0;
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     for q in quick.iter() {
-                                        let (r, b) = ui.allocate_exact_size(vec2(46.5, 44.0), Sense::click());
+                                        let (r, b) = ui.allocate_exact_size(vec2(each, 44.0), Sense::click());
                                         let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
                                         ui.painter().rect_filled(r, 8.0, if b.hovered() { t.bg_hover } else { t.bg_secondary });
                                         let s = if b.hovered() { 26.0 } else { 24.0 };
@@ -8840,7 +8843,7 @@ impl RustCord {
             let sub = egui::Area::new(egui::Id::new("message_remind_menu")).order(Order::Foreground).fixed_pos(pos2(remind_row.right() + 12.0, remind_row.top() - 8.0)).constrain(true).show(ctx, |ui| {
                 ui.ctx().move_to_top(ui.layer_id());
                 super::ctx_menu_frame(&t).show(ui, |ui| {
-                    ui.set_width(188.0);
+                    super::menu_width(ui, 188.0);
                     ui.spacing_mut().item_spacing.y = 1.0;
                     let header = |ui: &mut Ui, text: &str| {
                         ui.add_space(4.0);
@@ -8881,7 +8884,7 @@ impl RustCord {
             let sub = egui::Area::new(egui::Id::new("message_react_menu")).order(Order::Foreground).fixed_pos(pos2(react_row.right() + 12.0, react_row.top() - 8.0)).constrain(true).show(ctx, |ui| {
                 ui.ctx().move_to_top(ui.layer_id());
                 super::ctx_menu_frame(&t).show(ui, |ui| {
-                    ui.set_width(188.0);
+                    super::menu_width(ui, 188.0);
                     ui.spacing_mut().item_spacing.y = 1.0;
                     for q in more.iter() {
                         let r = menu_row(ui, &t, "", &format!(":{}:", q.name), false, false);

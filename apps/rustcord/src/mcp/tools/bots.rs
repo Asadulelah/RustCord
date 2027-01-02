@@ -277,7 +277,7 @@ pub async fn use_bot_command(call: Call) -> Answer {
     let heard = listen(&call, channel, Some(command), None, move |app| match target {
         Some(target) => app.run_context_command(channel, &found.cmd, target).ok_or_else(|| NOT_CONNECTED.into()),
         None => {
-            let draft = CommandDraft { channel, cmd: found.cmd, app_name: found.bot, app_icon: None, path: found.path, options: Vec::new(), tail: String::new(), at: None, focus: None, error: None };
+            let draft = CommandDraft { channel, cmd: found.cmd, app_name: found.bot, app_icon: None, path: found.path, options: Vec::new(), tail: String::new(), at: None, focus: None, all: false, error: None };
             let nonce = app.send_command(&draft, &values)?;
             app.track_command(&draft.cmd, &draft.path, channel);
             Ok(nonce)

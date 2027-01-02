@@ -238,10 +238,17 @@ fn component_media<'de, D: Deserializer<'de>>(d: D) -> Result<Option<UnfurledMed
     Ok(Option::<UnfurledMedia>::deserialize(d)?.filter(|m| on_discord(&m.proxy_url, &m.url).is_some()))
 }
 
-/// The pictures and videos of a gallery that Discord serves ([`on_discord`]).
+/// The pictures and videos of a gallery that Discord serves ([`on_discord`]),
+/// or the sections of a collapsible, which have components and no media.
 fn gallery_items<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<MediaItem>, D::Error> {
     let mut items = Vec::<MediaItem>::deserialize(d)?;
-    items.retain(|i| on_discord(&i.media.proxy_url, &i.media.url).is_some());
+    items.retain_mut(|i| {
+        let served = on_discord(&i.media.proxy_url, &i.media.url).is_some();
+        if !served {
+            i.media = UnfurledMedia::default();
+        }
+        served || i.label.is_some()
+    });
     Ok(items)
 }
 
@@ -1748,9 +1755,12 @@ impl EmbedFooter {
 #[serde(default)]
 pub struct Component {
     /// 1 action row, 2 button, 3/5/6/7/8 selects, 9 section, 10 text,
-    /// 11 thumbnail, 12 media gallery, 13 file, 14 separator, 17 container.
+    /// 11 thumbnail, 12 media gallery, 13 file, 14 separator, 17 container,
+    /// 24 collapsible, 29 section with something on both sides.
     #[serde(rename = "type")]
     pub kind: u8,
+    /// Its number in the message.
+    pub id: Option<i64>,
     pub custom_id: Option<String>,
     /// Buttons: 1 primary, 2 secondary, 3 success, 4 danger, 5 link, 6 premium.
     pub style: Option<u8>,
@@ -1765,10 +1775,14 @@ pub struct Component {
     pub content: Option<String>,
     /// Section's thumbnail or button on the right.
     pub accessory: Option<Box<Component>>,
+    /// The newer section's: a thumbnail on the left, and what is on the right.
+    pub leading_accessory: Option<Box<Component>>,
+    pub trailing_accessory: Option<Box<Component>>,
     /// Thumbnail / file media.
     #[serde(deserialize_with = "component_media")]
     pub media: Option<UnfurledMedia>,
     pub file: Option<UnfurledMedia>,
+    /// A gallery's pictures and videos, or a collapsible's sections.
     #[serde(deserialize_with = "gallery_items")]
     pub items: Vec<MediaItem>,
     pub description: Option<String>,
@@ -1882,6 +1896,22 @@ pub struct MediaItem {
     pub media: UnfurledMedia,
     pub description: Option<String>,
     pub spoiler: bool,
+    /// A collapsible's section instead: its title, whether it starts open,
+    /// and what it folds away.
+    pub label: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub expanded: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub components: Vec<Component>,
+}
+
+impl Component {
+    /// What is in it: a row's controls, a container's or a section's pieces,
+    /// and what a collapsible folds away.
+    pub fn children(&self) -> impl Iterator<Item = &Component> {
+        let right = [&self.accessory, &self.trailing_accessory].into_iter().filter_map(|a| a.as_deref());
+        self.leading_accessory.as_deref().into_iter().chain(&self.components).chain(self.items.iter().flat_map(|i| &i.components)).chain(right)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -2408,17 +2438,14 @@ impl Message {
     /// of the message it holds, and for one laid out by its components that
     /// of their text pieces. None without any, such as for a bot's embed.
     pub fn text_to_copy(&self) -> Option<String> {
-        fn pieces<'a>(of: &'a [Component], out: &mut Vec<&'a str>) {
-            for piece in of {
-                out.extend(piece.content.as_deref().filter(|_| piece.kind == 10));
-                pieces(&piece.components, out);
-                pieces(piece.accessory.as_deref().map(std::slice::from_ref).unwrap_or_default(), out);
-            }
+        fn pieces<'a>(piece: &'a Component, out: &mut Vec<&'a str>) {
+            out.extend(piece.content.as_deref().filter(|_| piece.kind == 10));
+            piece.children().for_each(|child| pieces(child, out));
         }
         let held = self.message_snapshots.first().filter(|_| self.is_forward()).map_or(self, |held| &held.message);
         let text = if held.is_components_v2() {
             let mut all = Vec::new();
-            pieces(&held.components, &mut all);
+            held.components.iter().for_each(|piece| pieces(piece, &mut all));
             all.join("\n")
         } else {
             held.content.clone()
@@ -3082,6 +3109,22 @@ mod unfurled_media_tests {
         // A site's player is no picture: it stays (and only opens with a click).
         let player: Embed = serde_json::from_value(json!({ "type": "video", "video": { "url": "https://www.youtube.com/embed/x", "width": 1, "height": 1 } })).unwrap();
         assert!(player.video.is_some() && player.video_url().is_none());
+    }
+
+    #[test]
+    fn a_collapsible_has_sections_instead_of_pictures() {
+        let c: Component = serde_json::from_value(json!({
+            "type": 24, "id": 3,
+            "items": [
+                { "label": "Patch notes", "expanded": true, "components": [{ "type": 10, "content": "Faster" }], "media": { "url": "https://example.com/a.png" } },
+                { "label": "Older", "expanded": null, "components": null },
+                { "media": { "url": "https://example.com/b.png" } },
+            ],
+        }))
+        .unwrap();
+        let sections: Vec<_> = c.items.iter().map(|i| (i.label.as_deref(), i.expanded, i.media.url.as_str())).collect();
+        assert_eq!(sections, [(Some("Patch notes"), true, ""), (Some("Older"), false, "")]);
+        assert_eq!(c.children().map(|c| c.content.as_deref()).collect::<Vec<_>>(), [Some("Faster")]);
     }
 
     #[test]

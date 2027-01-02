@@ -87,7 +87,7 @@ impl RustCord {
             .show(ctx, |ui| {
                 let frame = super::ctx_menu_frame(&t).stroke(Stroke::new(1.0_f32, overlay(0.12)));
                 super::scroll::menu(ui, frame, |ui| {
-                    ui.set_width(MENU_W - 2.0 - 16.0);
+                    super::menu_width(ui, MENU_W - 2.0 - 16.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     // glyph, label, danger?, checkbox state; true when clicked
                     let row = |ui: &mut Ui, glyph: &'static str, label: &str, danger: bool, check: Option<bool>| -> bool {

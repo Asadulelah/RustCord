@@ -213,9 +213,10 @@ impl RustCord {
             let guild_icon = g.guild.icon_url(64);
             for row in self.store.channel_rows(*gid) {
                 if let crate::store::ChannelRow::Channel { id, name, kind, .. } = row {
-                    // (Not a channel ShowHiddenChannels lists locked.)
+                    // (Not one you can't write in, nor a channel
+                    // ShowHiddenChannels lists locked.)
                     let Some(c) = self.store.channels.get(&id) else { continue };
-                    if !channel_kind::is_text(kind) || self.store.is_hidden(c) {
+                    if !channel_kind::is_text(kind) || self.store.is_hidden(c) || !self.store.can_send(c) {
                         continue;
                     }
                     let activity = c.last_message_id.into_iter().chain(self.store.read_states.get(&id).and_then(|r| r.last_read)).max();

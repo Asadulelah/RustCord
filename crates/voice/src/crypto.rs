@@ -911,11 +911,15 @@ impl Dave {
     pub fn prepare_protocol(&mut self, id: u16) {
         self.pending_protocol = Some(id);
     }
+    /// Discord carries out a transition it prepared. Where people come and go at the same
+    /// time it prepares the next one before that: the group is in the newest one's epoch
+    /// already, so an earlier one changes nothing any more, and neither does one RustCord
+    /// doesn't know (Discord's own client passes over it, too).
     pub fn execute(&mut self, id: u16) -> Result<(), &'static str> {
         let is_protocol = self.pending_protocol == Some(id);
         let is_mls = self.pending == Some(id);
         if !is_protocol && !is_mls {
-            return Err("Unexpected DAVE encryption transition");
+            return Ok(());
         }
         if is_protocol {
             self.pending_protocol = None;
@@ -1143,7 +1147,8 @@ mod tests {
         assert!(crypto.seal(&header, b"x").is_err());
         let mut dave = Dave::new(1, Some(2), 3).unwrap();
         assert!(!dave.ready);
-        assert!(dave.execute(0).is_err());
+        dave.execute(0).unwrap();
+        assert!(!dave.ready);
         let package = dave.key_package().unwrap();
         assert_eq!(&package[..5], &[26, 0, 1, 0, 2]);
         let package =

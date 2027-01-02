@@ -28,6 +28,9 @@ const GRID_W: f32 = 516.0;
 pub(super) const SPOILER_KEY: usize = 1_000_000;
 /// `revealed` keys for spoilered Components V2 media (below `sensitive::KEY`).
 const COMPONENT_SPOILER_KEY: usize = 2_000_000;
+
+/// The kind of component that folds sections away under their titles.
+const COLLAPSIBLE: u8 = 24;
 /// The external-link glyph (Discord's "open in browser" on players).
 const EXTERNAL: &str = "\u{E8A7}";
 
@@ -1468,23 +1471,29 @@ impl RustCord {
                 }
             }
             3 | 5 | 6 | 7 | 8 => self.select_menu(ui, m, c, actions),
-            // Section: text on the left, a thumbnail / button on the right.
-            9 => {
+            // Section: text on the left, a thumbnail / button on the right;
+            // the newer kind (29) can have a thumbnail on the left, too.
+            9 | 29 => {
                 ui.add_space(4.0);
                 let w = ui.available_width().min(560.0);
+                let (left, right) = (c.leading_accessory.as_deref(), c.accessory.as_deref().or(c.trailing_accessory.as_deref()));
                 ui.horizontal_top(|ui| {
-                    let side = match c.accessory.as_deref().map(|a| a.kind) {
+                    let side = |of: Option<&Component>| match of.map(|a| a.kind) {
                         Some(11) => 85.0 + 16.0,
                         Some(2) => 140.0,
                         _ => 0.0,
                     };
+                    if let Some(acc) = left {
+                        ui.vertical(|ui| self.component_ui(ui, m, acc, actions));
+                        ui.add_space(16.0);
+                    }
                     ui.vertical(|ui| {
-                        ui.set_width((w - side).max(120.0));
+                        ui.set_width((w - side(left) - side(right)).max(120.0));
                         for child in &c.components {
                             self.component_ui(ui, m, child, actions);
                         }
                     });
-                    if let Some(acc) = c.accessory.as_deref() {
+                    if let Some(acc) = right {
                         ui.add_space(16.0);
                         ui.vertical(|ui| self.component_ui(ui, m, acc, actions));
                     }
@@ -1569,7 +1578,10 @@ impl RustCord {
                         ui.set_width(w - 36.0);
                         ui.spacing_mut().item_spacing.y = 4.0;
                         for child in &c.components {
-                            self.component_ui(ui, m, child, actions);
+                            match child.kind {
+                                COLLAPSIBLE => self.folds_ui(ui, m, child, true, actions),
+                                _ => self.component_ui(ui, m, child, actions),
+                            }
                         }
                     });
                 if let Some(col) = c.accent_color {
@@ -1578,8 +1590,68 @@ impl RustCord {
                     paint_embed_bar(ui.painter(), r, 8.0, outline.width, bar);
                 }
             }
+            COLLAPSIBLE => self.folds_ui(ui, m, c, false, actions),
             _ => {}
         }
+    }
+
+    /// Components V2 `Collapsible` (type 24): sections folded away under their
+    /// titles. Each starts open or closed as the app says, and a press on its
+    /// title turns that round while RustCord runs. `inside`: in a container.
+    fn folds_ui(&self, ui: &mut Ui, m: &Message, c: &Component, inside: bool, actions: &mut Vec<UiAction>) {
+        let t = &self.theme;
+        const PAD: f32 = 12.0;
+        const ARROW: f32 = 18.0;
+        ui.add_space(4.0);
+        let w = if inside { ui.available_width() } else { ui.available_width().min(600.0) };
+        let edge = Stroke::new(1.0_f32, t.border_subtle);
+        let fill = if inside { Color32::TRANSPARENT } else { t.surface_high };
+        Frame::none().fill(fill).stroke(edge).rounding(8.0).show(ui, |ui| {
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, section) in c.items.iter().enumerate() {
+                let Some(label) = section.label.as_deref() else { continue };
+                let id = egui::Id::new(("fold", m.id.0, c.id, i));
+                let open = ui.data(|d| d.get_temp(id)).unwrap_or(section.expanded);
+                // The title, 14 px medium, on one line; in 12 px what it's
+                // about, on two at most; an arrow at the right.
+                let room = w - 3.0 * PAD - ARROW;
+                let about = section.description.as_deref().filter(|d| !d.is_empty()).map(|d| {
+                    let mut job = egui::text::LayoutJob::simple(d.to_owned(), FontId::proportional(12.0), t.text_muted, room);
+                    (job.wrap.max_rows, job.wrap.overflow_character) = (2, Some('…'));
+                    ui.painter().layout_job(job)
+                });
+                let about_h = about.as_ref().map_or(0.0, |g| g.size().y);
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 2.0 * PAD + 18.0 + about_h), Sense::click());
+                super::a11y(&resp, egui::WidgetType::CollapsingHeader, label);
+                if i > 0 {
+                    ui.painter().hline(r.x_range(), r.top(), edge);
+                }
+                if resp.hovered() {
+                    ui.painter().rect_filled(r.shrink(4.0), 4.0, t.bg_hover);
+                }
+                let at = r.min + vec2(PAD, PAD);
+                let line = Rect::from_min_size(at, vec2(room, 18.0));
+                super::paint_text_emoji(ui, &ui.painter_at(line), pos2(line.left(), line.center().y), label, crate::style::medium(14.0), t.text_normal);
+                if let Some(about) = about {
+                    ui.painter().galley(pos2(at.x, line.bottom()), about, t.text_muted);
+                }
+                let arrow = Rect::from_center_size(pos2(r.right() - PAD - ARROW / 2.0, r.center().y), vec2(ARROW, ARROW));
+                super::paint_icon(ui.painter(), arrow, if open { crate::style::icon::CHEVRON_DOWN } else { crate::style::icon::CHEVRON_SMALL_RIGHT }, t.interactive_hover);
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    ui.data_mut(|d| d.insert_temp(id, !open));
+                }
+                if open {
+                    Frame::none().inner_margin(Margin { left: PAD, right: PAD, top: 0.0, bottom: PAD }).show(ui, |ui| {
+                        ui.set_width(w - 2.0 * PAD);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for child in &section.components {
+                            self.component_ui(ui, m, child, actions);
+                        }
+                    });
+                }
+            }
+        });
     }
 
     /// Components V2 `MediaGallery` (type 12): 1–10 pictures and/or videos,

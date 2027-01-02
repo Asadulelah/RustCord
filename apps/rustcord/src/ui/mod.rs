@@ -3467,6 +3467,58 @@ pub fn a11y(resp: &Response, kind: egui::WidgetType, label: impl std::fmt::Displ
     resp.widget_info(|| egui::WidgetInfo::labeled(kind, enabled, &label));
 }
 
+/// The widest a menu's rows get: Discord's menus are at most 320 px wide,
+/// 8 px of padding and a 1 px border on each side included.
+const MENU_MAX: f32 = 320.0 - 18.0;
+
+/// What the rows of the menu on a layer need, and the pass it was last drawn in.
+#[derive(Clone, Copy, Default)]
+struct MenuRows {
+    pass: u64,
+    width: f32,
+}
+
+fn menu_rows_id(ui: &Ui) -> egui::Id {
+    egui::Id::new(("menu_rows", ui.layer_id()))
+}
+
+/// How wide a menu made of [`ctx_row`]s is: `least` as in Discord's, or what
+/// its longest label needs in your language. The rows say so as they're
+/// drawn; when one doesn't fit, the frame is laid out again before it's seen.
+pub fn menu_width(ui: &mut Ui, least: f32) {
+    let (id, pass) = (menu_rows_id(ui), ui.ctx().cumulative_pass_nr());
+    let needed = ui.data_mut(|d| {
+        let rows = d.get_temp_mut_or_default::<MenuRows>(id);
+        if rows.pass + 2 < pass {
+            // (It was closed in between, and may be another one now.)
+            rows.width = 0.0;
+        }
+        rows.pass = pass;
+        rows.width
+    });
+    ui.set_width(least.max(needed));
+}
+
+/// A row that needs `width`, for the [`menu_width`] of the menu it's in.
+pub(crate) fn menu_row_needs(ui: &Ui, width: f32) {
+    let width = width.min(MENU_MAX).ceil();
+    if width <= ui.available_width() {
+        return;
+    }
+    let (id, pass) = (menu_rows_id(ui), ui.ctx().cumulative_pass_nr());
+    let wider = ui.data_mut(|d| {
+        let rows = d.get_temp_mut_or_default::<MenuRows>(id);
+        let wider = rows.pass == pass && rows.width < width;
+        if wider {
+            rows.width = width;
+        }
+        wider
+    });
+    if wider {
+        ui.ctx().request_discard("a menu's label is longer than the menu");
+    }
+}
+
 /// One context-menu row as Discord draws it: label in 14/18 medium,
 /// text-strong (red for danger); an optional 20 px icon 8 px in on the left
 /// (text-subtle, white while hovered) and an optional glyph on the right
@@ -3475,6 +3527,8 @@ pub fn a11y(resp: &Response, kind: egui::WidgetType, label: impl std::fmt::Displ
 /// mod 12 % with 4 px corners.
 pub fn ctx_row(ui: &mut Ui, t: &Theme, left: Option<&str>, label: &str, right: Option<&str>, danger: bool, enabled: bool) -> Response {
     let label = crate::i18n::tr(label);
+    let text = ui.painter().layout_no_wrap(label.to_owned(), crate::style::medium(14.0), Color32::PLACEHOLDER);
+    menu_row_needs(ui, 8.0 + left.map_or(0.0, |_| 28.0) + text.size().x + right.map_or(8.0, |_| 32.0));
     let h = if left.is_some() || right.is_some() { 36.0 } else { 34.0 };
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), dense(h)), if enabled { Sense::click() } else { Sense::hover() });
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -3498,7 +3552,7 @@ pub fn ctx_row(ui: &mut Ui, t: &Theme, left: Option<&str>, label: &str, right: O
         x += 28.0;
     }
     let clip = ui.painter().with_clip_rect(r.with_max_x(r.right() - if right.is_some() { 32.0 } else { 8.0 }).intersect(ui.clip_rect()));
-    clip.text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, crate::style::medium(14.0), fg);
+    clip.galley(pos2(x, r.center().y - text.size().y / 2.0), text, fg);
     if let Some(g) = right.filter(|g| *g != CTX_CONTROL) {
         let slot = Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(20.0, 20.0));
         if g == icon::CHEVRON {

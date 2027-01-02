@@ -39,6 +39,19 @@ pub struct ApiError {
     pub answer: Box<Value>,
 }
 
+/// Discord said "slow down" to a request each time it was sent. Holds what it
+/// was for, as the log may have it.
+#[derive(Debug)]
+pub struct SlowDown(String);
+
+impl std::fmt::Display for SlowDown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "rate limited too many times on {}", self.0)
+    }
+}
+
+impl std::error::Error for SlowDown {}
+
 /// Discord's code for a message the channel's slowmode holds back.
 const SLOWMODE: u64 = 20016;
 /// Its code for a published message edited too often.
@@ -1771,7 +1784,7 @@ impl Http {
                 serde_json::from_str(&text)?
             });
         }
-        Err(anyhow!("rate limited too many times on {}", path_shape(path)))
+        Err(SlowDown(path_shape(path)).into())
     }
 
     /// A multipart form POST (sticker and soundboard uploads): text `fields`
@@ -1828,7 +1841,7 @@ impl Http {
             }
             return Ok(if text.is_empty() { Value::Null } else { serde_json::from_str(&text)? });
         }
-        Err(anyhow!("rate limited too many times while uploading"))
+        Err(SlowDown(path_shape(path)).into())
     }
 
     /// One request, no retries, answered whatever the status: (status, body).

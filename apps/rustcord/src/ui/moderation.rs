@@ -1198,7 +1198,7 @@ impl RustCord {
         let mut apps_row: Option<Response> = None;
         let area = egui::Area::new(egui::Id::new("member_menu")).order(Order::Foreground).fixed_pos(pos).constrain_to(ctx.screen_rect().shrink(8.0)).show(ctx, |ui| {
             super::scroll::menu(ui, super::ctx_menu_frame(&t), |ui| {
-                ui.set_width(MENU_W - 16.0);
+                super::menu_width(ui, MENU_W - 16.0);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 rows.item(ui, None, "Profile", false, Pick::Profile);
                 rows.item(ui, None, "Mention", false, Pick::Mention);
@@ -1343,11 +1343,13 @@ impl RustCord {
             ctx.data_mut(|d| d.remove::<Vec<usize>>(super::guild_menu::sub_path_id()));
         }
         if let Some((which, top)) = sub_at.filter(|(s, _)| *s != Sub::Apps && filled(*s)) {
-            let right = main_rect.right() - 4.0 + SUB_W <= ctx.screen_rect().right();
+            let sub_id = egui::Id::new(("member_menu_sub", which == Sub::Roles));
+            let sub_w = ctx.memory(|m| m.area_rect(sub_id)).map_or(SUB_W, |r| r.width().max(SUB_W));
+            let right = main_rect.right() - 4.0 + sub_w <= ctx.screen_rect().right();
             let (pivot, at) = if right { (Align2::LEFT_TOP, pos2(main_rect.right() - 4.0, top - 9.0)) } else { (Align2::RIGHT_TOP, pos2(main_rect.left() + 4.0, top - 9.0)) };
-            let sub = egui::Area::new(egui::Id::new(("member_menu_sub", which == Sub::Roles))).order(Order::Foreground).pivot(pivot).fixed_pos(at).constrain(true).show(ctx, |ui| {
+            let sub = egui::Area::new(sub_id).order(Order::Foreground).pivot(pivot).fixed_pos(at).constrain(true).show(ctx, |ui| {
                 super::ctx_menu_frame(&t).show(ui, |ui| {
-                    ui.set_width(SUB_W - 16.0);
+                    super::menu_width(ui, SUB_W - 16.0);
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     crate::ui::scroll::vertical().max_height(360.0).show(ui, |ui| {
                         if which == Sub::MoveTo {

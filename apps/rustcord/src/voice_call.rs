@@ -181,6 +181,9 @@ pub struct VoiceSession {
     pub gateway_session: Option<String>,
     /// The outgoing bitrate last handed to the call (`voice_bitrate`).
     pub bitrate_sent: Option<u32>,
+    /// Your camera was on in this channel when the connection went: it goes on again with
+    /// the next one. (A moderator's move to another channel leaves it off.)
+    camera_back: Option<Id>,
 }
 
 /// What a call that isn't up has to do now ([`VoiceSession::step`]).
@@ -228,6 +231,7 @@ impl VoiceSession {
             phase: "",
             gateway_session,
             bitrate_sent: None,
+            camera_back: None,
         }
     }
 
@@ -2194,6 +2198,7 @@ impl RustCord {
                 log::info!("voice: moved to channel {channel}");
                 self.backend.send(Command::VoiceMoved(channel));
             }
+            (self.camera.on, self.camera.pending) = (None, false);
             self.end_streams();
             self.voice_cue(crate::audio::Cue::UserMoved);
         }
@@ -2214,6 +2219,9 @@ impl RustCord {
         v.started = true;
         v.connected = false;
         v.dropped = false;
+        if self.camera.on.is_some() || self.camera.pending {
+            v.camera_back = Some(v.channel);
+        }
         // The join timeout counts from this connection attempt (a voice server move
         // mid-call starts a new one).
         v.joined_at = Instant::now();
@@ -2249,6 +2257,9 @@ impl RustCord {
         v.session_id = None;
         v.server = None;
         v.speaking.clear();
+        if self.camera.on.is_some() || self.camera.pending {
+            v.camera_back = Some(v.channel);
+        }
         v.rejoin = Some(Rejoin { due: Instant::now() + wait, left_at: None, departed: false, why });
         self.backend.send(Command::VoiceDisconnect);
         // Streams ride on the call: they end with it (rejoin, then share again).
@@ -2345,9 +2356,13 @@ impl RustCord {
                 let first = v.connected_at.is_none();
                 v.connected_at.get_or_insert_with(Instant::now);
                 v.up_since = Some(Instant::now());
+                let camera_back = v.camera_back.take() == Some(v.channel);
                 if first {
                     self.voice_cue(crate::audio::Cue::Join);
                     self.entrance_sound();
+                }
+                if camera_back && self.camera.on.is_none() && !self.camera.pending {
+                    self.start_camera();
                 }
             }
             voice::VoiceEvent::Speaking { user_id, speaking } => {

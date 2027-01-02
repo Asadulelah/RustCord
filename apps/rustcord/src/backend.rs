@@ -987,6 +987,7 @@ fn error_text(e: &anyhow::Error) -> String {
     match GivenUp::of(e) {
         Some(GivenUp::Captcha) => crate::i18n::tr("Discord wanted a captcha").into(),
         Some(GivenUp::Verify) => crate::i18n::tr("Multi-factor authentication cancelled").into(),
+        None if e.is::<discord::http::SlowDown>() => crate::i18n::tr("You are being rate limited.").into(),
         None => format!("{e:#}"),
     }
 }
