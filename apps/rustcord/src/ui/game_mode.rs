@@ -179,7 +179,7 @@ impl RustCord {
             return false;
         }
         let content = self.outgoing_text(text, channel);
-        self.send_beside_box(channel, content);
+        self.send_beside_box(channel, content, None);
         true
     }
 

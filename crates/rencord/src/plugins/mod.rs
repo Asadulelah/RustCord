@@ -110,6 +110,7 @@ pub mod no_mosaic;
 pub mod show_all_message_buttons;
 pub mod view_raw;
 pub mod message_latency;
+pub mod repeat_counter;
 pub mod copy_message_timestamp;
 pub mod copy_message_quote;
 pub mod copy_attachment_links;
@@ -193,6 +194,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(view_raw::ViewRaw),
         Box::new(preview_message::PreviewMessage),
         Box::new(message_latency::MessageLatency),
+        Box::new(repeat_counter::RepeatCounter),
         Box::new(copy_message_timestamp::CopyMessageTimestamp),
         Box::new(copy_message_quote::CopyMessageQuote),
         Box::new(copy_attachment_links::CopyAttachmentLinks),

@@ -387,7 +387,7 @@ fn owned(purchases: &Value, now: chrono::DateTime<chrono::Utc>) -> Vec<Owned> {
             let string = |key: &str| item[key].as_str().filter(|s| !s.is_empty()).map(str::to_string);
             let cosmetic = Cosmetic { sku, asset: string("asset").unwrap_or_default(), palette: string("palette") };
             let (picture, plate) = match kind {
-                DECORATION => (super::decoration_uri(&User { avatar_decoration_data: Some(AvatarDecoration { asset: cosmetic.asset.clone(), sku_id: Some(sku) }), ..Default::default() }, false), None),
+                DECORATION => (super::any_decoration_uri(&User { avatar_decoration_data: Some(AvatarDecoration { asset: cosmetic.asset.clone(), sku_id: Some(sku) }), ..Default::default() }, false), None),
                 EFFECT => (string("thumbnailPreviewSrc"), None),
                 NAMEPLATE => (None, Some(wearing(&cosmetic))),
                 _ => (None, None),
@@ -769,7 +769,7 @@ impl RustCord {
         let tag = draft.tag.map(|g| self.primary_guild_of(g));
         let shown = Draft { theme: tried.or(draft.theme), ..draft.clone() };
         let (profile, banner, avatar) = preview(user, profile, guild, &shown, tag);
-        let decoration = super::decoration_uri(&profile.user, false);
+        let decoration = super::any_decoration_uri(&profile.user, false);
         // An effect you own has its thumbnail at hand; another waits for its product.
         let effect = draft.effect.as_ref().map(|c| c.sku);
         let owned = effect.and_then(|sku| match &self.profile_editor.owned {

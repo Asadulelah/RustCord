@@ -261,7 +261,8 @@ fn text_area(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, id: Id) -> R
 
 /// A number to click and type, or to drag.
 fn number_field(ui: &mut Ui, t: &Theme, n: &mut f64, range: RangeInclusive<f64>, whole: bool) -> Response {
-    ui.scope(|ui| {
+    // (The number stands where the layout puts it: in the middle.)
+    ui.allocate_ui_with_layout(vec2(NUMBER_W, 32.0), Layout::left_to_right(Align::Center), |ui| {
         ui.spacing_mut().interact_size = vec2(NUMBER_W, 32.0);
         ui.style_mut().drag_value_text_style = egui::TextStyle::Body;
         let looks = &mut ui.visuals_mut().widgets;

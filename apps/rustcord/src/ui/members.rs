@@ -167,7 +167,10 @@ impl RustCord {
                             + super::bot_badge_width(&painter, user).map_or(0.0, |w| w + 4.0)
                             + if staff.is_some() { 18.0 } else { 0.0 }
                             + if boosting_since.is_some() { 17.0 } else { 0.0 }
-                            + platform_cfg.map_or(0.0, |(_, at_end)| super::platform_indicators_width(&presence.client_status) + if at_end { 4.0 } else { 0.0 })
+                            + platform_cfg.map_or(0.0, |(_, at_end)| match super::platform_indicators_width(&presence.client_status) {
+                                wide if at_end && wide > 0.0 => wide + 4.0,
+                                wide => wide,
+                            })
                             + if in_voice.is_some() { super::vencord_extras::SPEAKER } else { 0.0 };
                         let room = inner.right() - 4.0 - (av.right() + 12.0) - after;
                         let galley = super::media_viewer::elided(ui, &name, font, color, room.max(24.0));
@@ -179,7 +182,7 @@ impl RustCord {
                             Some(g) => super::role_style::paint(&painter, name_pos, &galley, g, resp.hovered(), resp.hovered()),
                             None => painter.galley(name_pos, galley, color),
                         }
-                        if !dim {
+                        if !dim && super::Worn::Nameplate.shown() {
                             let shapes = super::nameplate_shapes(ui, inner, 6.0, user, super::Plate::MemberList, resp.hovered(), false, Some(av.right() + 12.0 + name_w));
                             ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
                         }

@@ -696,6 +696,7 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::VoiceVideo, 6, &["Leave calls when alone", "Debug logging"]),
     (SettingsTab::Appearance, 0, &["Same as Device Theme", "Default Themes", "Colour Themes", "Accent Colour", "Single Colours", "Font"]),
     (SettingsTab::Appearance, 0, &["Background Picture", "Share Your Look", "Zoom Level", "Emoji Style", "Window Transparency"]),
+    (SettingsTab::Appearance, 0, &["Profile Banners", "Avatar Decorations", "Nameplates", "Profile Effects", "Profile Frames"]),
     (SettingsTab::Appearance, 8, &["Rows Above Your Direct Messages"]),
     (SettingsTab::Appearance, 3, &["Show spoiler content", "Show user avatars", "Show Favourites server"]),
     (SettingsTab::Appearance, 4, &["Spellcheck", "Show send message button", "Scroll down when you send a message"]),
@@ -714,7 +715,7 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::GameOverlay, 4, &["Keep it on screen in game"]),
     (SettingsTab::Developer, 0, &["Developer Mode"]),
     (SettingsTab::Themes, 0, &["Load a Theme", "Local Themes", "QuickCSS"]),
-    (SettingsTab::ProcessViewer, 0, &["High Performance Mode", "Battery Saver"]),
+    (SettingsTab::ProcessViewer, 0, &["High Performance Mode", "Battery Saver", "Show this in the title bar"]),
     (SettingsTab::Experimental, 0, &["Spam Warnings", "Request Log"]),
     (SettingsTab::About, 0, &["Update automatically", "Check for new versions", "Get beta updates"]),
 ];
@@ -2775,6 +2776,26 @@ impl RustCord {
         }
         if let Some(v) = toggle_row(ui, t, "Show other users' profile themes", "Off: everyone's profile is drawn in your theme's colours instead of their own.", self.prefs.profile_themes) {
             self.prefs.profile_themes = v;
+            self.save_prefs();
+        }
+        subheading(ui, t, "What People Wear");
+        note(ui, t, "On their profiles and beside their names. What is switched off isn't loaded either, which saves memory. Others still see yours.");
+        ui.add_space(4.0);
+        let p = &mut self.prefs;
+        let worn = [
+            ("Profile Banners", &mut p.show_banners),
+            ("Avatar Decorations", &mut p.show_decorations),
+            ("Nameplates", &mut p.show_nameplates),
+            ("Profile Effects", &mut p.show_effects),
+            ("Profile Frames", &mut p.show_frames),
+        ];
+        let mut changed = false;
+        for (label, on) in worn {
+            if let Some(v) = toggle_row(ui, t, label, "", *on) {
+                (*on, changed) = (v, true);
+            }
+        }
+        if changed {
             self.save_prefs();
         }
         subheading(ui, t, "Zoom Level");

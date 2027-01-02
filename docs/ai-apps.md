@@ -82,7 +82,7 @@ Some things stay yours, whatever you choose:
 - No AI app can answer RustCord's questions, change this plugin's settings, or let in another AI
   app, not even by clicking in the window.
 - While one uses the window, a bar at the top says so. **Stop** or the Escape key ends it at once,
-  and your own clicks always come first.
+  and your own clicks always come first. An app you stopped has to be let on again by you.
 - Logging in, captchas, and Discord's checks are only for you.
 - They never get your password or your login, and can't send files that hold secrets, such as keys.
 - They go at a person's pace. RustCord makes them wait when they get faster than that.
@@ -92,6 +92,12 @@ Some things stay yours, whatever you choose:
 
 The plugin's window lists the AI apps you let in and what they did last. **Remove** makes one ask
 again. Turning the plugin off disconnects all of them.
+
+## Watching them work
+
+With **Show what they do** on, a pointer with the AI app's name goes to whatever it opens or
+changes in RustCord's window, and its messages are typed out before they are sent. That takes a
+second or two each time; turn it off in the plugin's window if you'd rather have them be quick.
 
 ## If something doesn't work
 

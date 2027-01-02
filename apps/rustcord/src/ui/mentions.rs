@@ -728,6 +728,25 @@ impl RustCord {
         out
     }
 
+    /// Who "@query" could be, for a message box that isn't the chat's own
+    /// (the game overlay's): the name to show, what to write after the "@",
+    /// and the person (none: a role, or everyone).
+    pub(crate) fn people_called(&self, ch: Id, query: &str, most: usize) -> Vec<(String, String, Option<User>)> {
+        let hides = crate::streamer::hides_personal();
+        let entries = self.mention_entries(ch, '@', query).into_iter().filter_map(|e| match e {
+            Entry::User { user, nick } => {
+                let shown = shown_name(&user, nick.as_deref());
+                let tag = if hides { shown.clone() } else { user_tag(&user) };
+                Some((shown, tag, Some(user)))
+            }
+            Entry::Role { name, .. } => Some((format!("@{name}"), name, None)),
+            Entry::Everyone => Some(("@everyone".into(), "everyone".into(), None)),
+            Entry::Here => Some(("@here".into(), "here".into(), None)),
+            _ => None,
+        });
+        entries.take(most).collect()
+    }
+
     /// The text about to be sent, with its "@username", "@Role" and
     /// "#channel" turned into mentions Discord delivers (`<@id>`, `<@&id>`,
     /// `<#id>`).

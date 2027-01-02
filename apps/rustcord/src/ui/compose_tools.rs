@@ -1940,7 +1940,7 @@ impl RustCord {
         };
         let app_icon = |ui: &Ui, e: Option<&CommandEntry>, url: &Option<String>, app: &str, r: Rect| {
             // A linked account's section: the platform's own logo.
-            let brand = e.and_then(|e| e.cmd["connection"].as_str()).and_then(super::brand_icons::connection);
+            let brand = e.and_then(|e| e.cmd["connection"].as_str()).and_then(|kind| super::brand_icons::connection(kind, t.light));
             match url {
                 _ if brand.is_some() => {
                     if let Some(src) = brand {

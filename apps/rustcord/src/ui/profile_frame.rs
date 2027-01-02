@@ -132,8 +132,13 @@ fn within(rect: Rect, card: Rect) -> Option<(Rect, Rect)> {
 
 impl RustCord {
     /// The profile frame `user` wears (in `guild`), asking Discord what it is
-    /// made of the first time.
+    /// made of the first time. None while frames are switched off.
     pub(super) fn want_profile_frame(&mut self, user: Id, guild: Option<Id>) -> Option<Id> {
+        super::Worn::Frame.shown().then(|| self.any_profile_frame(user, guild)).flatten()
+    }
+
+    /// The same with frames switched off, for the editor's card.
+    pub(super) fn any_profile_frame(&mut self, user: Id, guild: Option<Id>) -> Option<Id> {
         let sku = self.profile_for(user, guild)?.profile_frame()?;
         let locale = discord::http::account_locale().unwrap_or_else(|| "en-US".into());
         self.api_get_once(&format!("frame:{sku}"), format!("/collectibles-products/{sku}?locale={locale}"));

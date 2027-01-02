@@ -5494,8 +5494,9 @@ impl RustCord {
     /// Text written elsewhere than in the message box (a notification, the
     /// overlay, Game Mode): the box keeps its files, the message it replies to
     /// and its /tts.
-    pub(crate) fn send_beside_box(&mut self, channel: Id, content: String) {
+    pub(crate) fn send_beside_box(&mut self, channel: Id, content: String, answers: Option<Id>) {
         let (reply, tts) = (self.reply.take(), self.tts_next.take());
+        self.reply = answers.and_then(|msg| self.reply_target(channel, msg));
         self.send_prepared(channel, content, Some(Vec::new()), None);
         (self.reply, self.tts_next) = (reply, tts);
     }
@@ -5702,7 +5703,14 @@ impl RustCord {
     }
 
     pub fn start_reply(&mut self, channel: Id, msg: Id) {
-        let Some(m) = self.store.message(channel, msg) else { return };
+        let Some(target) = self.reply_target(channel, msg) else { return };
+        self.reply = Some(target);
+        self.ctx.memory_mut(|mem| mem.request_focus(egui::Id::new(("composer", channel.0))));
+    }
+
+    /// An answer to this message, if it's still there.
+    fn reply_target(&mut self, channel: Id, msg: Id) -> Option<ReplyTarget> {
+        let m = self.store.message(channel, msg)?;
         // Like Discord: replies ping the author, except when it's yourself,
         // with Shift held, or when a plugin such as NoReplyMention starts
         // them with "@" off.
@@ -5710,8 +5718,7 @@ impl RustCord {
         let author_id = m.author.id;
         let author = self.store.nick_in(None, Some(channel), author_id).unwrap_or_else(|| crate::streamer::author(m).into_owned());
         let mention = !mine && !self.ctx.input(|i| i.modifiers.shift) && self.rencord.reply_mention(channel, author_id);
-        self.reply = Some(ReplyTarget { channel, msg, author, mention });
-        self.ctx.memory_mut(|mem| mem.request_focus(egui::Id::new(("composer", channel.0))));
+        Some(ReplyTarget { channel, msg, author, mention })
     }
 
     /// Add your reaction (`burst`: your Super Reaction) if you haven't
@@ -7341,6 +7348,11 @@ impl eframe::App for RustCord {
             }
         } else if raw.screen_rect.is_some_and(|r| r.width() >= 1.0 && r.height() >= 1.0) {
             self.laid_out_at = raw.screen_rect;
+        }
+        // Dev aid: RUSTCORD_DEV_SLOW=10 plays every animation ten times slower, to look at one.
+        static SLOWER: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+        if let Some(times) = SLOWER.get_or_init(|| crate::diagnostics::dev_var_os("RUSTCORD_DEV_SLOW")?.to_str()?.parse().ok().filter(|t| *t >= 1.0)) {
+            raw.time = raw.time.map(|t| t / times);
         }
         self.sync_window_focus(raw);
         // A test window driven by dev input sits in the background; it takes

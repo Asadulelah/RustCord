@@ -87,6 +87,7 @@ fn own(id: &str) -> Option<&'static str> {
         "QuickReply" => icon::REPLY,
         "ReadAllNotificationsButton" => icon::CHECK,
         "RelationshipNotifier" => icon::FRIENDS,
+        "RepeatCounter" => icon::CHAT,
         "ReplyTimestamp" => icon::HOURGLASS,
         "RevealAllSpoilers" => icon::EYE,
         "ReverseImageSearch" => icon::SEARCH,

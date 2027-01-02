@@ -50,6 +50,7 @@ pub(crate) mod lock_window;
 mod login;
 mod members;
 mod mentions;
+pub(crate) use mentions::query_at;
 pub(crate) mod mic_notice;
 pub(crate) mod report;
 pub mod mcp;
@@ -429,6 +430,7 @@ impl RustCord {
                 }
                 // Where you are, centred.
                 // Discord: 14 px medium, a 16 px icon (4 px corners) 8 px before it.
+                let mut free = Rect::from_min_max(pos2(left, bar.top()), pos2(x, bar.bottom()));
                 if let Some((icon_url, label)) = location {
                     let galley = ui.painter().layout_no_wrap(label, crate::style::medium(14.0), t.text_normal);
                     let w = galley.size().x + if icon_url.is_some() { 24.0 } else { 0.0 };
@@ -451,7 +453,11 @@ impl RustCord {
                         }
                         pos.x += 24.0;
                     }
+                    free.min.x = pos.x + galley.size().x;
                     ui.painter().galley(pos2(pos.x, pos.y - galley.size().y / 2.0), galley, t.text_normal);
+                }
+                if main && self.prefs.usage_in_title {
+                    self.usage_readout(ui, &t, free);
                 }
             });
         self.resize_edges(ctx);
@@ -1222,6 +1228,29 @@ pub fn dense(h: f32) -> f32 {
 }
 /// Appearance → other people's profiles in their own colours.
 pub static PROFILE_THEMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// What people wear on their profiles and beside their names. Each can be switched off in
+/// Appearance, and isn't loaded then. (The profile editor and the shop show everything.)
+#[derive(Clone, Copy)]
+pub enum Worn {
+    Banner,
+    Decoration,
+    Nameplate,
+    Effect,
+    Frame,
+}
+
+static WORN: [std::sync::atomic::AtomicBool; 5] = [const { std::sync::atomic::AtomicBool::new(true) }; 5];
+
+impl Worn {
+    pub fn shown(self) -> bool {
+        WORN[self as usize].load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn show(self, on: bool) {
+        WORN[self as usize].store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Streamer Mode is hiding invite links.
 pub static HIDE_INVITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The "ALT" tag on pictures with a description.
@@ -1577,7 +1606,13 @@ pub fn avatar_uri(user: &discord::model::User, size: u32, playing: bool) -> Stri
 
 /// A user's avatar decoration (frame): Discord's animated PNG while `playing`
 /// (played by the animation player), the still otherwise or while it loads.
+/// None while decorations are switched off.
 pub fn decoration_uri(user: &discord::model::User, playing: bool) -> Option<String> {
+    Worn::Decoration.shown().then(|| any_decoration_uri(user, playing)).flatten()
+}
+
+/// The same with decorations switched off, for the one being picked.
+pub fn any_decoration_uri(user: &discord::model::User, playing: bool) -> Option<String> {
     let d = user.avatar_decoration_data.as_ref().filter(|d| !d.asset.is_empty())?;
     let still = format!("https://cdn.discordapp.com/avatar-decoration-presets/{}.png?size=96&passthrough=false", d.asset);
     if playing && animating() && d.asset.starts_with("a_") {

@@ -631,57 +631,57 @@ impl RustCord {
         if !list.is_empty() {
             ui.add_space(12.0);
             title(ui, t, "Saved Profiles");
+            let deleting = &mut library.deleting;
+            let room = (list.len() as f32 * 60.0 - 4.0).clamp(0.0, 300.0);
+            super::scroll::in_margin(ui, 8.0, super::scroll::vertical().id_salt("saved_profiles").max_height(room), |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for (id, saved) in list {
+                    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+                    if deleting.as_ref() == Some(id) {
+                        ui.painter().rect_filled(row, 8.0, overlay(0.06));
+                        let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(row.shrink2(vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                        inside.spacing_mut().item_spacing.x = 8.0;
+                        if Button::critical("Delete").size(Size::Sm).show(&mut inside, t).clicked() {
+                            delete = Some(id.clone());
+                        }
+                        if Button::secondary("Cancel").size(Size::Sm).show(&mut inside, t).clicked() {
+                            *deleting = None;
+                        }
+                        let room = inside.available_rect_before_wrap();
+                        super::settings::text_line(&inside, room.left(), room.center().y, &saved.name, medium(14.0), t.header_primary, room.width());
+                        continue;
+                    }
+                    super::a11y(&resp, WidgetType::Button, &saved.name);
+                    let bin = Rect::from_center_size(pos2(row.right() - 20.0, row.center().y), Vec2::splat(28.0));
+                    let bin_resp = ui.interact(bin, resp.id.with("bin"), Sense::click());
+                    let hovered = resp.hovered() || bin_resp.hovered();
+                    ui.painter().rect_filled(row, 8.0, overlay(if hovered { 0.14 } else { 0.06 }));
+                    let face = Rect::from_min_size(row.min + vec2(4.0, 4.0), Vec2::splat(48.0));
+                    match saved.theme {
+                        Some([a, b]) => super::call::gradient_rrect(ui.painter(), face, 6.0, rgb(a), rgb(b)),
+                        None => {
+                            ui.painter().rect_filled(face, 6.0, overlay(0.1));
+                        }
+                    }
+                    let picture = saved.pictures[0].as_ref().map(|_| small_uri(id));
+                    super::paint_avatar(ui, face.shrink(7.0), picture, if saved.display_name.is_empty() { &saved.name } else { &saved.display_name });
+                    let (left, room) = (face.right() + 12.0, row.right() - 40.0 - face.right() - 12.0);
+                    let under = if saved.display_name.is_empty() { saved.bio.lines().next().unwrap_or_default() } else { &saved.display_name };
+                    let middle = row.center().y;
+                    super::settings::text_line(ui, left, if under.is_empty() { middle } else { middle - 9.0 }, &saved.name, medium(14.0), t.header_primary, room);
+                    super::settings::text_line(ui, left, middle + 9.0, under, FontId::proportional(12.0), t.text_muted, room);
+                    if hovered {
+                        super::a11y(&bin_resp, WidgetType::Button, tr("Delete"));
+                        ui.painter().text(bin.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(16.0), if bin_resp.hovered() { t.danger } else { t.interactive_normal });
+                    }
+                    if bin_resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Delete")).clicked() {
+                        *deleting = Some(id.clone());
+                    } else if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        used = Some(id.clone());
+                    }
+                }
+            });
         }
-        let deleting = &mut library.deleting;
-        let room = (list.len() as f32 * 60.0 - 4.0).clamp(0.0, 300.0);
-        super::scroll::in_margin(ui, 8.0, super::scroll::vertical().id_salt("saved_profiles").max_height(room), |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            for (id, saved) in list {
-                let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
-                if deleting.as_ref() == Some(id) {
-                    ui.painter().rect_filled(row, 8.0, overlay(0.06));
-                    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(row.shrink2(vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-                    inside.spacing_mut().item_spacing.x = 8.0;
-                    if Button::critical("Delete").size(Size::Sm).show(&mut inside, t).clicked() {
-                        delete = Some(id.clone());
-                    }
-                    if Button::secondary("Cancel").size(Size::Sm).show(&mut inside, t).clicked() {
-                        *deleting = None;
-                    }
-                    let room = inside.available_rect_before_wrap();
-                    super::settings::text_line(&inside, room.left(), room.center().y, &saved.name, medium(14.0), t.header_primary, room.width());
-                    continue;
-                }
-                super::a11y(&resp, WidgetType::Button, &saved.name);
-                let bin = Rect::from_center_size(pos2(row.right() - 20.0, row.center().y), Vec2::splat(28.0));
-                let bin_resp = ui.interact(bin, resp.id.with("bin"), Sense::click());
-                let hovered = resp.hovered() || bin_resp.hovered();
-                ui.painter().rect_filled(row, 8.0, overlay(if hovered { 0.14 } else { 0.06 }));
-                let face = Rect::from_min_size(row.min + vec2(4.0, 4.0), Vec2::splat(48.0));
-                match saved.theme {
-                    Some([a, b]) => super::call::gradient_rrect(ui.painter(), face, 6.0, rgb(a), rgb(b)),
-                    None => {
-                        ui.painter().rect_filled(face, 6.0, overlay(0.1));
-                    }
-                }
-                let picture = saved.pictures[0].as_ref().map(|_| small_uri(id));
-                super::paint_avatar(ui, face.shrink(7.0), picture, if saved.display_name.is_empty() { &saved.name } else { &saved.display_name });
-                let (left, room) = (face.right() + 12.0, row.right() - 40.0 - face.right() - 12.0);
-                let under = if saved.display_name.is_empty() { saved.bio.lines().next().unwrap_or_default() } else { &saved.display_name };
-                let middle = row.center().y;
-                super::settings::text_line(ui, left, if under.is_empty() { middle } else { middle - 9.0 }, &saved.name, medium(14.0), t.header_primary, room);
-                super::settings::text_line(ui, left, middle + 9.0, under, FontId::proportional(12.0), t.text_muted, room);
-                if hovered {
-                    super::a11y(&bin_resp, WidgetType::Button, tr("Delete"));
-                    ui.painter().text(bin.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(16.0), if bin_resp.hovered() { t.danger } else { t.interactive_normal });
-                }
-                if bin_resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Delete")).clicked() {
-                    *deleting = Some(id.clone());
-                } else if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                    used = Some(id.clone());
-                }
-            }
-        });
 
         if let Some(id) = delete {
             forget(&folder, &id);

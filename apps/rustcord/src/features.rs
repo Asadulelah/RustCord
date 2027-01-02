@@ -1000,6 +1000,14 @@ pub struct LocalPrefs {
     pub compact_avatars: bool,
     /// Other people's profiles in their own colours (their Nitro profile theme).
     pub profile_themes: bool,
+    /// What people wear: see [`crate::ui::Worn`].
+    pub show_banners: bool,
+    pub show_decorations: bool,
+    pub show_nameplates: bool,
+    pub show_effects: bool,
+    pub show_frames: bool,
+    /// The processor, memory and graphics card RustCord uses, in the title bar.
+    pub usage_in_title: bool,
     /// Discord's "Apply theme to other users' profiles": a themed profile is
     /// drawn on your theme (dark or light) instead of the one its colour picks.
     pub profile_theme_sync: bool,
@@ -1217,6 +1225,12 @@ impl Default for LocalPrefs {
             compact_chat: false,
             compact_avatars: false,
             profile_themes: true,
+            show_banners: true,
+            show_decorations: true,
+            show_nameplates: true,
+            show_effects: true,
+            show_frames: true,
+            usage_in_title: false,
             profile_theme_sync: false,
             saturation_custom: false,
             high_contrast: false,
@@ -1475,6 +1489,14 @@ pub fn apply_prefs(prefs: &LocalPrefs) {
     crate::ui::DENSITY.store(prefs.ui_density.min(2), Relaxed);
     crate::ui::COMPACT_AVATARS.store(prefs.compact_avatars, Relaxed);
     crate::ui::PROFILE_THEMES.store(prefs.profile_themes, Relaxed);
+    {
+        use crate::ui::Worn;
+        Worn::Banner.show(prefs.show_banners);
+        Worn::Decoration.show(prefs.show_decorations);
+        Worn::Nameplate.show(prefs.show_nameplates);
+        Worn::Effect.show(prefs.show_effects);
+        Worn::Frame.show(prefs.show_frames);
+    }
     crate::ui::profile_theme::SYNCED.store(prefs.profile_theme_sync, Relaxed);
     crate::ui::CUSTOM_SATURATION.store(if prefs.saturation_custom { prefs.saturation.clamp(0.0, 1.0) } else { 1.0 }.to_bits(), Relaxed);
     crate::ui::HIDE_INVITES.store(prefs.streaming_hides(|p| p.streamer_hide_invites), Relaxed);

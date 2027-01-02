@@ -1219,7 +1219,7 @@ impl RustCord {
                 let room = ui.available_width() - if spotify { 20.0 } else { 0.0 };
                 marquee::line(ui, lines, &heading, bold_font(12.0), t.header_secondary, room);
                 if spotify {
-                    if let Some(src) = super::brand_icons::connection("spotify") {
+                    if let Some(src) = super::brand_icons::connection("spotify", t.light) {
                         ui.add(egui::Image::new(src).fit_to_exact_size(vec2(14.0, 14.0)));
                     }
                 }
@@ -1496,7 +1496,7 @@ impl RustCord {
         let banner_url = match &edit {
             Some(e) => e.banner.map(str::to_string),
             None => {
-                let nitro = profile.and_then(|p| p.banner_url());
+                let nitro = profile.filter(|_| super::Worn::Banner.shown()).and_then(|p| p.banner_url());
                 self.banner_with_usrbg(user.id, nitro)
             }
         };
@@ -1563,7 +1563,8 @@ impl RustCord {
             }
         }
         // Profiles always play the decoration, like Discord's.
-        if let Some(deco) = super::decoration_uri(&user, true) {
+        let deco = if edit.is_some() { super::any_decoration_uri(&user, true) } else { super::decoration_uri(&user, true) };
+        if let Some(deco) = deco {
             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
         }
         let dot = av_size * 0.1;
@@ -3837,7 +3838,7 @@ impl RustCord {
                     let mut shapes = Vec::new();
                     fade_rrect(&mut shapes, modal, corner, 300.0, theme::modal_shade(base, dark, 0.8), theme::modal_shade(base, dark, 0.2));
                     ui.painter().extend(shapes);
-                    let nitro = profile.as_ref().and_then(|p| p.banner_url());
+                    let nitro = profile.as_ref().filter(|_| super::Worn::Banner.shown()).and_then(|p| p.banner_url());
                     if let Some(banner) = self.banner_with_usrbg(user.id, nitro) {
                         paint_backdrop(ui, modal, corner, &banner, if dark { 0.3 } else { 0.4 });
                     }
@@ -4208,8 +4209,8 @@ impl RustCord {
         // profile (moved in and back out, not copied).
         let key = (me, guild);
         let saved = self.profiles.insert(key, Ok(std::mem::take(profile)));
-        let effect = self.want_profile_effect(me, guild);
-        let frame = self.want_profile_frame(me, guild);
+        let effect = self.any_profile_effect(me, guild);
+        let frame = self.any_profile_frame(me, guild);
         let ct = self.card_text_theme(me, guild);
         let bg = self.popout_background(me, guild);
         let mut draft = std::mem::take(&mut self.profile_editor.draft);
@@ -4468,7 +4469,7 @@ impl RustCord {
             let corner = Rounding { nw: 12.0 - inset, ne: 12.0 - inset, sw: 0.0, se: 0.0 };
             let color = profile.as_ref().and_then(|p| p.accent_color()).map(rgb).unwrap_or_else(|| crate::style::color_for(u.display_name()));
             ui.painter().rect_filled(banner, corner, color);
-            let nitro = profile.as_ref().and_then(|p| p.banner_url());
+            let nitro = profile.as_ref().filter(|_| super::Worn::Banner.shown()).and_then(|p| p.banner_url());
             if let Some(url) = self.banner_with_usrbg(u.id, nitro) {
                 super::paint_cover(ui, banner, &super::anim(&url), corner);
             }

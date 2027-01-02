@@ -398,6 +398,17 @@ fn greeting_for(me: Id, msg: Id) -> (Id, u8) {
 /// HAS_ONLY_SYSTEM_MESSAGES), e.g. just the accepted friend request.
 pub(super) const HAS_ONLY_SYSTEM_MESSAGES: u32 = 1 << 23;
 
+/// RepeatCounter's "×3", centred on `at`.
+fn repeat_chip(ui: &Ui, t: &crate::style::Theme, at: egui::Pos2, n: usize) {
+    let galley = ui.painter().layout_no_wrap(format!("×{n}"), bold_font(11.0), t.header_primary);
+    ui.painter().rect_filled(Rect::from_center_size(at, repeat_chip_size(ui, n)), 4.0, crate::style::overlay(0.16));
+    ui.painter().galley(at - galley.size() / 2.0, galley, t.header_primary);
+}
+
+fn repeat_chip_size(ui: &Ui, n: usize) -> egui::Vec2 {
+    vec2(ui.painter().layout_no_wrap(format!("×{n}"), bold_font(11.0), Color32::PLACEHOLDER).size().x + 8.0, 16.0)
+}
+
 /// The icon Discord shows in the gutter of a system message.
 fn system_icon(ui: &Ui, t: &crate::style::Theme, kind: u8, rect: Rect) {
     let c = rect.center();
@@ -5689,6 +5700,12 @@ impl RustCord {
                     .on_hover_text(crate::i18n::tr("How long this message took to reach Discord"));
             }
         }
+        if let Some(n) = self.said_times(m) {
+            let size = repeat_chip_size(ui, n);
+            let (r, resp) = ui.allocate_exact_size(size, Sense::hover());
+            repeat_chip(ui, &self.theme, r.center(), n);
+            resp.on_hover_text(crate::i18n::trf("Said {n} times", &[("n", &n)]));
+        }
         if !self.role_colours_shown(1) {
             return;
         }
@@ -5700,6 +5717,20 @@ impl RustCord {
                 ui.ctx().copy_text(rencord::plugins::better_role_dot::hex_colour(c));
             }
         }
+    }
+
+    /// Rencord's RepeatCounter: how many times the author has said this by
+    /// now, where that's worth showing.
+    fn said_times(&self, m: &Message) -> Option<usize> {
+        use rencord::plugins::repeat_counter as repeats;
+        let plugin = self.rencord.enabled(repeats::ID)?;
+        if is_system(m) {
+            return None;
+        }
+        let list = &self.store.messages.get(&m.channel_id)?.list;
+        let before = list.iter().rev().skip_while(|o| o.id != m.id).skip(1);
+        let n = repeats::times(m, before, plugin.settings.text(repeats::COUNTS) == "row");
+        (n as f64 >= plugin.settings.number(repeats::FROM).max(2.0)).then_some(n)
     }
 
     /// Whether role colours show this way: 0 in names, 1 as dots beside them.
@@ -5765,7 +5796,9 @@ impl RustCord {
             ui.add_space(8.0);
             let line = (text_px() * 1.375).round();
             let (time, _) = ui.allocate_exact_size(vec2(54.0, line), Sense::hover());
-            ui.painter().text(time.right_center(), Align2::RIGHT_CENTER, super::short_time(&m.timestamp), FontId::proportional(11.0), t.text_muted);
+            let clock = super::short_time(&m.timestamp);
+            let drawn = ui.painter().text(time.right_center(), Align2::RIGHT_CENTER, &clock, FontId::proportional(11.0), t.text_muted);
+            super::selection::whole(ui, drawn, format!("[{clock}] "), egui::Id::new(("selected_time", m.id.0)), m.id.0, super::selection::BESIDE);
             let open_profile = |resp: &Response, actions: &mut Vec<UiAction>| {
                 if m.kind == 24 {
                     return;
@@ -5795,10 +5828,11 @@ impl RustCord {
                 let name_room = compact_name_room(ui.available_width());
                 let name = ui
                     .allocate_ui_with_layout(vec2(name_room, line), Layout::left_to_right(Align::Center), |ui| {
-                        self.name_label(ui, m, Label::new(RichText::new(shown).font(name_font).color(self.name_color(m))).truncate().sense(Sense::click()), Some(false))
+                        self.name_label(ui, m, Label::new(RichText::new(shown.as_str()).font(name_font).color(self.name_color(m))).truncate().sense(Sense::click()), Some(false))
                     })
                     .inner
                     .on_hover_cursor(CursorIcon::PointingHand);
+                super::selection::whole(ui, name.rect, format!("{shown}: "), egui::Id::new(("selected_author", m.id.0)), m.id.0, super::selection::BESIDE);
                 open_profile(&name, actions);
                 if let Some(also) = also {
                     // (Cut short like the name, or left out where there's no room.)
@@ -6037,6 +6071,13 @@ impl RustCord {
             super::message_keys::MessageFocus::paint_ring(ui, rect);
         }
 
+        // (Under the author's first message there's no name to put it beside:
+        // it stands where the time shows on hover.)
+        if grouped && !(hovered || focused) {
+            if let Some(n) = self.said_times(m) {
+                repeat_chip(ui, t, pos2(rect.left() + 36.0, top + 12.0), n);
+            }
+        }
         if hovered || focused {
             let frame = ui.ctx().cumulative_pass_nr();
             ui.data_mut(|d| d.insert_temp(egui::Id::new("chat_hover_msg"), (m.id, frame)));
@@ -6263,9 +6304,12 @@ impl RustCord {
                         // with the role colour; the effects are for profiles).
                         let name_font = self.author_font(m, crate::style::medium(text_px()));
                         let (shown, also) = self.header_names(m);
+                        // (In the chat it's selected along with the messages.)
+                        let selectable = super::selection::collecting(ui.ctx()).then_some(false);
                         let name = self
-                            .name_label(ui, m, Label::new(RichText::new(shown).font(name_font).color(self.name_color(m))).truncate().sense(Sense::click()), None)
+                            .name_label(ui, m, Label::new(RichText::new(shown.as_str()).font(name_font).color(self.name_color(m))).truncate().sense(Sense::click()), selectable)
                             .on_hover_cursor(CursorIcon::PointingHand);
+                        super::selection::whole(ui, name.rect, shown, egui::Id::new(("selected_author", m.id.0)), m.id.0, super::selection::HEADER);
                         open_profile(&name, actions);
                         if let Some(also) = also {
                             ui.label(RichText::new(format!("({also})")).size(text_px() * 0.85).color(self.theme.text_muted));
@@ -9520,7 +9564,12 @@ fn answer_awaited(ui: &mut Ui, t: &crate::style::Theme, m: &Message) {
 /// The time in a message's header, with the whole date under the pointer, and
 /// Discord's bell when the message came silently.
 fn message_time(ui: &mut Ui, m: &Message, time: RichText, color: Color32) {
-    whole_date(ui.label(time), m);
+    // (As Discord's is copied: "Ferris — 5:51 PM".)
+    let words = format!(" — {}", time.text());
+    let label = Label::new(time);
+    let shown = ui.add(if super::selection::collecting(ui.ctx()) { label.selectable(false) } else { label });
+    super::selection::whole(ui, shown.rect, words, egui::Id::new(("selected_time", m.id.0)), m.id.0, super::selection::HEADER);
+    whole_date(shown, m);
     if m.flags & (1 << 12) != 0 {
         super::message_box::silent_bell(ui, color);
     }

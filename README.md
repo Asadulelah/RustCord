@@ -187,8 +187,9 @@ A copy from a package manager is updated by the package manager instead of by Ru
   sudo apt install gnome-keyring libpam-gnome-keyring
   ```
 
-- **What works:** chat, voice and video calls, Go Live and nearly everything else. Keybinds that
-  work in other apps are Windows-only for now. The game
+- **What works:** chat, voice and video calls, Go Live and nearly everything else. Push to Talk and
+  the other keybinds work in every app on an X11 desktop; on a Wayland one only while a RustCord
+  window has the keyboard. The game
   overlay is new on Linux: it shows over games under X11 or XWayland while a compositor runs (turn
   it on in **Settings → Game Overlay**). On a Wayland desktop RustCord runs through XWayland.
   Without it RustCord starts as a Wayland window, but Discord's login page and web players need
@@ -272,6 +273,9 @@ xattr -dr com.apple.quarantine /Applications/RustCord.app
   notifications aren't on macOS yet. The camera is experimental: turn it on in **Settings →
   Experimental → Cameras on macOS** (macOS asks for camera access the first time). The game
   overlay is new on macOS: turn it on in **Settings → Game Overlay**.
+- Push to Talk and the other keybinds work in every app once RustCord is allowed in **System
+  Settings → Privacy & Security → Input Monitoring**, and until then while a RustCord window has the
+  keyboard.
 - To share your screen on macOS 14 or newer, nothing has to be allowed first: macOS itself asks what
   to share. On macOS 12.3 and 13, allow RustCord in **System Settings → Privacy & Security → Screen
   Recording** and restart it. An update can make macOS ask again.
@@ -519,7 +523,8 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   masked links, mentions, custom emoji, `<t:…>` timestamps, and code blocks highlighted in
   Discord's colours (Rust, JS/TS, Python, the C family, Lua, shell, SQL, JSON/YAML/TOML, CSS, diff,
   HTML, and `ansi` with its own colours)
-- Text selected across several messages, links and mentions included, and copied in one go
+- Text selected across several messages, links and mentions included, and copied in one go, with
+  who wrote it and when
 - Discord's format bar over selected text, also while you edit a message; long code blocks open in
   a window of their own with line numbers, wrapping and a language picker
 - Images, files, embeds, stickers, forwarded messages, polls, and an audio player for attachments;
@@ -536,12 +541,15 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - Discord's message menu and hover toolbar (hold Shift for its extra buttons and a Delete that
   doesn't ask), the red NEW line and the "new messages since…" bar
 - Messages and profiles reported to Discord, with Discord's own form
+- "New messages below" when somebody writes while you read further up, and an arrow back to the
+  start of a channel or post. What you send doesn't scroll you away from what you read (Settings →
+  Appearance → Chat Box changes that)
 - Hebrew, Arabic and other right-to-left messages read from right to left, also while you write them
 - Inbox (Ctrl + I): Unreads, Mentions, Bookmarks, Reminders and Scheduled messages
 - Videos play in the chat; Discord's media viewer, text-file previews and sensitive-media filters
 - Search with Discord's Filters window, sort, history and DM search, kept for each server and DM
-  while you look elsewhere; keyboard navigation of messages (Tab in the message box) and Discord's
-  shortcuts (Ctrl + / lists them)
+  while you look elsewhere, and in a single thread or post; keyboard navigation of messages (Tab in
+  the message box) and Discord's shortcuts (Ctrl + / lists them)
 - Forum channels, with how many of their posts are new, threads and the Threads list. A forum's
   open posts fold away under it
 - Slash commands as in Discord: each app's commands as you type `/`, options as pills with member,
@@ -590,6 +598,9 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   switch calls (which can be turned off)
 - An audio mixer, Microphone Boost, a ring of your own around whoever talks, and a sound of your
   own when you join. Graphs of ping, jitter and packet loss, and a comparison of the voice regions
+- Who is in your call, with their pictures, who talks and who is muted, at the bottom left while
+  you look at another chat (Voice & Video → Show who is in your call)
+- A ringtone of your own, also for a single person
 - A DM call you're alone in ends after five minutes
 - Camera video in calls
 - Go Live: share a screen or window at 720p, 1080p, 1440p or source quality, at 15, 30 or 60 fps
@@ -604,13 +615,14 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   RustCord makes the game's window one pixel taller while you stream it (Voice & Video → Fix Frozen
   Fullscreen Games)
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
-- On Windows: Push to Talk and Push to Mute (with Discord's sounds), and Toggle Mute / Toggle
+- Push to Talk and Push to Mute (with Discord's sounds), and Toggle Mute / Toggle
   Deafen / Toggle Screen Share / Toggle Streamer Mode keybinds that work in any app, also on
   Mouse 4, Mouse 5 or the middle button, and with two keys together. Push to Talk can keep the
-  microphone open for a moment after you let go
+  microphone open for a moment after you let go (new on Linux and macOS, see "Good to
+  know" under [Downloads](#downloads))
 - A game overlay like Discord's desktop app's: voice, chat, notifications and quick actions over
   your game, in see-through windows of RustCord's own, nothing added to the game (Windows; new on
-  Linux and macOS)
+  Linux and macOS). In its chat you answer, react and mention people without leaving the game
 - End-to-end encrypted calls (Discord's DAVE protocol). RustCord asks before it shows a stream that isn't
 
 </details>
@@ -622,7 +634,8 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - Names in role colours (gradient and holographic ones too), role icons, server tags, avatar
   decorations, nameplates
 - Statuses, custom statuses and activities; set your own from the account menu
-- Rich Presence: games that support Discord's RPC show up as your activity
+- Rich Presence: games that support Discord's RPC show up as your activity. Game invites join a
+  friend's game, and friends can join yours, where the game supports it
 - Registered Games: with Detect Running Games on, RustCord notes when and how long you played, on
   your PC, and shows it under Recent Activity on your own profile. Others see your games there only
   if you also turn on Add my games to Recent Activity, which tells Discord (both off by default)
@@ -634,8 +647,10 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   and on by itself while OBS, XSplit and the like run
 - Quests, from accepting one to its reward: videos (on Windows and Linux), codes, Orbs and
   decorations. Quests to play or stream a game only count in Discord's desktop app
-- Profile editor for your main and server profiles (Settings → Profiles); Settings → Account →
-  Account Standing; Settings → Nitro
+- Profile editor for your main and server profiles (Settings → Profiles), with a library: 72 colour
+  gradients, themes made from your pictures, bio templates, and whole profiles kept on your PC to
+  switch between
+- Settings → Account → Account Standing; Settings → Nitro
 
 </details>
 
@@ -650,6 +665,10 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - Your own look (Settings → Appearance): a theme of up to five colours that can move, an accent
   colour, a background picture with blur and brightness, single colours, any installed font, and
   how round corners are. Copy Look and Paste Look share it as text
+- Pages, lists, folders and menus glide instead of jumping (Settings → Accessibility →
+  Reduced Motion turns that off)
+- What people wear (Settings → Appearance): banners, avatar decorations, nameplates, profile effects
+  and profile frames, each with a switch. What is off isn't loaded
 - App Icon (Settings → Appearance): five icons, or one in your own colours or from your own
   picture, for the window, the tray, the taskbar or Dock, RustCord's shortcuts and the Home button
 - Window Layouts (Settings → System): the window's place, size, zoom and lists under a name, to
@@ -666,7 +685,7 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - High Performance Mode (Settings → Process Viewer) turns animations off, for slower PCs (GIFs and
   stickers move only while you point at them); Battery Saver does so while a laptop runs on its
   battery. The Process Viewer shows what RustCord uses of the memory, the processor and the
-  graphics card
+  graphics card, and can keep that in the title bar
 - RAM Leaderboard (Settings → RAM Leaderboard): who runs RustCord with the least memory, everybody
   with their record, the first three in gold, silver and bronze, from 10 MB on or with any number.
   You're only on it if you join
@@ -701,7 +720,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | VolumeBooster | VolumeBooster | Raises the local volume limit for people and streams to 300%, 400% or 500%, with clipping protection. |
 | MicSoundboard | (none) | Where Discord's soundboard can't be used, sounds play through your mic. Also plays another application's live audio through your mic (Windows and Linux), with its own volume. |
 | MemberCount | MemberCount | How many people a server has, and how many are online, in its server-list tooltip and at the top of the member list. |
-| PlatformIndicators | PlatformIndicators | Which devices people are on (desktop, mobile, web or console), beside their names in the member list, DMs and chat. |
+| PlatformIndicators | PlatformIndicators | Which devices people are on (desktop, mobile, web or console), beside their names in the member list, DMs and chat, or lined up at the lists' right end. |
 | AnonymiseFileNames | AnonymiseFileNames | Files you upload get a new name (random letters, one you choose, or the time), keeping the extension and spoiler mark. A button on each attachment renames it or keeps its name. |
 | Unindent | Unindent | Code blocks you send or edit lose the indentation every line shares. |
 | ReverseImageSearch | ReverseImageSearch | "Reverse Image Search" in a picture's message menu opens it in Google Lens, Yandex, TinEye, Bing, SauceNAO or IQDB. |
@@ -727,7 +746,8 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | FakeProfileThemes | FakeProfileThemes | A profile theme without Nitro: the two colors hide in your bio, and people with this plugin (in RustCord or Vencord) see them. |
 | CompressToFit | (none) | A file over your upload limit (10 MB without Nitro, more with Nitro or in a boosted server) is compressed on your PC to fit before it is sent, with a Cancel button: still pictures become JPEGs (transparent parts turn white) and, on Windows, videos become MP4s through Windows' own codecs. The file on disk stays as it is. |
 | OpenInApp | OpenInApp | Spotify, Steam and TIDAL links open in their apps when those are installed, each with its own switch. A middle click still opens the browser. |
-| StaffTag | (none) | A crown beside the names of a server's owner, administrators and moderators, and of a thread's or group's owner, in their role's colour; which, in the tooltip. |
+| StaffTag | (none) | Marks the people who run a server: a crown beside its owner, a shield beside administrators and moderators, and a thread beside whoever started the one you're in. Never beside bots. |
+| RepeatCounter | (none) | Shows how many times somebody has said the same thing, such as ×3 beside their third message with the same words. |
 | ServerDetails | (none) | A server's owner, age, when you joined, its channels, roles, boosts and language in its server-list tooltip. Only what Discord already sent is used. |
 | ViewProfilePicture | (none) | Buttons in a profile's banner open the avatar and the banner at full size. |
 | USRBG | USRBG | Custom profile banners from the USRBG database for anyone, without Nitro, on profiles and in voice calls (off by default; asks usrbg.is-hardly.online for its public banner list while enabled). |
@@ -786,12 +806,17 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | McpServer | (none) | Lets AI apps on your PC, such as Claude and Codex, use RustCord for you through the Model Context Protocol: read and write messages, set up servers, join calls, and use the window. Each AI app has to be let in by you, and RustCord asks before one changes anything (or only lets it look, or doesn't ask at all). [How to connect one](docs/ai-apps.md). Discord doesn't allow automating an account, so using it is at your own risk. |
 | MusicRichPresence | MusicRichPresence | Shows what you are listening to from Last.fm, ListenBrainz or a self-hosted ListenBrainz-compatible server as your Discord status (Playing or Listening to), with cover art, links and an optional profile button. |
 
-Plugins are switched on and configured in **⚙ → Rencord Plugins**. It shows a box for each kind
-of plugin (Messages, Appearance, Servers & Channels, Friends & Profiles, Voice & Video, Media,
-Privacy & Safety, Utility, and Your Plugins); a box opens its plugins as tiles, and a tile opens
-the plugin's settings. The search box looks through every plugin and its settings at once.
-MessageLogger and ClearURLs start on; the rest start off. A plugin that crashes is turned off
-instead of taking RustCord down.
+Plugins are switched on and configured in **⚙ → Rencord Plugins**. It shows the plugins that are on
+and a box for each kind (Messages, Appearance, Servers & Channels, Friends & Profiles, Voice &
+Video, Media, Privacy & Safety, Utility, and Your Plugins). A box opens its plugins as cards, and a
+card opens the plugin's settings in a window of their own. The search box looks through every plugin
+and its settings at once. MessageLogger and ClearURLs start on; the rest start off. A plugin that
+crashes is turned off instead of taking RustCord down.
+
+**Coming from Vencord?** **Import from Vencord…** on that page switches on the plugins you use in
+Vencord, or in a client built on it such as Vesktop, with the same settings. RustCord finds them on
+your PC; from a browser, take the file that Vencord's **Backup & Restore** exports. It only switches
+plugins on, and leaves Vencord as it is.
 
 **Plugin Profiles…** keeps sets of plugins with their settings to switch between, and
 **Resource Use…** shows how much time each plugin's code has taken.
@@ -1099,7 +1124,8 @@ rustcord.exe --opengl
 <summary><b>Can I use my Vencord plugins?</b></summary>
 
 Not directly. Vencord plugins patch Discord's web code, which RustCord doesn't have. Popular
-ones are ported to [Rencord](#rencord) by hand, and Vencord/BetterDiscord themes work for colours.
+ones are ported to [Rencord](#rencord) by hand: **Settings → Rencord Plugins → Import from Vencord…**
+switches on those you use, with your settings. Vencord/BetterDiscord themes work for colours.
 
 </details>
 

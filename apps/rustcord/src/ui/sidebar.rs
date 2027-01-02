@@ -3624,8 +3624,10 @@ impl RustCord {
                     self.paint_speaker(ui, &painter, right_edge + 5.0, name_y, channel, t, &resp);
                     right_edge += super::vencord_extras::SPEAKER;
                 }
-                let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(right_edge));
-                ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
+                if super::Worn::Nameplate.shown() {
+                    let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(right_edge));
+                    ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
+                }
             }
             if let Some(sub) = &sub {
                 let at = pos2(inner.left() + 52.0, inner.center().y + 9.0);
@@ -4012,9 +4014,10 @@ impl RustCord {
             Some(doing) => super::a11y(&resp, egui::WidgetType::Button, format_args!("{name}, {doing}")),
             None => super::a11y(&resp, egui::WidgetType::Button, format_args!("{name}, {sub}")),
         }
-        let palette = me.as_ref().and_then(|m| m.nameplate_color()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
-        let plated = me.as_ref().is_some_and(|m| m.nameplate_url().is_some());
-        if let Some(me) = &me {
+        let wearer = me.as_ref().filter(|m| super::Worn::Nameplate.shown() && m.nameplate_url().is_some());
+        let palette = wearer.and_then(|m| m.nameplate_color()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+        let plated = wearer.is_some();
+        if let Some(me) = wearer {
             super::paint_nameplate(ui, row, 8.0, me, super::Plate::Account, resp.hovered(), false, None);
         }
         // Hover: the nameplate's colour at 20 % over a plate, else Discord's mod overlay.

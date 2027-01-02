@@ -1240,11 +1240,11 @@ fn demo_ready() -> Value {
             { "id": C_IDEAS.to_string(), "last_message_id": Id::from_timestamp_ms(history_now() - 5_400_000).to_string(), "mention_count": 0 },
         ],
         "presences": [
-            { "user": { "id": FERRIS.to_string() }, "status": "online", "activities": [
+            { "user": { "id": FERRIS.to_string() }, "status": "online", "client_status": devices(FERRIS), "activities": [
                 { "type": 4, "name": "Custom Status", "state": "rewriting it in Rust", "emoji": { "name": "🦀" } }, ferris_song() ] },
-            { "user": { "id": CLIPPY.to_string() }, "status": "idle", "activities": [
+            { "user": { "id": CLIPPY.to_string() }, "status": "idle", "client_status": devices(CLIPPY), "activities": [
                 { "type": 0, "name": "Visual Studio Code" }, clippy_spotify() ] },
-            { "user": { "id": CORRO.to_string() }, "status": "dnd", "activities": [corro_game()] },
+            { "user": { "id": CORRO.to_string() }, "status": "dnd", "client_status": devices(CORRO), "activities": [corro_game()] },
         ],
         "relationships": [
             { "id": FERRIS.to_string(), "type": 1, "user": user(FERRIS) },
@@ -1262,12 +1262,22 @@ fn demo_ready() -> Value {
     })
 }
 
+/// What somebody is on Discord with.
+fn devices(id: u64) -> Value {
+    match id {
+        FERRIS => json!({ "desktop": "online", "mobile": "online" }),
+        CLIPPY => json!({ "web": "idle" }),
+        CORRO => json!({ "desktop": "dnd" }),
+        _ => json!({}),
+    }
+}
+
 /// The member list Discord would stream for a server (grouped by hoisted role).
 fn member_list(guild: u64) -> Value {
     if let Some(v) = big::member_list(guild) {
         return v;
     }
-    let presence = |id: u64, status: &str, activities: Value| json!({ "user": { "id": id.to_string() }, "status": status, "activities": activities });
+    let presence = |id: u64, status: &str, activities: Value| json!({ "user": { "id": id.to_string() }, "status": status, "client_status": devices(id), "activities": activities });
     let member = |id: u64, status: &str, activities: Value| json!({ "member": {
         "user": user(id), "roles": member_roles(id, guild), "presence": presence(id, status, activities),
         // Clippy boosts the server (the gem after the name).
