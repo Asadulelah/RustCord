@@ -364,7 +364,13 @@ pub fn is_toggle(vk: u32, mods: u32) -> bool {
 /// Whether the press of `vk` with these modifiers completes a shortcut: its
 /// other key and its mouse buttons are down already.
 fn answers(combo: (u32, u32), vk: u32, mods: u32, key_down: impl Fn(u32) -> bool) -> bool {
-    combo_uses(combo, vk) && combo.1 & KEYBOARD_MODS == mods & KEYBOARD_MODS && all_down(combo, |k| k == vk || key_down(k))
+    combo_uses(combo, vk) && combo.1 & KEYBOARD_MODS == mods & KEYBOARD_MODS && all_down(combo, |k| k == vk || key_down(k)) && !in_another(combo, key_down)
+}
+
+/// The Windows, Command or Super key is held and isn't part of the shortcut:
+/// it is another one that is being pressed (Command + M isn't M).
+fn in_another(combo: (u32, u32), key_down: impl Fn(u32) -> bool) -> bool {
+    [0x5b, 0x5c].into_iter().any(|vk| !combo_uses(combo, vk) && key_down(vk))
 }
 
 /// A shortcut of nothing but mouse buttons: it counts with any Shift, Ctrl or
@@ -749,7 +755,7 @@ fn toggle_hits(keys: &[(u8, Option<(u32, u32)>)], held: &mut Held, key_down: imp
                 }
             }
             Some(combo) if all_down(combo, &key_down) => {
-                if held.down & bit == 0 && (only_buttons(combo) || modifiers() == combo.1 & KEYBOARD_MODS) {
+                if held.down & bit == 0 && (only_buttons(combo) || modifiers() == combo.1 & KEYBOARD_MODS && !in_another(combo, &key_down)) {
                     hit |= bit;
                 }
                 held.down |= bit;
@@ -825,6 +831,23 @@ mod tests {
         assert!(answers((M, own | MOD_MOUSE5), M, own, down(&[6])));
         assert!(!answers((M, own | K << SECOND_KEY), M, own, down(&[])));
         assert!(answers((M, own | K << SECOND_KEY), M, own, down(&[K])));
+    }
+
+    #[test]
+    fn a_key_pressed_with_windows_or_command_is_another_shortcut() {
+        const M: u32 = 0x4d;
+        const COMMAND: u32 = 0x5b;
+        // Toggle Mute on M, Toggle Deafen on Left Command + M.
+        let keys = [(Toggle::Mute.bit(), Some((M, 0))), (Toggle::Deafen.bit(), Some((M, COMMAND << SECOND_KEY)))];
+        let mut down = Held::default();
+        let look = |down: &mut Held, held: &[u32]| toggle_hits(&keys, down, |vk| held.contains(&vk), || 0, none);
+        assert_eq!(look(&mut down, &[COMMAND]), 0);
+        assert_eq!(look(&mut down, &[COMMAND, M]), Toggle::Deafen.bit());
+        assert_eq!(look(&mut down, &[]), 0);
+        assert_eq!(look(&mut down, &[M]), Toggle::Mute.bit());
+        // So RustCord's own shortcut on Command + M isn't kept quiet by the M.
+        let held = |vk| vk == COMMAND;
+        assert!(!answers((M, 0), M, 0, held) && answers((M, COMMAND << SECOND_KEY), M, 0, held));
     }
 
     #[test]

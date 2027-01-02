@@ -509,7 +509,7 @@ async fn send_body(call: &Call, channel: Id, plan: Plan, silent: bool, ping: boo
         })
         .await
         .map_err(|e| format!("Discord didn't schedule the message: {e}"))?;
-        return Ok(format!("Scheduled for {} ({}).", at.format("%Y-%m-%d %H:%M"), text::zone()).into());
+        return Ok(format!("Scheduled for {}.", text::at_zone(at)).into());
     }
     let mut body = json!({ "content": plan.content, "nonce": crate::app::new_nonce().to_string() });
     if let Some(poll) = plan.poll {
@@ -549,5 +549,5 @@ async fn schedule(call: &Call, channel: Id, content: String, uploads: Vec<Upload
     call.command(move |tag| Command::Schedule { tag, message, at: at.to_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true) })
         .await
         .map_err(|e| format!("Discord didn't schedule the message: {e}"))?;
-    Ok(format!("Scheduled for {} ({}). get_inbox with scheduled lists it.", at.format("%Y-%m-%d %H:%M"), text::zone()).into())
+    Ok(format!("Scheduled for {}. get_inbox with scheduled lists it.", text::at_zone(at)).into())
 }

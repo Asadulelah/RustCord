@@ -353,7 +353,7 @@ pub async fn set_notifications(call: Call) -> Answer {
 pub static ARRANGE_SERVERS: Tool = Tool {
     name: "arrange_servers",
     title: "Arrange the server list",
-    about: "Puts your user's servers in a new order and into folders with names and colours. What you give comes first, in that order; the servers you don't name stay below as they are. A folder that is there already keeps its name and colour unless you give others. list_servers shows the list as it is.",
+    about: "Puts your user's servers in a new order and into folders with names and colours. What you give comes first, in that order; the servers you don't name stay below as they are. A folder that is there already keeps its name, its colour and its other servers, behind those you give; a server you name by itself leaves its folder. list_servers shows the list as it is.",
     does: Does::Sets,
     discord: true,
     fields: &[need(
@@ -375,38 +375,46 @@ pub async fn arrange_servers(call: Call) -> Answer {
     let (wanted, words) = call
         .tries(move |app| {
             let mut seen = HashSet::new();
-            let (mut wanted, mut words) = (Vec::new(), String::new());
+            let mut wanted: Vec<Folder> = Vec::new();
             for item in &items {
                 let servers = item.list("servers").iter().map(|s| named::server(app, s)).collect::<Result<Vec<Id>, _>>()?;
                 if let Some(twice) = servers.iter().find(|g| !seen.insert(**g)) {
                     return Err(format!("{} is there twice.", text::server(app, *twice)));
                 }
-                let names: Vec<String> = servers.iter().filter_map(|g| app.store.guilds.get(g)).map(|g| text::short(&g.guild.name, 60)).collect();
                 let color = item.some("color").map(color).transpose()?;
                 match item.some("folder").map(str::trim).filter(|n| !n.is_empty()) {
                     Some(name) => {
                         if servers.is_empty() {
                             return Err(format!("The folder {name} has no servers."));
                         }
-                        let _ = writeln!(words, "{name}: {}", names.join(", "));
                         let known = app.store.folders.iter().find(|f| f.id.is_some() && f.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+                        let id = known.and_then(|f| f.id).unwrap_or_else(crate::ui::sidebar::new_folder_id);
+                        if wanted.iter().any(|f| f.id == Some(id)) {
+                            return Err(format!("The folder {name} is there twice."));
+                        }
                         wanted.push(Folder {
-                            id: Some(known.and_then(|f| f.id).unwrap_or_else(crate::ui::sidebar::new_folder_id)),
+                            id: Some(id),
                             name: Some(name.to_owned()),
                             color: color.or(known.and_then(|f| f.color)),
                             guild_ids: servers,
                         });
                     }
-                    None => {
-                        for (g, name) in servers.into_iter().zip(names) {
-                            let _ = writeln!(words, "{name}");
-                            wanted.push(Folder { id: None, name: None, color: None, guild_ids: vec![g] });
-                        }
-                    }
+                    None => wanted.extend(servers.into_iter().map(|g| Folder { id: None, name: None, color: None, guild_ids: vec![g] })),
                 }
             }
             if wanted.is_empty() {
                 return Err("Give the new `list`.".into());
+            }
+            let mut words = String::new();
+            for folder in &mut wanted {
+                if let Some(known) = app.store.folders.iter().find(|f| f.id.is_some() && f.id == folder.id) {
+                    folder.guild_ids.extend(known.guild_ids.iter().filter(|g| !seen.contains(*g)));
+                }
+                let names: Vec<String> = folder.guild_ids.iter().filter_map(|g| app.store.guilds.get(g)).map(|g| text::short(&g.guild.name, 60)).collect();
+                let _ = match &folder.name {
+                    Some(name) => writeln!(words, "{name}: {}", names.join(", ")),
+                    None => writeln!(words, "{}", names.join(", ")),
+                };
             }
             Ok((wanted, words))
         })

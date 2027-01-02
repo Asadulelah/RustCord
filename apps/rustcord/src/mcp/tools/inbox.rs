@@ -254,12 +254,16 @@ pub async fn change_scheduled(call: Call) -> Answer {
         call.api(Method::POST, format!("{path}/send"), None).await.map_err(failed)?;
         return Ok("Sent.".into());
     }
+    let worded = content.is_some();
     if let Some(content) = content {
         call.api(Method::PATCH, path.clone(), Some(json!({ "content": content, "flags": s.flags }))).await.map_err(failed)?;
     }
     if let Some(at) = at {
         let iso = at.to_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        call.api(Method::PATCH, path, Some(json!({ "scheduled_timestamp": iso }))).await.map_err(failed)?;
+        call.api(Method::PATCH, path, Some(json!({ "scheduled_timestamp": iso }))).await.map_err(|e| match worded {
+            true => format!("Its text is changed, but it still goes out at {}: Discord refused the new time: {e}", text::at(s.send_at)),
+            false => failed(e),
+        })?;
     }
     Ok("Changed.".into())
 }

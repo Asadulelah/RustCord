@@ -167,6 +167,8 @@ impl Drop for Begun {
 struct Work {
     task: JoinHandle<Answer>,
     now: Arc<Mutex<String>>,
+    /// Who hears its news: see [`Call::n`].
+    n: Arc<AtomicU64>,
 }
 
 impl Drop for Work {
@@ -247,11 +249,11 @@ impl Conn {
         };
         let args = tool.read(&v["arguments"])?;
         if tool.name == tools::CHECK {
-            return self.check(args.text("id")).await;
+            return self.check(args.text("id"), n).await;
         }
-        let now = Arc::new(Mutex::new(String::new()));
-        let call = Call { conn: self.clone(), name, tool, args, n, out: out.clone(), now: now.clone(), begun: Arc::default() };
-        let work = Work { task: tokio::spawn(call.run()), now };
+        let (now, n) = (Arc::new(Mutex::new(String::new())), Arc::new(AtomicU64::new(n)));
+        let call = Call { conn: self.clone(), name, tool, args, n: n.clone(), out: out.clone(), now: now.clone(), begun: Arc::default() };
+        let work = Work { task: tokio::spawn(call.run()), now, n };
         self.finish(tool, work).await
     }
 
@@ -275,10 +277,13 @@ impl Conn {
         }
     }
 
-    async fn check(&self, id: &str) -> Answer {
+    async fn check(&self, id: &str, n: u64) -> Answer {
         let late = self.late.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
         match late {
-            Some(late) => self.finish(late.tool, late.work).await,
+            Some(late) => {
+                late.work.n.store(n, Relaxed);
+                self.finish(late.tool, late.work).await
+            }
             None => Err(format!("Nothing is waiting under \"{id}\": its answer was given already, or RustCord was restarted since.")),
         }
     }
@@ -292,7 +297,8 @@ pub struct Call {
     pub name: String,
     pub tool: &'static Tool,
     pub args: Args,
-    n: u64,
+    /// The request its news belong to: its own, later the one that waits for it.
+    n: Arc<AtomicU64>,
     out: mpsc::Sender<String>,
     /// What it is doing, for an AI app that asks.
     now: Arc<Mutex<String>>,
@@ -562,7 +568,7 @@ impl Call {
     pub async fn news(&self, done: usize, total: usize, text: &str) {
         self.now_doing(text);
         // (Not waited for: an AI app that doesn't read doesn't hold it up.)
-        let _ = self.out.try_send(json!({ "call": self.n, "news": { "done": done, "total": total, "text": text } }).to_string());
+        let _ = self.out.try_send(json!({ "call": self.n.load(Relaxed), "news": { "done": done, "total": total, "text": text } }).to_string());
     }
 
     fn now_doing(&self, text: &str) {

@@ -35,7 +35,14 @@ pub fn time(iso: &str) -> String {
 }
 
 pub fn at(t: chrono::DateTime<chrono::Utc>) -> String {
-    t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()
+    let t = t.with_timezone(&chrono::Local);
+    // (On the other side of a clock change, `zone` isn't its zone.)
+    if t.offset() == chrono::Local::now().offset() { t.format("%Y-%m-%d %H:%M").to_string() } else { at_zone(t) }
+}
+
+/// "2027-07-01 18:05 (UTC+02:00)": a time that stands alone.
+pub fn at_zone(t: chrono::DateTime<chrono::Local>) -> String {
+    t.format("%Y-%m-%d %H:%M (UTC%:z)").to_string()
 }
 
 /// When something with this ID was made.

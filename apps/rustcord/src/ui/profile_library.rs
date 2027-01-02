@@ -304,9 +304,11 @@ fn folder() -> Option<PathBuf> {
     Some(crate::paths::config_dir()?.join("profiles"))
 }
 
+/// The kinds of pictures kept, as their files end.
+const KINDS: [&str; 4] = ["png", "jpg", "gif", "webp"];
+
 fn picture_path(folder: &Path, id: &str, which: usize, kind: &str) -> Option<PathBuf> {
-    let known = ["png", "jpg", "gif", "webp"].contains(&kind);
-    known.then(|| folder.join(format!("{id}-{}.{kind}", PICTURES[which])))
+    KINDS.contains(&kind).then(|| folder.join(format!("{id}-{}.{kind}", PICTURES[which])))
 }
 
 fn small_path(folder: &Path, id: &str) -> PathBuf {
@@ -335,16 +337,27 @@ fn read_all(folder: &Path) -> Vec<(String, Saved)> {
     out
 }
 
-fn write_description(folder: &Path, id: &str, saved: &Saved) -> std::io::Result<()> {
-    let part = folder.join(format!("{id}.part"));
-    std::fs::write(&part, serde_json::to_vec_pretty(saved)?)?;
-    std::fs::rename(part, folder.join(format!("{id}.json")))
+fn description(folder: &Path, id: &str, saved: &Saved) -> std::io::Result<(PathBuf, Arc<[u8]>)> {
+    Ok((folder.join(format!("{id}.json")), serde_json::to_vec_pretty(saved)?.into()))
 }
 
-/// Writes a profile and its pictures, in place of an older one of that id.
+/// Writes files in place of older ones, which stay until all of the new ones
+/// are on the disk.
+fn write_files(files: &[(PathBuf, Arc<[u8]>)]) -> std::io::Result<()> {
+    let part = |path: &Path| path.with_extension("part");
+    for (path, bytes) in files {
+        if let Err(e) = std::fs::write(part(path), bytes) {
+            files.iter().for_each(|(path, _)| drop(std::fs::remove_file(part(path))));
+            return Err(e);
+        }
+    }
+    files.iter().try_for_each(|(path, _)| std::fs::rename(part(path), path))
+}
+
+/// Writes a profile and its pictures, in place of an older one of that id
+/// (which stays if that can't be done).
 fn write(folder: &Path, id: &str, mut saved: Saved, parts: [Part; 2]) -> Result<Saved, String> {
-    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    forget(folder, id);
+    let mut files = Vec::new();
     for (which, part) in parts.into_iter().enumerate() {
         let Part::Here { bytes, hash } = part else { continue };
         let kind = match image::guess_format(&bytes) {
@@ -354,27 +367,52 @@ fn write(folder: &Path, id: &str, mut saved: Saved, parts: [Part; 2]) -> Result<
             Ok(image::ImageFormat::WebP) => "webp",
             _ => return Err(tr("That file isn't a picture.").to_string()),
         };
-        std::fs::write(picture_path(folder, id, which, kind).ok_or("picture")?, &bytes).map_err(|e| e.to_string())?;
         if which == 0 {
-            if let Ok(picture) = crate::net_images::decode_upright(&bytes) {
-                let _ = picture.thumbnail(96, 96).save_with_format(small_path(folder, id), image::ImageFormat::Png);
-            }
+            let mut small = std::io::Cursor::new(Vec::new());
+            let drawn = crate::net_images::decode_upright(&bytes).ok().and_then(|picture| picture.thumbnail(96, 96).write_to(&mut small, image::ImageFormat::Png).ok());
+            files.extend(drawn.map(|()| (small_path(folder, id), small.into_inner().into())));
         }
+        files.push((picture_path(folder, id, which, kind).ok_or("picture")?, bytes));
         saved.pictures[which] = Some(SavedPicture { kind: kind.into(), hash });
     }
-    write_description(folder, id, &saved).map_err(|e| e.to_string())?;
+    let written = std::fs::create_dir_all(folder).and_then(|()| {
+        files.push(description(folder, id, &saved)?);
+        write_files(&files)
+    });
+    written.map_err(|e| e.to_string())?;
+    // (What the older one had besides.)
+    names(folder, id).filter(|path| files.iter().all(|(new, _)| new != path)).for_each(|path| drop(std::fs::remove_file(path)));
     Ok(saved)
+}
+
+/// Notes Discord's names for the pictures of a saved profile among those just
+/// `sent` to it. Whether one of them is new.
+fn name_pictures(folder: &Path, id: &str, saved: &mut Saved, sent: &Value, answer: &Value) -> bool {
+    let mut new = false;
+    for (which, name) in PICTURES.iter().enumerate() {
+        let (Some(p), Some(uri), Some(hash)) = (&mut saved.pictures[which], sent[name].as_str(), answer[name].as_str()) else { continue };
+        if p.hash == hash {
+            continue;
+        }
+        // (Another picture may have been chosen since the profile was used.)
+        let its = picture_path(folder, id, which, &p.kind).and_then(|path| std::fs::read(path).ok());
+        if its.is_some_and(|its| bytes_of(uri).is_some_and(|sent| *sent == *its)) {
+            p.hash = hash.to_string();
+            new = true;
+        }
+    }
+    new
+}
+
+/// The files a saved profile can have.
+fn names<'a>(folder: &'a Path, id: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+    let pictures = (0..PICTURES.len()).flat_map(move |which| KINDS.iter().filter_map(move |kind| picture_path(folder, id, which, kind)));
+    [folder.join(format!("{id}.json")), small_path(folder, id)].into_iter().chain(pictures)
 }
 
 /// Deletes a saved profile's files.
 fn forget(folder: &Path, id: &str) {
-    let _ = std::fs::remove_file(folder.join(format!("{id}.json")));
-    let _ = std::fs::remove_file(small_path(folder, id));
-    for which in 0..PICTURES.len() {
-        for kind in ["png", "jpg", "gif", "webp"] {
-            let _ = picture_path(folder, id, which, kind).map(std::fs::remove_file);
-        }
-    }
+    names(folder, id).for_each(|path| drop(std::fs::remove_file(path)));
 }
 
 /// The bytes in a `data:` URI.
@@ -851,17 +889,10 @@ impl RustCord {
     /// doesn't upload them again.
     pub(super) fn saved_pictures_named(&mut self, sent: &Value, answer: &Value) {
         let library = &mut self.profile_editor.library;
-        let Some(id) = library.used.clone() else { return };
+        let (Some(id), Some(folder)) = (library.used.clone(), folder()) else { return };
         let Some((_, saved)) = library.saved.iter_mut().flatten().find(|(other, _)| *other == id) else { return };
-        let mut new = false;
-        for (which, name) in PICTURES.iter().enumerate() {
-            if let (Some(p), true, Some(hash)) = (&mut saved.pictures[which], sent[name].is_string(), answer[name].as_str()) {
-                new |= p.hash != hash;
-                p.hash = hash.to_string();
-            }
-        }
-        if let Some(folder) = folder().filter(|_| new) {
-            if let Err(e) = write_description(&folder, &id, saved) {
+        if name_pictures(&folder, &id, saved, sent, answer) {
+            if let Err(e) = description(&folder, &id, saved).and_then(|file| write_files(&[file])) {
                 log::warn!("profiles: {e}");
             }
         }
@@ -871,7 +902,7 @@ impl RustCord {
 /// What a saved profile puts in the draft (`None`: leave that as it is).
 pub(super) struct FillIn {
     pub(super) name: Option<String>,
-    pub(super) pronouns: String,
+    pub(super) pronouns: Option<String>,
     pub(super) bio: Option<String>,
     pub(super) theme: Option<Option<Colours>>,
     pub(super) style: Option<Option<DisplayNameStyle>>,
@@ -887,9 +918,9 @@ fn saved_into_draft(saved: &Saved, guild: Option<Id>, nitro: bool, by: ThemeBy, 
     let own = |empty: bool| !(empty && saved.server && guild.is_none());
     FillIn {
         name: (can_name && own(saved.display_name.is_empty())).then(|| saved.display_name.clone()),
-        pronouns: saved.pronouns.clone(),
+        pronouns: own(saved.pronouns.is_empty()).then(|| saved.pronouns.clone()),
         // (A server's own bio is Nitro's.)
-        bio: (guild.is_none() || nitro).then(|| saved.bio.chars().take(limit).collect()),
+        bio: ((guild.is_none() || nitro) && own(saved.bio.is_empty())).then(|| saved.bio.chars().take(limit).collect()),
         theme: (by != ThemeBy::Nobody && own(saved.theme.is_none())).then_some(saved.theme),
         style: (nitro && own(saved.style.is_none())).then(|| saved.style.clone()),
         decoration: own(saved.decoration.is_none()).then(|| saved.decoration.clone()),
@@ -921,6 +952,7 @@ impl super::profile_editor::Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// A folder of its own for one test, gone at its end.
     struct Folder(PathBuf);
@@ -977,8 +1009,35 @@ mod tests {
     fn something_else_than_a_picture_isnt_kept() {
         let folder = Folder::new("else");
         let part = Part::Here { bytes: Arc::from(&b"<html>"[..]), hash: String::new() };
-        assert!(write(&folder.0, "0123abcd", Saved::default(), [part, Part::Nothing]).is_err());
+        assert!(write(&folder.0, "0123abcd", Saved::default(), [part.clone(), Part::Nothing]).is_err());
         assert!(read_all(&folder.0).is_empty());
+        // The one it was to replace stays as it was, with its picture.
+        let saved = Saved { name: "Work".into(), ..Default::default() };
+        write(&folder.0, "0123abcd", saved, [Part::Here { bytes: png(), hash: "a1".into() }, Part::Nothing]).unwrap();
+        assert!(write(&folder.0, "0123abcd", Saved::default(), [part, Part::Nothing]).is_err());
+        assert_eq!(read_all(&folder.0)[0].1.name, "Work");
+        assert_eq!(std::fs::read(picture_path(&folder.0, "0123abcd", 0, "png").unwrap()).unwrap(), *png());
+        // One without pictures takes those away, and leaves nothing half done.
+        write(&folder.0, "0123abcd", Saved { name: "Play".into(), ..Default::default() }, [Part::Nothing, Part::Nothing]).unwrap();
+        assert_eq!(read_all(&folder.0)[0].1.name, "Play");
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_picture_gets_discords_name_only_if_it_is_the_one_that_was_sent() {
+        let folder = Folder::new("names");
+        let parts = [Part::Here { bytes: png(), hash: "mine".into() }, Part::Nothing];
+        let mut saved = write(&folder.0, "0123abcd", Saved::default(), parts).unwrap();
+        let uri = |bytes: &[u8]| json!({ "avatar": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)) });
+        let answer = json!({ "avatar": "a1b2", "banner": null });
+        // Another one was picked after the profile was used.
+        assert!(!name_pictures(&folder.0, "0123abcd", &mut saved, &uri(b"another"), &answer));
+        assert_eq!(saved.pictures[0].as_ref().unwrap().hash, "mine");
+        assert!(name_pictures(&folder.0, "0123abcd", &mut saved, &uri(&png()), &answer));
+        assert_eq!(saved.pictures[0].as_ref().unwrap().hash, "a1b2");
+        // Known already, or nothing sent.
+        assert!(!name_pictures(&folder.0, "0123abcd", &mut saved, &uri(&png()), &answer));
+        assert!(!name_pictures(&folder.0, "0123abcd", &mut saved, &json!({ "bio": "x" }), &answer));
     }
 
     #[test]
@@ -986,7 +1045,9 @@ mod tests {
         let server = Saved { server: true, bio: "here".into(), tag: Some(Id(1)), ..Default::default() };
         let main = saved_into_draft(&server, None, true, ThemeBy::Nitro, true, BIO_LIMIT);
         assert!(main.name.is_none() && main.theme.is_none() && main.style.is_none() && main.decoration.is_none() && main.nameplate.is_none() && main.tag.is_none());
-        assert_eq!(main.bio.as_deref(), Some("here"));
+        assert_eq!((main.bio.as_deref(), main.pronouns), (Some("here"), None));
+        let quiet = saved_into_draft(&Saved { bio: String::new(), ..server.clone() }, None, true, ThemeBy::Nitro, true, BIO_LIMIT);
+        assert!(quiet.bio.is_none());
         // On a server, it takes its own away.
         let there = saved_into_draft(&server, Some(Id(2)), true, ThemeBy::Nitro, true, BIO_LIMIT);
         assert_eq!((there.name.as_deref(), there.theme), (Some(""), Some(None)));

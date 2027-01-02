@@ -476,7 +476,7 @@ pub static MANAGE_MESSAGE: Tool = Tool {
     name: "manage_message",
     title: "Do something with a message",
     about: "What a message's menu can do: pin or unpin it, forward it, publish an announcement to the servers that follow, bookmark it or be reminded of it, mark the chat unread from it, vote in its poll or end it, hide its link previews, or take away reactions of others.",
-    does: Does::Sets,
+    does: Does::Removes,
     discord: true,
     fields: &[
         need("message", Kind::Thing, "The message: its link, or its ID with `channel`."),

@@ -32,8 +32,9 @@ struct Ask {
 /// The deletions under way.
 struct Run {
     left: VecDeque<Picked>,
-    /// The one Discord hasn't answered for yet.
+    /// The one under way, and whether Discord has said it's gone.
     sent: Option<Picked>,
+    answered: bool,
     done: usize,
     /// When the next one goes.
     next: Instant,
@@ -45,11 +46,11 @@ impl Run {
         self.done + usize::from(self.sent.is_some()) + self.left.len()
     }
 
-    /// The next message's turn: once Discord has `answered` for the one
+    /// The next message's turn: once Discord has answered for the one
     /// before, and the pause after it is over.
-    fn turn(&mut self, answered: bool, now: Instant, longer: f64) -> Option<Picked> {
+    fn turn(&mut self, now: Instant, longer: f64) -> Option<Picked> {
         if self.sent.is_some() {
-            if !answered {
+            if !self.answered {
                 return None;
             }
             self.sent = None;
@@ -60,7 +61,7 @@ impl Run {
         if now < self.next {
             return None;
         }
-        self.sent = self.left.pop_front();
+        (self.sent, self.answered) = (self.left.pop_front(), false);
         self.sent
     }
 
@@ -99,11 +100,16 @@ impl PickedMessages {
         }
     }
 
-    /// Discord refused to delete it: the rest stays as well.
-    pub fn refused(&mut self, channel: Id, msg: Id) {
-        if self.run.as_ref().is_some_and(|run| run.sent == Some((channel, msg))) {
+    /// Discord has answered for a deletion: the message is gone, or it
+    /// refused, and the rest stays as well. Whether it was the one under way.
+    pub fn answered(&mut self, channel: Id, msg: Id, gone: bool) -> bool {
+        let Some(run) = self.run.as_mut().filter(|run| run.sent == Some((channel, msg))) else { return false };
+        if gone {
+            run.answered = true;
+        } else {
             self.run = None;
         }
+        true
     }
 }
 
@@ -180,7 +186,7 @@ impl RustCord {
         let answer = Alert::new("delete_picked", &title, Button::critical("Delete")).subtitle(&said.join(" ")).enter_confirms().show(ctx, &self.theme, |_| {});
         if answer.confirm {
             self.picked_msgs.1.clear();
-            let run = self.picked.run.get_or_insert_with(|| Run { left: VecDeque::new(), sent: None, done: 0, next: Instant::now(), pause });
+            let run = self.picked.run.get_or_insert_with(|| Run { left: VecDeque::new(), sent: None, answered: false, done: 0, next: Instant::now(), pause });
             run.pause = pause;
             run.left.extend(ask.messages);
         } else if !answer.cancel {
@@ -190,11 +196,9 @@ impl RustCord {
 
     /// The next deletion, when it is its turn.
     pub(crate) fn picked_tick(&mut self) {
-        let Some(run) = &self.picked.run else { return };
-        let answered = run.sent.is_some_and(|(_, id)| !self.awaits_deletion(id));
         let Some(run) = &mut self.picked.run else { return };
         let now = Instant::now();
-        let turn = run.turn(answered, now, rand::random());
+        let turn = run.turn(now, rand::random());
         if run.is_over() {
             let n = run.done;
             self.picked.run = None;
@@ -206,6 +210,10 @@ impl RustCord {
         if let Some((channel, id)) = turn {
             if self.store.message(channel, id).is_some() {
                 self.delete_message(channel, id);
+                // (One that never reached Discord is gone without asking it.)
+                if !self.awaits_deletion(id) {
+                    self.picked.answered(channel, id, true);
+                }
             } else {
                 // (Too far up by now for RustCord to have kept it.)
                 self.backend.send(Command::Delete { channel, id });
@@ -219,7 +227,7 @@ mod tests {
     use super::*;
 
     fn run(n: u64) -> Run {
-        Run { left: (1..=n).map(|m| (Id(1), Id(m))).collect(), sent: None, done: 0, next: Instant::now(), pause: Duration::from_secs(8) }
+        Run { left: (1..=n).map(|m| (Id(1), Id(m))).collect(), sent: None, answered: false, done: 0, next: Instant::now(), pause: Duration::from_secs(8) }
     }
 
     #[test]
@@ -227,18 +235,22 @@ mod tests {
         let mut run = run(3);
         let start = run.next;
         let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
-        assert_eq!(run.turn(false, at(0.0), 0.0), Some((Id(1), Id(1))));
+        assert_eq!(run.turn(at(0.0), 0.0), Some((Id(1), Id(1))));
         // Discord takes its time: the next one waits for that, then pauses.
-        assert_eq!(run.turn(false, at(20.0), 0.0), None);
-        assert_eq!(run.turn(true, at(21.0), 1.0), None);
+        assert_eq!(run.turn(at(20.0), 0.0), None);
+        run.answered = true;
+        assert_eq!(run.turn(at(21.0), 1.0), None);
         assert_eq!((run.done, run.all()), (1, 3));
-        assert_eq!(run.turn(false, at(21.0 + 10.3), 0.0), None);
-        assert_eq!(run.turn(false, at(21.0 + 10.5), 0.0), Some((Id(1), Id(2))));
-        assert_eq!(run.turn(true, at(32.0), 0.0), None);
-        assert_eq!(run.turn(false, at(39.9), 0.0), None);
-        assert_eq!(run.turn(false, at(40.0), 0.0), Some((Id(1), Id(3))));
+        assert_eq!(run.turn(at(21.0 + 10.3), 0.0), None);
+        assert_eq!(run.turn(at(21.0 + 10.5), 0.0), Some((Id(1), Id(2))));
+        assert_eq!(run.turn(at(31.9), 0.0), None);
+        run.answered = true;
+        assert_eq!(run.turn(at(32.0), 0.0), None);
+        assert_eq!(run.turn(at(39.9), 0.0), None);
+        assert_eq!(run.turn(at(40.0), 0.0), Some((Id(1), Id(3))));
         assert!(!run.is_over());
-        assert_eq!(run.turn(true, at(41.0), 0.0), None);
+        run.answered = true;
+        assert_eq!(run.turn(at(41.0), 0.0), None);
         assert!(run.is_over() && run.done == 3);
     }
 
@@ -253,14 +265,16 @@ mod tests {
         let mut picked = PickedMessages { ask: None, run: Some(run(4)) };
         picked.gone(Id(1), Id(3));
         let start = Instant::now() + Duration::from_secs(1);
-        picked.run.as_mut().expect("running").turn(false, start, 0.0);
+        picked.run.as_mut().expect("running").turn(start, 0.0);
         assert_eq!(picked.progress(Id(1)), Some((0, 3)));
         assert_eq!(picked.progress(Id(2)), None);
         assert!(picked.leaves(Id(1), Id(2)) && !picked.leaves(Id(1), Id(1)) && !picked.leaves(Id(1), Id(3)));
         // (Another one's refusal is none of its business.)
-        picked.refused(Id(1), Id(2));
-        assert!(picked.run.is_some());
-        picked.refused(Id(1), Id(1));
+        assert!(!picked.answered(Id(1), Id(2), false));
+        assert!(picked.run.as_ref().is_some_and(|run| !run.answered));
+        assert!(picked.answered(Id(1), Id(1), true));
+        assert!(picked.run.as_ref().is_some_and(|run| run.answered && run.done == 0));
+        assert!(picked.answered(Id(1), Id(1), false));
         assert!(picked.run.is_none());
     }
 }

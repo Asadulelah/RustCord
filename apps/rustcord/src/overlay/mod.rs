@@ -523,7 +523,9 @@ impl RustCord {
             }
             Action::Send { channel, text, answers } => self.send_from_outside(ctx, channel, text, answers),
             Action::React { channel, msg, emoji } => {
-                self.toggle_reaction(channel, msg, emoji, false, crate::backend::react_from::HOVER_BAR);
+                // (Your Super Reaction with it is taken back the same way.)
+                let burst = self.my_reactions_with(channel, msg, &emoji, true).0;
+                self.toggle_reaction(channel, msg, emoji, burst, crate::backend::react_from::HOVER_BAR);
             }
             Action::Names(typed) => self.overlay.names = typed,
             Action::Reply(channel) => self.overlay_open_channel(ctx, channel),
@@ -540,6 +542,7 @@ impl RustCord {
                 // (Opening a chat from a notification unlocks the overlay, as in Discord.)
                 self.overlay.set_unlocked(true);
             }
+            Action::Uncover(channel) => self.uncover_chat(channel),
             Action::CloseChat => {
                 self.overlay.chat = None;
                 self.overlay.chat_closed = true;
@@ -645,7 +648,7 @@ impl RustCord {
 
     /// The overlay chat's channel: the one opened in it, else the one open
     /// in RustCord's window.
-    fn overlay_chat_channel(&self) -> Option<Id> {
+    pub(crate) fn overlay_chat_channel(&self) -> Option<Id> {
         if self.overlay.chat_closed {
             return None;
         }
@@ -653,10 +656,10 @@ impl RustCord {
     }
 
     /// That channel, while the chat is on screen: unlocked, or in game with
-    /// "Show window in game".
+    /// "Show window in game" (unless it's hidden while you stream).
     fn overlay_chat_shown(&self) -> Option<Id> {
         let w = &self.voice_ui.prefs.overlay_widgets.chat;
-        self.overlay_chat_channel().filter(|_| self.overlay.unlocked || (w.on && w.pinned))
+        self.overlay_chat_channel().filter(|c| self.overlay.unlocked || (w.on && w.pinned && !self.chat_covered(*c)))
     }
 
     /// A hash of everything the overlay shows.
@@ -700,9 +703,10 @@ impl RustCord {
             }
         }
         if let Some(channel) = self.overlay_chat_shown() {
-            channel.hash(&mut h);
-            if let Some(list) = self.store.messages.get(&channel).map(|m| &m.list) {
-                list.len().hash(&mut h);
+            (channel, self.chat_covered(channel)).hash(&mut h);
+            if let Some(known) = self.store.messages.get(&channel) {
+                let list = &known.list;
+                (list.len(), known.loaded, known.newer).hash(&mut h);
                 for m in list.iter().rev().take(CHAT_MESSAGES) {
                     (m.id, &m.content, m.attachments.len(), m.reactions.len()).hash(&mut h);
                     for r in &m.reactions {
@@ -847,9 +851,12 @@ impl RustCord {
         let placeholder = if guild.is_some() { trf("Message #{name}", &[("name", &name)]) } else { trf("Message @{name}", &[("name", &name)]) };
         let title = if guild.is_some() { format!("#{name}") } else { name };
         let subtitle = guild.and_then(|g| self.store.guilds.get(&g)).map(|g| g.guild.name.clone());
+        let covered = self.chat_covered(channel);
+        let known = self.store.messages.get(&channel).filter(|_| !covered);
+        let newest = known.is_some_and(|m| m.loaded && !m.newer);
         let mut lines = Vec::with_capacity(CHAT_MESSAGES);
         let mut avatars = Vec::with_capacity(CHAT_MESSAGES);
-        if let Some(list) = self.store.messages.get(&channel).map(|m| &m.list) {
+        if let Some(list) = known.map(|m| &m.list) {
             let mut last: Option<(Id, u64)> = None;
             for m in list.iter().skip(list.len().saturating_sub(CHAT_MESSAGES)) {
                 let at = m.id.0 >> 22;
@@ -894,7 +901,7 @@ impl RustCord {
             .collect();
         let recent = self.overlay.recent_chats.iter().filter_map(|id| self.store.channels.get(id).map(|c| (*id, self.store.label(c)))).collect();
         let people_for = self.overlay.names.clone().unwrap_or_default();
-        Chat { channel, guild, title, subtitle, placeholder, can_send, quick, people, people_for, messages: lines, recent }
+        Chat { channel, guild, title, subtitle, placeholder, can_send, quick, people, people_for, messages: lines, newest, covered, recent }
     }
 
     /// The reactions on the overlay chat's message buttons: the same as in
@@ -1033,6 +1040,8 @@ mod tests {
                 Line { reactions: vec![Reaction { with: emoji("👍"), count: 2, mine: true }, Reaction { with: emoji("🎮"), count: 1, mine: false }], ..line(2, "Kovanth", "lobby's open", true) },
                 Line { answers: Some(("Kovanth".into(), "anyone up for a round?".into())), ..line(3, "Scynder", "give me five minutes, finishing a match", false) },
             ],
+            newest: true,
+            covered: false,
             recent: vec![],
         };
         let notices = vec![
@@ -1230,6 +1239,7 @@ mod tests {
             ("none", true, false),
             ("hover", true, false),
             ("names", true, false),
+            ("covered", true, false),
         ] {
             let mut model = model.clone();
             match name {
@@ -1246,6 +1256,10 @@ mod tests {
                     model.browse = Some(Browse { at: Some(Id(2)), guilds: vec![guild(1, "Rust"), guild(2, "Test Bench"), guild(3, "Ökologie")], channels });
                 }
                 "none" => model.chat = None,
+                "covered" => {
+                    let chat = model.chat.as_mut().unwrap();
+                    (chat.covered, chat.messages) = (true, Vec::new());
+                }
                 "names" => {
                     let chat = model.chat.as_mut().unwrap();
                     let person = |id: u64, name: &str, tag: &str| Person { name: name.into(), tag: tag.into(), user: (id > 0).then_some((Id(id << 22), 0)) };

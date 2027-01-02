@@ -1172,6 +1172,17 @@ pub fn now_ms() -> u64 {
 /// The tag of a request that reopens an archived thread, before its id.
 const REOPEN_TAG: &str = "thread-reopen:";
 
+/// What [`own_tag`]'s tags start with.
+const OWN_TAG: &str = "own:";
+
+/// A tag no other request has, for what may be given up and begun again
+/// while the answer is still on its way: see `RustCord::api_forget`.
+pub(crate) fn own_tag(what: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    format!("{OWN_TAG}{what}:{}", COUNT.fetch_add(1, Ordering::Relaxed))
+}
+
 /// How a command reports that it couldn't be sent.
 fn not_sent(command: Command, error: &str) -> Option<Event> {
     let error = error.to_owned();
@@ -2490,6 +2501,8 @@ impl RustCord {
         self.reply = None;
         self.editing = None;
         self.context_menu = None;
+        // A friend's game you were joining, as the account that leaves.
+        self.joining_game = None;
         // Friend changes and poll votes waiting for the ended session's
         // answer, which it won't hear (its events are dropped).
         self.relationship_busy.clear();
@@ -2949,8 +2962,9 @@ impl RustCord {
             }
             Event::Api { tag, result } => {
                 // An audit-log page asked for before Server Settings closed
-                // (see `server_settings_ui`): nobody waits for it.
-                if !self.api_pending.remove(&tag) && tag.starts_with("ss:audit") {
+                // (see `server_settings_ui`), or what a window asked that is
+                // gone (see `api_forget`): nobody waits for it.
+                if !self.api_pending.remove(&tag) && (tag.starts_with("ss:audit") || tag.starts_with(OWN_TAG)) {
                     return;
                 }
                 // A refresh that failed leaves what was shown on screen.
@@ -5015,6 +5029,13 @@ impl RustCord {
         self.api_results.remove(tag)
     }
 
+    /// Nobody waits for `tag` any more: its answer goes. One still on the
+    /// way is only dropped under a tag of its own (see [`own_tag`]).
+    pub(crate) fn api_forget(&mut self, tag: &str) {
+        self.api_results.remove(tag);
+        self.api_pending.remove(tag);
+    }
+
     /// Profiles beyond [`PROFILES_KEPT`] go, the longest-held first: hovering
     /// names fetches ahead of the click, so a long session used to keep
     /// every profile it had passed. One wanted again is fetched again. Never
@@ -5496,7 +5517,11 @@ impl RustCord {
     /// and its /tts.
     pub(crate) fn send_beside_box(&mut self, channel: Id, content: String, answers: Option<Id>) {
         let (reply, tts) = (self.reply.take(), self.tts_next.take());
-        self.reply = answers.and_then(|msg| self.reply_target(channel, msg));
+        // (Also to a message that isn't in memory any more: Discord knows it.)
+        self.reply = answers.map(|msg| {
+            let known = self.reply_target(channel, msg);
+            known.unwrap_or_else(|| ReplyTarget { channel, msg, author: String::new(), mention: self.rencord.reply_mention(channel, Id(0)) })
+        });
         self.send_prepared(channel, content, Some(Vec::new()), None);
         (self.reply, self.tts_next) = (reply, tts);
     }
@@ -5925,17 +5950,21 @@ impl RustCord {
     /// Discord's answer to an edit or delete RustCord already shows: kept,
     /// or on an error the message as it was before, and a toast.
     fn message_changed(&mut self, channel: Id, msg: Id, deleted: bool, error: Option<String>) {
-        if deleted && error.is_some() {
-            self.picked.refused(channel, msg);
-        }
-        let Some(i) = self.unconfirmed.iter().position(|(m, d, _)| *m == msg && *d == deleted) else { return };
-        let (_, _, before) = self.unconfirmed.remove(i);
+        let picked = deleted && self.picked.answered(channel, msg, error.is_none());
+        let before = self.unconfirmed.iter().position(|(m, d, _)| *m == msg && *d == deleted).map(|i| self.unconfirmed.remove(i).2);
         let Some(error) = error else { return };
-        if let Some(slot) = self.store.message_mut(channel, msg) {
-            *slot = before;
-        } else if deleted {
-            self.message_motion.get_mut().restored(msg);
-            self.store.insert_message(before);
+        match before {
+            Some(before) => {
+                if let Some(slot) = self.store.message_mut(channel, msg) {
+                    *slot = before;
+                } else if deleted {
+                    self.message_motion.get_mut().restored(msg);
+                    self.store.insert_message(before);
+                }
+            }
+            // (One of several being deleted, too far up to be in memory.)
+            None if picked => {}
+            None => return,
         }
         let text = if deleted { "Couldn't delete message: {e}" } else { "Couldn't edit message: {e}" };
         self.toast(crate::i18n::trf(text, &[("e", &error)]), true);

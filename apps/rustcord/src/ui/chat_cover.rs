@@ -1,13 +1,14 @@
 //! Rencord's HideChatsOnStream: while you share your screen, a cover instead
 //! of the chat, until you click Show in it, and again once you open another.
-//! Nothing of a covered chat is drawn. It isn't marked as read either, and its
-//! notifications go on without saying what was written.
+//! Nothing of a covered chat is drawn, nor its messages in the lists that hold
+//! some (search results, pins, the inbox). It isn't marked as read either, and
+//! its notifications go on without saying what was written.
 
 use crate::app::RustCord;
 use crate::i18n::tr;
-use crate::style::{bold_font, icon, Theme};
+use crate::style::{bold_font, icon, medium, Theme};
 use discord::model::Id;
-use eframe::egui::{vec2, CentralPanel, Frame, Label, RichText, Sense, Ui};
+use eframe::egui::{pos2, vec2, Align2, CentralPanel, Frame, Label, Rect, RichText, Sense, Ui};
 use rencord::plugins::hide_chats_on_stream::{CHATS, ID, STREAMER_MODE};
 
 /// Which chats are covered.
@@ -45,12 +46,17 @@ impl RustCord {
         });
         // (A call in its own window has its chat there.)
         let call = self.voice.as_ref().filter(|_| self.call_popout.is_some()).map(|v| v.channel);
-        let open = [self.current_channel, self.split_thread(), call];
+        let open = [self.current_channel, self.split_thread(), call, self.overlay_chat_channel()];
         self.covers.follow(on, &open);
     }
 
     pub fn chat_covered(&self, ch: Id) -> bool {
         self.covers.covers(ch, self.store.channels.get(&ch).is_none_or(|c| c.guild_id.is_none()))
+    }
+
+    /// "Show" was clicked for this chat.
+    pub(crate) fn uncover_chat(&mut self, ch: Id) {
+        self.covers.shown.push(ch);
     }
 
     /// The cover, in all the room the chat would have.
@@ -66,11 +72,18 @@ impl RustCord {
                 ui.add(Label::new(RichText::new(tr("Click Show to see this chat until you open another one.")).size(14.0).color(t.text_muted)).wrap());
                 ui.add_space(16.0);
                 if super::button::Button::primary("Show").show(ui, t).clicked() {
-                    self.covers.shown.push(ch);
+                    self.uncover_chat(ch);
                 }
             });
         });
     }
+}
+
+/// What a list shows for a message of a covered chat.
+pub(super) fn covered_message(ui: &mut Ui, t: &Theme) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    super::paint_icon(ui.painter(), Rect::from_center_size(pos2(row.left() + 36.0, row.center().y), vec2(24.0, 24.0)), icon::EYE_SLASH, t.text_muted);
+    ui.painter().text(pos2(row.left() + 72.0, row.center().y), Align2::LEFT_CENTER, tr("Hidden while you stream"), medium(14.0), t.text_muted);
 }
 
 #[cfg(test)]

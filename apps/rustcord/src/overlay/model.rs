@@ -95,9 +95,25 @@ pub struct Chat {
     pub people_for: String,
     /// Oldest first; the newest ones only.
     pub messages: Vec<Line>,
+    /// They go up to the channel's newest one (not after a jump far back in
+    /// RustCord's window, nor while they load).
+    pub newest: bool,
+    /// Hidden while you stream (see `crate::ui::chat_cover`): without its messages.
+    pub covered: bool,
     /// Channels opened in the overlay chat before (Discord's "Recent
     /// overlay chats"), newest first: (channel, name).
     pub recent: Vec<(Id, String)>,
+}
+
+impl Chat {
+    /// Whether this message was deleted, rather than being further up than
+    /// what is listed: a reply to it can't go out any more.
+    pub fn deleted(&self, msg: Id) -> bool {
+        match (self.messages.first(), self.messages.last()) {
+            (Some(first), Some(last)) => msg >= first.id && (self.newest || msg <= last.id) && self.messages.iter().all(|m| m.id != msg),
+            _ => false,
+        }
+    }
 }
 
 /// An emoji to react with, and its picture.
@@ -206,6 +222,8 @@ pub enum Action {
     Reply(Id),
     /// Open this channel in the overlay chat.
     OpenChat(Id),
+    /// "Show" in a chat that is hidden while you stream.
+    Uncover(Id),
     CloseChat,
     /// Pick a channel for the overlay chat from this server (`Some(None)`:
     /// from your direct messages), or don't after all (`None`).

@@ -472,9 +472,9 @@ impl RustCord {
     }
 
     /// You're looking at `ch`'s pins: the mark for new ones goes, on your
-    /// other devices too.
+    /// other devices too. (Unless they're hidden while you stream.)
     pub(crate) fn see_pins(&mut self, ch: Id) {
-        if self.store.new_pins(ch) {
+        if self.store.new_pins(ch) && !self.chat_covered(ch) {
             self.store.pins_seen(ch, &serde_json::Value::Null);
             self.backend.send(crate::backend::Command::AckPins(ch));
         }

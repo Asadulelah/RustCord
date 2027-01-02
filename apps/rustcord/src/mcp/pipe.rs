@@ -230,12 +230,11 @@ mod os {
 
 pub use os::{connect, Listener};
 
-#[cfg(test)]
+/// Only on Windows: a test has no folder for a socket (see `paths`).
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
-    /// Only on Windows: a test has no folder for a socket (see `paths`).
-    #[cfg(windows)]
     #[test]
     fn both_ends_talk_in_lines_and_only_one_can_listen() {
         let _one = super::super::one_at_a_time();

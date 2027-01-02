@@ -73,7 +73,13 @@ async fn serve(mut said: mpsc::UnboundedReceiver<String>, say: &mut dyn FnMut(&V
                         Step::Say(answer) => say(&answer),
                         Step::Call(call) => {
                             next += 1;
-                            match hand_over(&mut link, next, &call).await {
+                            let mut quit = false;
+                            let handed = hand_over(&mut link, next, &call, &mut quit).await;
+                            // (The RustCord there is now wasn't asked what the last one was.)
+                            if quit {
+                                unanswered(&mut waiting, say);
+                            }
+                            match handed {
                                 true => drop(waiting.insert(next, call)),
                                 false => say(&protocol::answer(&call, protocol::text(CLOSED, true))),
                             }
@@ -93,17 +99,22 @@ async fn serve(mut said: mpsc::UnboundedReceiver<String>, say: &mut dyn FnMut(&V
                 // RustCord quit, or its plugin was switched off.
                 _ => {
                     link = None;
-                    for (_, call) in waiting.drain() {
-                        say(&protocol::answer(&call, protocol::text(GONE, true)));
-                    }
+                    unanswered(&mut waiting, say);
                 }
             },
         }
     }
 }
 
-/// Gives a call to RustCord. False: there is none to give it to.
-async fn hand_over(link: &mut Option<Link>, n: u64, call: &ToolCall) -> bool {
+/// Whoever waits for a RustCord that is gone hears so.
+fn unanswered(waiting: &mut HashMap<u64, ToolCall>, say: &mut dyn FnMut(&Value)) {
+    for (_, call) in waiting.drain() {
+        say(&protocol::answer(&call, protocol::text(GONE, true)));
+    }
+}
+
+/// Gives a call to RustCord. False: there is none to give it to. `quit`: the one it was linked to is gone.
+async fn hand_over(link: &mut Option<Link>, n: u64, call: &ToolCall, quit: &mut bool) -> bool {
     let line = json!({
         "call": n,
         "tool": call.tool,
@@ -131,7 +142,7 @@ async fn hand_over(link: &mut Option<Link>, n: u64, call: &ToolCall) -> bool {
                 return true;
             }
         }
-        *link = None;
+        *quit |= link.take().is_some();
     }
     false
 }
@@ -191,13 +202,12 @@ pub fn is_bridge(pid: u32) -> bool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
     /// A whole conversation through the real pipe, with a RustCord that is
     /// closed first, then there, then closed again.
-    #[cfg(windows)]
     #[test]
     fn calls_go_to_rustcord_and_its_answers_come_back() {
         let _one = super::super::one_at_a_time();
@@ -249,7 +259,6 @@ mod tests {
         });
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_bridge_can_be_told_from_a_window() {
         assert!(!is_bridge(std::process::id()));

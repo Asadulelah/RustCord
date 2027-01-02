@@ -326,7 +326,7 @@ impl RustCord {
 }
 
 /// The tests that use the real pipe take turns.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)

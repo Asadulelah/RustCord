@@ -138,7 +138,7 @@ impl Draft {
                 *into = new;
             }
         }
-        self.pronouns = new.pronouns;
+        take(&mut self.pronouns, new.pronouns);
         take(&mut self.name, new.name);
         take(&mut self.bio, new.bio);
         take(&mut self.theme, new.theme);

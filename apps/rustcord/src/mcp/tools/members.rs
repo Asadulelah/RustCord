@@ -141,7 +141,10 @@ async fn load(call: &Call, guild: Id, users: &[Id]) -> Result<(), String> {
 /// Has Discord look for members by the start of their name; the store has them
 /// then. (The same search isn't sent twice in a minute: then it has them already.)
 async fn search(call: &Call, guild: Id, query: String) -> Result<(), String> {
-    call.after(
+    // (One at a time: an answer doesn't say which search it is for, and a new one takes its place.)
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
+    let found = call.after(
         LOOK_UP,
         move |app| {
             app.backend.send(Command::SearchMembers { guild, query, limit: 100 });
@@ -153,6 +156,9 @@ async fn search(call: &Call, guild: Id, query: String) -> Result<(), String> {
         },
     )
     .await?;
+    if found.is_none() {
+        log::info!("mcp: no answer to a search for members");
+    }
     Ok(())
 }
 
@@ -297,9 +303,11 @@ pub async fn manage_members(call: Call) -> Answer {
         (worked, not) = call
             .ui(move |app| {
                 let has = |u: &Id, role: &Id| app.store.members.get(&(guild, *u)).is_some_and(|m| m.roles.contains(role));
+                let waits = |u: &Id| app.store.next_role_change(guild, *u).is_some();
                 let name = |u: &Id| text::person_by_id(app, *u);
-                let (done, not): (Vec<Id>, Vec<Id>) = people.into_iter().partition(|u| roles.iter().all(|(role, add)| has(u, role) == *add));
-                (done.iter().map(name).collect(), not.iter().map(|u| format!("{}: Discord refused, or hasn't answered yet", name(u))).collect())
+                let (done, not): (Vec<Id>, Vec<Id>) = people.into_iter().partition(|u| !waits(u) && roles.iter().all(|(role, add)| has(u, role) == *add));
+                let why = |u: &Id| if waits(u) { "Discord hasn't answered yet. Look at their roles in a moment" } else { "Discord refused" };
+                (done.iter().map(name).collect(), not.iter().map(|u| format!("{}: {}", name(u), why(u))).collect())
             })
             .await?;
     }

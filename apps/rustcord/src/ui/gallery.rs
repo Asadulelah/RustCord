@@ -133,6 +133,7 @@ impl RustCord {
                     Some(Ok((_, hits))) if hits.is_empty() => {
                         ui.label(RichText::new(tr("Nothing here yet.")).color(t.text_muted));
                     }
+                    Some(Ok(_)) if self.chat_covered(ch) => super::chat_cover::covered_message(ui, t),
                     Some(Ok((_, hits))) if matches!(tab, Tab::Files | Tab::Links) => {
                         for m in hits {
                             let card = self.message_card(ui, t, m, &mut actions);

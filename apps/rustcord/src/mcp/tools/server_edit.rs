@@ -295,17 +295,44 @@ struct Made {
     private: bool,
 }
 
+/// A list channels stand in: its category, and whether it's of categories (0), voice channels (1) or
+/// others (2).
+type List = (Option<Ref>, u8);
+
+/// The lists that earlier changes moved a channel in, as they will be then.
+#[derive(Default)]
+struct Order(Vec<(List, Vec<Id>)>);
+
+impl Order {
+    /// Moves `id` to `place` (None: the end) of `list`, which has `now` in it at the moment. Gives
+    /// the whole list, and the place it got.
+    fn put(&mut self, list: List, now: Vec<Id>, id: Id, place: Option<usize>) -> (Vec<Id>, usize) {
+        let mut order = match self.0.iter().position(|(l, _)| *l == list) {
+            Some(i) => self.0.remove(i).1,
+            // (What an earlier change took out of it isn't in it any more.)
+            None => now.into_iter().filter(|c| !self.0.iter().any(|(_, o)| o.contains(c))).collect(),
+        };
+        self.0.iter_mut().for_each(|(_, o)| o.retain(|c| *c != id));
+        order.retain(|c| *c != id);
+        let place = place.unwrap_or(order.len()).min(order.len());
+        order.insert(place, id);
+        self.0.push((list, order.clone()));
+        (order, place)
+    }
+}
+
 struct Plan<'a> {
     app: &'a RustCord,
     guild: Id,
     made: Vec<Made>,
+    order: Order,
     /// What the changes so far say about who (a role or person) may do what
     /// in which channel: allowed and denied.
     access: Vec<((Ref, Ref), (u64, u64))>,
 }
 
 fn plan(app: &RustCord, guild: Id, changes: &[Args], files: Vec<Option<Ready>>) -> Result<Vec<Step>, String> {
-    let mut plan = Plan { app, guild, made: Vec::new(), access: Vec::new() };
+    let mut plan = Plan { app, guild, made: Vec::new(), order: Order::default(), access: Vec::new() };
     let (mut steps, mut wrong) = (Vec::new(), Vec::new());
     for (i, (c, file)) in changes.iter().zip(files).enumerate() {
         match plan.step(i, c, file) {
@@ -669,12 +696,15 @@ impl<'a> Plan<'a> {
                         Some(Ref::Known(parent)) => beside(app, guild, kind, Some(parent), id).iter().map(|c| c.id).collect(),
                         None => beside(app, guild, kind, None, id).iter().map(|c| c.id).collect(),
                     };
-                    let place = c.whole("position").map_or(others.len(), |p| (p as usize).min(others.len()));
+                    let list = match kind {
+                        channel_kind::GUILD_CATEGORY => 0,
+                        _ if channel_kind::is_voice(kind) => 1,
+                        _ => 2,
+                    };
+                    let (order, place) = self.order.put((into, list), others, id, c.whole("position").map(|p| p as usize));
                     if c.has("position") {
                         said.0.push(format!("{} {}", tr("Move Channel"), place + 1));
                     }
-                    let mut order = others;
-                    order.insert(place, id);
                     Some(Box::new(move |made| {
                         let parent = into.map(|into| into.id(made)).transpose()?;
                         let list = order.iter().enumerate().map(|(i, c)| {
@@ -994,5 +1024,27 @@ fn emoji_name(s: &str) -> Result<String, String> {
     match (2..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         true => Ok(s.to_owned()),
         false => Err("an emoji's `name` has 2 to 32 letters, digits and underscores.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn several_moves_in_one_go_build_on_each_other() {
+        let ids = |list: &[u64]| list.iter().map(|n| Id(*n)).collect::<Vec<_>>();
+        let (texts, games) = ((None, 2), (Some(Ref::Known(Id(9))), 2));
+        let mut order = Order::default();
+        assert_eq!(order.put(texts, ids(&[1, 2, 3]), Id(3), Some(0)), (ids(&[3, 1, 2]), 0));
+        // The server still has the old order; the first move counts anyway.
+        assert_eq!(order.put(texts, ids(&[1, 2, 3]), Id(1), None), (ids(&[3, 2, 1]), 2));
+        // Out of one category into another: gone from the first, whichever comes next.
+        assert_eq!(order.put(games, ids(&[4, 5]), Id(3), Some(1)), (ids(&[4, 3, 5]), 1));
+        assert_eq!(order.put(texts, ids(&[1, 2, 3]), Id(2), Some(7)), (ids(&[1, 2]), 1));
+        // A list first looked at after something moved out of it.
+        let mut order = Order::default();
+        order.put(games, ids(&[4, 5]), Id(1), None);
+        assert_eq!(order.put(texts, ids(&[1, 2, 3]), Id(3), Some(0)), (ids(&[3, 2]), 0));
     }
 }

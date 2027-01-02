@@ -6119,6 +6119,10 @@ impl RustCord {
     /// was written and everything that came with it.
     pub(super) fn message_shown(&self, ui: &mut Ui, m: &Message, grouped: bool, compact: bool, editing: &mut Option<EditState>, actions: &mut Vec<UiAction>) {
         let t = &self.theme;
+        // (In a list, that is: of a covered chat itself nothing is drawn.)
+        if self.chat_covered(m.channel_id) {
+            return super::chat_cover::covered_message(ui, t);
+        }
         let full_w = ui.available_width();
         let left = ui.max_rect().left();
 

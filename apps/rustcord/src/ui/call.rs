@@ -769,7 +769,7 @@ impl RustCord {
         }
         let ephemeral = msg.flags & (1 << 6) != 0;
         let blocked = self.store.relationships.get(&msg.author.id).is_some_and(|r| r.kind == 2 || r.user_ignored);
-        if ephemeral || blocked || self.voice_ui.prefs.message_previews_off.contains(&channel.0) {
+        if ephemeral || blocked || self.voice_ui.prefs.message_previews_off.contains(&channel.0) || self.chat_covered(channel) {
             return;
         }
         let text = match super::chat::reply_placeholder(msg) {

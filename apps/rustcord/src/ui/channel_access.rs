@@ -11,7 +11,7 @@ use crate::store::{RoleRank, Store};
 use crate::style::{bold_font, icon, medium, rgba, Theme};
 use super::button::{modal_head, Button};
 use super::media_viewer::elided;
-use discord::model::{channel_kind, permissions, Channel, Id};
+use discord::model::{channel_kind, permissions, Channel, Id, PermissionOverwrite};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Margin, Modifiers, Rect, RichText, Sense, Stroke, TextEdit, Ui, UiBuilder, WidgetInfo, WidgetType};
 use serde_json::{json, Value};
 
@@ -45,19 +45,37 @@ impl Who {
 
     /// The permission overwrite that lets them do `what`.
     pub fn lets(self, what: u64) -> Value {
-        json!({ "id": self.id().to_string(), "type": u8::from(matches!(self, Who::Member(_))), "deny": "0", "allow": what.to_string() })
+        self.overwrite(what, 0)
+    }
+
+    fn overwrite(self, allow: u64, deny: u64) -> Value {
+        json!({ "id": self.id().to_string(), "type": u8::from(matches!(self, Who::Member(_))), "deny": deny.to_string(), "allow": allow.to_string() })
+    }
+
+    /// What `channel` says about them by itself.
+    fn of(self, channel: &Channel) -> Option<&PermissionOverwrite> {
+        channel.permission_overwrites.iter().find(|o| o.id == self.id() && o.is_member() == matches!(self, Who::Member(_)))
+    }
+
+    /// Lets them do `what` in a channel there is. Whatever else it allows or
+    /// denies them stays (Discord's client clears that).
+    fn also_lets(self, channel: &Channel, what: u64) -> Value {
+        let (allow, deny) = self.of(channel).map_or((0, 0), |o| (o.allow_bits(), o.deny_bits()));
+        self.overwrite(allow | what, deny & !what)
     }
 }
 
 /// What being added to a channel of this kind gives: seeing it, and joining
-/// it where there may be something to join. On a Stage: running it.
+/// it where there may be something to join.
 pub fn gives(kind: u8) -> u64 {
     match kind {
-        channel_kind::GUILD_STAGE_VOICE => permissions::MANAGE_CHANNELS | permissions::MUTE_MEMBERS | permissions::MOVE_MEMBERS,
-        channel_kind::GUILD_VOICE | channel_kind::GUILD_CATEGORY => permissions::VIEW_CHANNEL | permissions::CONNECT,
+        channel_kind::GUILD_VOICE | channel_kind::GUILD_STAGE_VOICE | channel_kind::GUILD_CATEGORY => permissions::VIEW_CHANNEL | permissions::CONNECT,
         _ => permissions::VIEW_CHANNEL,
     }
 }
+
+/// What the moderators of a new Stage get: running it.
+pub const RUNS_A_STAGE: u64 = permissions::MANAGE_CHANNELS | permissions::MUTE_MEMBERS | permissions::MOVE_MEMBERS;
 
 /// Someone in the list.
 #[derive(Clone, Debug)]
@@ -74,7 +92,7 @@ fn offered(store: &Store, guild: Id, channel: Option<&Channel>, what: u64, query
     let wanted = query.strip_prefix('@').unwrap_or(query).to_lowercase();
     let fits = |name: &str| wanted.is_empty() || name.to_lowercase().contains(&wanted);
     let is_in = |who: Who| match channel {
-        Some(c) => c.permission_overwrites.iter().any(|o| o.id == who.id() && o.is_member() == matches!(who, Who::Member(_)) && o.allow_bits() & what == what),
+        Some(c) => who.of(c).is_some_and(|o| o.allow_bits() & what == what),
         None => Some(who) == store.me_id().map(Who::Member),
     };
     let mut roles: Vec<&discord::model::Role> = Vec::new();
@@ -460,6 +478,8 @@ pub(super) fn two_buttons(ui: &mut Ui, t: &Theme, edge: bool, first: Button<'_>,
 #[derive(Clone, Debug)]
 pub struct ChannelAccess {
     channel: Id,
+    /// Its requests: an answer meant for a window closed before isn't its.
+    tag: String,
     picking: Picking,
     /// Who is still to be let in, the last one picked first, as Discord
     /// sends them.
@@ -468,22 +488,28 @@ pub struct ChannelAccess {
     error: Option<String>,
 }
 
-const TAG: &str = "channel-access";
-
 impl RustCord {
     pub fn open_channel_access(&mut self, channel: Id) {
-        self.api_take(TAG);
         Picking::open(&self.ctx);
-        self.server_dialog = Some(ServerDialog::Access(ChannelAccess { channel, picking: Picking::default(), left: Vec::new(), sending: false, error: None }));
+        let tag = crate::app::own_tag("channel-access");
+        self.server_dialog = Some(ServerDialog::Access(ChannelAccess { channel, tag, picking: Picking::default(), left: Vec::new(), sending: false, error: None }));
     }
 
     /// "Add members or roles" for a channel there is. True once it's done.
     pub(super) fn channel_access_ui(&mut self, ctx: &egui::Context, d: &mut ChannelAccess) -> bool {
+        let over = self.channel_access_window(ctx, d);
+        if over {
+            self.api_forget(&d.tag);
+        }
+        over
+    }
+
+    fn channel_access_window(&mut self, ctx: &egui::Context, d: &mut ChannelAccess) -> bool {
         let Some(channel) = self.store.channels.get(&d.channel).cloned() else { return true };
         let Some(guild) = channel.guild_id else { return true };
         // One request at a time, like Discord's.
         if d.sending {
-            if let Some(answer) = self.api_take(TAG) {
+            if let Some(answer) = self.api_take(&d.tag) {
                 match answer {
                     Ok(_) => {
                         if let Some(who) = d.left.pop() {
@@ -523,7 +549,7 @@ impl RustCord {
     fn let_in_next(&mut self, d: &mut ChannelAccess, channel: &Channel) {
         d.sending = d.left.last().is_some();
         if let Some(who) = d.left.last() {
-            self.api_form(TAG, reqwest::Method::PUT, format!("/channels/{}/permissions/{}", channel.id, who.id()), Some(who.lets(gives(channel.kind))));
+            self.api_form(&d.tag, reqwest::Method::PUT, format!("/channels/{}/permissions/{}", channel.id, who.id()), Some(who.also_lets(channel, gives(channel.kind))));
         }
     }
 }
@@ -604,9 +630,22 @@ mod tests {
     fn what_is_given_goes_by_the_kind_of_channel() {
         assert_eq!(Who::Role(Id(600)).lets(gives(channel_kind::GUILD_TEXT)).to_string(), r#"{"id":"600","type":0,"deny":"0","allow":"1024"}"#);
         // See and join a voice channel; a category may have some.
-        for kind in [channel_kind::GUILD_VOICE, channel_kind::GUILD_CATEGORY] {
+        // So too a Stage: running it is for its moderators.
+        for kind in [channel_kind::GUILD_VOICE, channel_kind::GUILD_STAGE_VOICE, channel_kind::GUILD_CATEGORY] {
             assert_eq!(Who::Member(Id(3)).lets(gives(kind)).to_string(), r#"{"id":"3","type":1,"deny":"0","allow":"1049600"}"#);
         }
+    }
+
+    #[test]
+    fn what_a_channel_says_about_them_already_stays() {
+        let (view, send) = (permissions::VIEW_CHANNEL, permissions::SEND_MESSAGES);
+        let mut secret = store().channels[&Id(10)].clone();
+        secret.permission_overwrites.push(PermissionOverwrite { id: Id(601), kind: json!(0), allow: "64".into(), deny: (view | send).to_string() });
+        // The role may now see it, and still not write there.
+        let role = Who::Role(Id(601)).also_lets(&secret, view);
+        assert_eq!((&role["allow"], &role["deny"]), (&json!((64 | view).to_string()), &json!(send.to_string())));
+        // Somebody with the same id isn't the role.
+        assert_eq!(Who::Member(Id(601)).also_lets(&secret, view), Who::Member(Id(601)).lets(view));
     }
 
     #[test]

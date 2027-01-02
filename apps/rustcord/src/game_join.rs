@@ -19,10 +19,10 @@ use std::time::{Duration, Instant};
 
 /// How long a game has to start and to ask for joins.
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
+/// How long Discord has to give out the secret.
+const ANSWER: Duration = Duration::from_secs(60);
 /// How long what the system said about a game's link counts.
 const REMEMBERED: Duration = Duration::from_secs(30);
-/// The answer with the secret.
-const TAG: &str = "game:join";
 /// Links a game may be joined through, besides web pages: its own or its
 /// launcher's. (Any other could open any program on the computer.)
 const GAMES: [&str; 13] = [
@@ -45,6 +45,8 @@ pub struct Wish {
 /// A join under way.
 pub struct Joining {
     pub wish: Wish,
+    /// The request for the secret.
+    tag: String,
     /// What the game is to be told, once Discord has said it.
     secret: Option<String>,
     since: Instant,
@@ -108,12 +110,15 @@ impl RustCord {
         self.joinable_games.values().any(|a| *a == app) || can_be_started(&self.ctx, app)
     }
 
-    /// "Join" was clicked.
+    /// "Join" was clicked. Another party you were joining is given up.
     pub(crate) fn join_game(&mut self, wish: Wish) {
         log::info!("game: asking for the way into a party of application {}", wish.app);
-        self.api_take(TAG);
-        self.api(TAG, reqwest::Method::GET, &path(&wish), None);
-        self.joining_game = Some(Joining { wish, secret: None, since: Instant::now() });
+        if let Some(before) = self.joining_game.take() {
+            self.api_forget(&before.tag);
+        }
+        let tag = crate::app::own_tag("game-join");
+        self.api(&tag, reqwest::Method::GET, &path(&wish), None);
+        self.joining_game = Some(Joining { wish, tag, secret: None, since: Instant::now() });
     }
 
     /// Called every frame: a join goes on as soon as Discord, or the game,
@@ -135,8 +140,13 @@ impl RustCord {
             }
             return;
         }
-        match self.api_take(TAG) {
-            None => {}
+        let tag = joining.tag.clone();
+        match self.api_take(&tag) {
+            None if waited >= ANSWER => {
+                self.api_forget(&tag);
+                self.join_failed(Some("Discord didn't answer"));
+            }
+            None => self.ctx.request_repaint_after(ANSWER - waited),
             Some(Err(e)) => self.join_failed(Some(&e)),
             Some(Ok(answer)) => match way(&answer) {
                 Some(Way::Link(link)) if is_web(&link) => {

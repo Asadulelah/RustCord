@@ -8,13 +8,12 @@ use crate::i18n::{tr, trf};
 use crate::store::Store;
 use crate::style::{icon, medium, rgba, Theme};
 use super::button::{modal_head, Button};
-use super::channel_access::{channel_line, gives, two_buttons, Picking, Who, PAD, W};
+use super::channel_access::{channel_line, gives, two_buttons, Picking, Who, PAD, RUNS_A_STAGE, W};
 use super::guild_pages::modal_frame;
 use discord::model::{channel_kind, permissions, read, Channel, Id};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CursorIcon, FontId, Key, Margin, Rect, RichText, Sense, Stroke, TextEdit, Ui, UiBuilder, WidgetInfo, WidgetType};
 use serde_json::{json, Value};
 
-const TAG: &str = "create-channel";
 const INNER: f32 = W - 2.0 * PAD;
 /// Between the parts of the window.
 const GAP: f32 = 20.0;
@@ -23,6 +22,8 @@ const GAP: f32 = 20.0;
 #[derive(Clone, Debug)]
 pub struct NewChannel {
     guild: Id,
+    /// Its request: an answer meant for a window closed before isn't its.
+    tag: String,
     /// The category it goes into.
     parent: Option<Id>,
     pub name: String,
@@ -84,7 +85,7 @@ fn kinds(store: &Store, guild: Id) -> Vec<(u8, &'static str, &'static str)> {
 
 impl NewChannel {
     fn new(guild: Id, parent: Option<Id>, kind: u8) -> Self {
-        Self { guild, parent, name: String::new(), kind, private: false, like: None, access: Picking::default(), second: false, sending: false, error: None }
+        Self { guild, tag: crate::app::own_tag("create-channel"), parent, name: String::new(), kind, private: false, like: None, access: Picking::default(), second: false, sending: false, error: None }
     }
 
     fn is_category(&self) -> bool {
@@ -139,7 +140,7 @@ impl NewChannel {
     /// Who may do what in it from the start.
     fn overwrites(&self, store: &Store) -> Vec<Value> {
         let everyone = self.guild.to_string();
-        let what = gives(self.kind);
+        let what = if self.kind == channel_kind::GUILD_STAGE_VOICE { RUNS_A_STAGE } else { gives(self.kind) };
         let picks = self.access.picked.iter().map(|who| who.lets(what));
         match self.kind {
             channel_kind::GUILD_ANNOUNCEMENT => vec![json!({ "id": everyone, "type": 0, "deny": permissions::SEND_MESSAGES.to_string(), "allow": "0" })],
@@ -191,7 +192,6 @@ impl RustCord {
     }
 
     fn open_new_channel(&mut self, new: NewChannel) {
-        self.api_take(TAG);
         // (Selected as a whole, so that typing replaces a duplicate's name.)
         let mut state = TextEdit::load_state(&self.ctx, name_id()).unwrap_or_default();
         let cursor = egui::text::CCursor::new;
@@ -203,8 +203,16 @@ impl RustCord {
 
     /// The window. True once it's done.
     pub(super) fn create_channel_ui(&mut self, ctx: &egui::Context, d: &mut NewChannel) -> bool {
+        let over = self.create_channel_window(ctx, d);
+        if over {
+            self.api_forget(&d.tag);
+        }
+        over
+    }
+
+    fn create_channel_window(&mut self, ctx: &egui::Context, d: &mut NewChannel) -> bool {
         if d.sending {
-            if let Some(answer) = self.api_take(TAG) {
+            if let Some(answer) = self.api_take(&d.tag) {
                 d.sending = false;
                 match answer {
                     Ok(made) => {
@@ -288,7 +296,7 @@ impl RustCord {
             } else {
                 (d.sending, d.error) = (true, None);
                 let body = d.body(&self.store);
-                self.api_form(TAG, reqwest::Method::POST, format!("/guilds/{}/channels", d.guild), Some(body));
+                self.api_form(&d.tag, reqwest::Method::POST, format!("/guilds/{}/channels", d.guild), Some(body));
             }
         }
         // (A click beside it takes nothing away that was typed.)

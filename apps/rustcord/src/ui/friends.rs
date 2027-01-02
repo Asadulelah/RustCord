@@ -1428,7 +1428,7 @@ impl RustCord {
                 for c in &reqs {
                     let user = c.recipients.first().cloned().unwrap_or_default();
                     let name = crate::streamer::name(&user).into_owned();
-                    let preview = self.request_previews.get(&c.id).map(|m| m.content.clone()).filter(|s| !s.is_empty());
+                    let preview = self.request_previews.get(&c.id).map(|m| m.content.clone()).filter(|s| !s.is_empty() && !self.chat_covered(c.id));
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let hovered = eframe::pointer_over(ui, rect);

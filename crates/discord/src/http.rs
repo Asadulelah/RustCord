@@ -54,6 +54,8 @@ impl std::error::Error for SlowDown {}
 
 /// Discord's code for a message the channel's slowmode holds back.
 const SLOWMODE: u64 = 20016;
+/// Its code for a message that isn't there (any more).
+const UNKNOWN_MESSAGE: u64 = 10008;
 /// Its code for a published message edited too often.
 const PUBLISHED_EDITS: u64 = 20022;
 
@@ -2523,8 +2525,11 @@ impl Http {
 
     pub async fn delete_message(&self, channel: Id, id: Id) -> Result<()> {
         let path = format!("/channels/{channel}/messages/{id}");
-        self.request(Method::DELETE, &path, None).await?;
-        Ok(())
+        match self.request(Method::DELETE, &path, None).await {
+            // (Somebody else was quicker.)
+            Err(e) if ApiError::code_of(&e) == Some(UNKNOWN_MESSAGE) => Ok(()),
+            answer => answer.map(drop),
+        }
     }
 
     /// Say you're typing in `channel`, once: while Discord holds that route it

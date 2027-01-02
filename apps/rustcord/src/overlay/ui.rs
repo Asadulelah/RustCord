@@ -857,6 +857,12 @@ fn chat(ui: &mut Ui, state: &mut State, input: &Input, out: &mut Output) {
             out.actions.push(Action::Names(None));
         }
     }
+    // (Discord drops a reply along with the message it was to.)
+    if let (Some(c), Some((msg, _))) = (c, &state.answers) {
+        if c.deleted(*msg) {
+            state.answers = None;
+        }
+    }
     egui::Frame::none().fill(SURFACE_HIGHER.gamma_multiply(0.96)).stroke(Stroke::new(1.0_f32, BORDER)).rounding(16.0).show(ui, |ui| {
         ui.set_width(400.0);
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -874,6 +880,9 @@ fn chat(ui: &mut Ui, state: &mut State, input: &Input, out: &mut Output) {
             return;
         }
         let Some(c) = c else { return };
+        if c.covered {
+            return chat_hidden(ui, c, out);
+        }
         crate::ui::scroll::vertical().id_salt(("overlay_chat", c.channel.0)).drag_to_scroll(false).stick_to_bottom(true).auto_shrink([false, false]).max_height(300.0).min_scrolled_height(300.0).show(
             ui,
             |ui| {
@@ -921,6 +930,21 @@ fn chat(ui: &mut Ui, state: &mut State, input: &Input, out: &mut Output) {
             }
         });
     });
+}
+
+/// Instead of a chat that is hidden while you stream.
+fn chat_hidden(ui: &mut Ui, c: &Chat, out: &mut Output) {
+    ui.add_space(24.0);
+    ui.vertical_centered(|ui| {
+        ui.label(egui::RichText::new(icon::EYE_SLASH).font(icon_font(32.0)).color(TEXT_MUTED));
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(tr("Hidden while you stream")).font(bold_font(16.0)).color(TEXT_STRONG));
+        ui.add_space(16.0);
+        if text_button(ui, icon::EYE, tr("Show"), false).clicked() {
+            out.actions.push(Action::Uncover(c.channel));
+        }
+    });
+    ui.add_space(24.0);
 }
 
 /// The buttons over the message the pointer is on: what you react with most,
